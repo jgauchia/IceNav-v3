@@ -633,7 +633,7 @@ bool Maps::ensureLabelSprite()
     if (Maps::fontData == nullptr)
         return false;
 
-    const size_t bufferSize = (size_t)LABEL_SPRITE_W * LABEL_SPRITE_H * 2 + 2;
+    const size_t bufferSize = (size_t)LABEL_SPRITE_W * LABEL_SPRITE_H * 2;
     labelSpriteBuf = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
     if (labelSpriteBuf == nullptr)
         return false;
@@ -2484,6 +2484,7 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
  * @param tileX Tile column.
  * @param tileY Tile row.
  * @param zoom  Zoom level of the tile.
+ * @param fill  True to produce the tile on a miss, false to only look it up.
  * @return Slot index, or -1 when the pool is unusable.
  */
 int8_t Maps::viewportTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill)
@@ -2560,6 +2561,9 @@ bool Maps::tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const
 /**
  * @brief Makes sure a tile is resident in the pool, without painting anything.
  *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
  * @return True when the tile is resident and the archive has it.
  */
 bool Maps::stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
