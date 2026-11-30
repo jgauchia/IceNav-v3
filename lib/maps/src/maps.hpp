@@ -129,7 +129,10 @@ private:
     bool inertia = false;
     bool use3DCache = false;
 
+    bool skyPainted = false;
+
     bool isNavActive() const;
+    bool canvasBackendSelected() const;
     bool isNavTiled() const;
     void update3DCache();
     void apply3DPerspective(uint16_t heading);
@@ -375,6 +378,9 @@ private:
     int8_t navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
     bool fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
     int8_t viewportTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill = true);
+    void build3DCellTable(int32_t tlX, int32_t tlY);
+    bool p3dCellTableMatches(int32_t tlX, int32_t tlY) const;
+    bool p3dCellTableHoldsKeys() const;
     bool stageViewportTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     bool tileInWindow(int gx, int gy, int16_t slack = -1) const;
     bool tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const;

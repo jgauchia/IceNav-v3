@@ -127,6 +127,21 @@ static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
+static const uint8_t* p3dCellPtr[36] = {};
+static int8_t p3dCellSlot[36] = {};
+static uint32_t p3dCellKey[36] = {};
+static const uint8_t* p3dCellBuf = nullptr;
+static int32_t p3dCellOriginX = 0;
+static int32_t p3dCellOriginY = 0;
+static uint8_t p3dCellZoom = 0;
+static bool p3dCellGap = false;
+static bool p3dCellValid = false;
+
+static inline uint32_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    return (uint32_t(zoom) << 28) | (uint32_t(tileX & 0x3FFF) << 14) | uint32_t(tileY & 0x3FFF);
+}
+
 static inline void resetPassCounters()
 {
     totalUs = 0;
@@ -491,18 +506,26 @@ void Maps::coords2map(float lat, float lon, const tileBounds& bound, uint16_t *p
 }
 
 /**
- * @brief Allocates the grid canvas the vector backends render into.
+ * @brief Allocates the grid canvas the canvas backends render into.
  *
- * @details On ESP32-P4 the two aligned PSRAM buffers exist so the incremental scroll can
- *          be done as an out-of-place PPA SRM copy followed by a buffer swap (see
- *          scrollVectorSprite). The raster backend does not create it: it composes the
- *          viewport from its 256x256 tile pool instead, which is where the PSRAM saving
- *          comes from.
+ * @details Only PMTiles samples a grid canvas: the vector map, in 2D and in pseudo-3D, and the raster
+ *          backend compose the viewport from their 256x256 tile pool instead and never
+ *          allocate one. On ESP32-P4 the two aligned PSRAM buffers exist so the incremental
+ *          scroll can be done as an out-of-place PPA SRM copy followed by a buffer swap (see
+ *          scrollVectorSprite). The font is applied again when the canvas appears after the
+ *          map font was loaded, which is the fallback from the native pack to MVT.
  */
 void Maps::createMapCanvas()
 {
     if (Maps::mapTempSprite.getBuffer() != nullptr)
         return;
+
+    ESP_LOGI(TAG, "CANVAS %ux%u pmtiles %d map3D %d psram %u",
+             (unsigned)Maps::tileWidth,
+             (unsigned)Maps::tileHeight,
+             (int)mapSet.pmtilesMap,
+             (int)mapSet.map3D,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     Maps::mapTempSprite.createSprite(Maps::tileWidth, Maps::tileHeight);
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -531,6 +554,8 @@ void Maps::createMapCanvas()
     Maps::mapDisplayBuf = static_cast<uint8_t*>(Maps::mapTempSprite.getBuffer());
 #endif
     Maps::mapTempSprite.setBaseColor(mapBackgroundColor);
+    if (Maps::fontData != nullptr)
+        Maps::mapTempSprite.loadFont(Maps::fontData);
 }
 
 /**
@@ -555,21 +580,11 @@ void Maps::initMap(uint16_t mapWidth, uint16_t mapHeight)
     constexpr float referenceHeight = 480.0f - statusBarHeight;
     Maps::focalLength = 300.0f * (static_cast<float>(mapHeight) / referenceHeight);
     Maps::tiltCos = cosf(Maps::mapTilt * (static_cast<float>(M_PI) / 180.0f));
-    if (mapSet.vectorMap)
-    {
-        const bool navTiledOnly = !mapSet.pmtilesMap && !mapSet.map3D;
-        if (navTiledOnly)
-        {
-            Maps::mapTempSprite.createSprite(1, 1);
-            Maps::mapTempSprite.setBaseColor(mapBackgroundColor);
-        }
-        else
-        {
-            Maps::createMapCanvas();
-        }
-    }
+    if (Maps::canvasBackendSelected())
+        Maps::createMapCanvas();
     Maps::mapSprite.createSprite(mapWidth, mapHeight);
     Maps::mapBuffer = Maps::mapSprite.getBuffer();
+    Maps::skyPainted = false;
     Maps::oldMapTile = {};
     Maps::currentMapTile = {};
     Maps::navArrowPosition = {0, 0};
@@ -611,7 +626,8 @@ void Maps::loadMapFont()
         return;
     }
     Maps::fontData = buffer;
-    Maps::mapTempSprite.loadFont(Maps::fontData);
+    if (Maps::mapTempSprite.getBuffer() != nullptr)
+        Maps::mapTempSprite.loadFont(Maps::fontData);
     Maps::mapSprite.loadFont(Maps::fontData);
 }
 
@@ -1088,7 +1104,7 @@ void Maps::mapRenderTask(void* pvParameters)
         {
             if (xSemaphoreTakeRecursive(instance->mapMutex, pdMS_TO_TICKS(200)) == pdTRUE)
             {
-                if (instance->mapTempSprite.getBuffer() == nullptr && mapSet.vectorMap)
+                if (instance->canvasBackendSelected() && instance->mapTempSprite.getBuffer() == nullptr)
                 {
                     xSemaphoreGiveRecursive(instance->mapMutex);
                     vTaskDelay(pdMS_TO_TICKS(100));
@@ -1208,7 +1224,8 @@ void Maps::mapRenderTask(void* pvParameters)
                         const int64_t openMarkUs = esp_timer_get_time();
                         instance->mvtBackend = false;
                         mapFillColor = mapBackgroundColor;
-                        instance->mapTempSprite.setBaseColor(mapFillColor);
+                        if (instance->mapTempSprite.getBuffer() != nullptr)
+                            instance->mapTempSprite.setBaseColor(mapFillColor);
 
                         if (mapSet.pmtilesMap)
                         {
@@ -1236,6 +1253,8 @@ void Maps::mapRenderTask(void* pvParameters)
                                 instance->ensureMvtBuffers();
                             }
                         }
+                        if (instance->mvtBackend && instance->mapTempSprite.getBuffer() == nullptr)
+                            instance->createMapCanvas();
                         rstOpenUs += (uint32_t)(esp_timer_get_time() - openMarkUs);
                     }
                     else if (instance->mapTempSprite.getBuffer())
@@ -1271,11 +1290,7 @@ void Maps::mapRenderTask(void* pvParameters)
                     }
                     instance->vectorBackendOpen = true;
                     if (mapSet.vectorMap)
-                    {
-                        instance->tilePoolReady = (!instance->mvtBackend &&
-                                                   !(mapSet.map3D && instance->isNavActive())) ?
-                                                  instance->ensureTilePool() : false;
-                    }
+                        instance->tilePoolReady = (!instance->mvtBackend) ? instance->ensureTilePool() : false;
                 }
                 rstUs += (uint32_t)(esp_timer_get_time() - resetMarkUs);
 
@@ -1631,7 +1646,8 @@ void Maps::mapRenderTask(void* pvParameters)
 #endif
                 setHoldPhase(HoldPhase::Paint);
                 const int64_t writeMarkUs = esp_timer_get_time();
-                instance->mapTempSprite.startWrite();
+                if (instance->mapTempSprite.getBuffer() != nullptr)
+                    instance->mapTempSprite.startWrite();
                 uint32_t lastYield = millisIDF();
                 uint32_t loopCounter = 0;
 
@@ -1769,7 +1785,8 @@ void Maps::mapRenderTask(void* pvParameters)
                     continue;
                 }
 
-                instance->mapTempSprite.endWrite();
+                if (instance->mapTempSprite.getBuffer() != nullptr)
+                    instance->mapTempSprite.endWrite();
                 wrUs += (uint32_t)(esp_timer_get_time() - writeMarkUs);
                 aggressiveLod = false;
                 if (vectorRender)
@@ -2255,7 +2272,7 @@ int8_t Maps::tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     if (tilePoolBuf == nullptr)
         return -1;
 
-    const uint32_t key = (uint32_t(zoom) << 28) | (uint32_t(tileX & 0x3FFF) << 14) | uint32_t(tileY & 0x3FFF);
+    const uint32_t key = tilePoolKeyOf(tileX, tileY, zoom);
     for (uint8_t i = 0; i < tilePoolSlots; i++)
     {
         if (tilePoolKey[i] != key)
@@ -2272,7 +2289,7 @@ int8_t Maps::tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom)
  * @details The slot is keyed and marked as not missing, but left empty: the caller
  *          fills it with the producer of its backend. Keeping the claim separate from
  *          the fill is what lets the same pool hold decoded PNG pixels and painted
- *          NAV1 geometry.
+ *          vector map geometry.
  *
  * @param tileX Tile column.
  * @param tileY Tile row.
@@ -2307,7 +2324,7 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
         }
     }
 
-    const uint32_t key = (uint32_t(zoom) << 28) | (uint32_t(tileX & 0x3FFF) << 14) | uint32_t(tileY & 0x3FFF);
+    const uint32_t key = tilePoolKeyOf(tileX, tileY, zoom);
     tilePoolKey[slot] = key;
     tilePoolUse[slot] = ++tilePoolClock;
     tilePoolMissing[slot] = false;
@@ -2345,7 +2362,7 @@ int8_t Maps::tilePoolSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool dec
 }
 
 /**
- * @brief Tile pool lookup, painting the NAV1 tile on a miss when asked to.
+ * @brief Tile pool lookup, painting the vector map tile on a miss when asked to.
  *
  * @param tileX   Tile column.
  * @param tileY   Tile row.
@@ -2371,7 +2388,7 @@ int8_t Maps::navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill
 }
 
 /**
- * @brief Paints one NAV1 tile into its pool slot with local coordinates.
+ * @brief Paints one vector map tile into its pool slot with local coordinates.
  *
  * @details The same decode and layer order the grid canvas uses, with the tile origin at
  *          0,0 and the surface extent at 256 px: the feature cull and every raster clip
@@ -2679,7 +2696,7 @@ bool Maps::tileReachesRotated(const ViewXform& view, int gx, int gy) const
 }
 
 /**
- * @brief Draws the NAV1 labels over the composed viewport.
+ * @brief Draws the vector map labels over the composed viewport.
  *
  * @details Each label keeps its tile-local anchor and style. The pass walks the resident
  *          tiles in priority order and maps every anchor through the same ViewXform as the
@@ -2813,7 +2830,7 @@ void Maps::drawTileLabels(const ViewXform& view)
 /**
  * @brief Paints the viewport from the tile pool.
  *
- * @details Replaces the grid canvas for the raster backend and for tiled NAV1: the viewport
+ * @details Replaces the grid canvas for the raster backend and for the tiled vector map: the viewport
  *          buffer is painted from the pool slots, by a row copy per tile when the view is
  *          straight and by one inverse-mapped pass over the window when it is rotated. Runs
  *          wherever the composition already ran (GUI thread on ESP32-P4, render task on
@@ -3078,10 +3095,16 @@ bool Maps::prefetchRotatedTile(const ViewXform& view)
  *          leading edge tile of the next grid (Chebyshev radius tilesGrid/2 + 1) in the
  *          movement direction (GPS heading while following, drag velocity otherwise), so
  *          the next scroll crossing paints it from PSRAM instead of reading it from SD.
+ *          In the 3D perspective the pool holds exactly the grid the pass samples, so the
+ *          leading edge of the next one would evict a cell and force a storage read on the
+ *          very next pass, every pass; the prefetch stands down while the 3D cache is
+ *          active and a tile crossing is paid once, inside the pass that needs it.
  */
 void Maps::prefetchTile()
 {
     if (mapSet.vectorMap && !isNavTiled())
+        return;
+    if (use3DCache)
         return;
     if (!isMapFound || pendingTilesNotEmpty)
         return;
@@ -3150,7 +3173,9 @@ void Maps::prefetchTile()
  */
 void Maps::composeMap()
 {
-    if (!mapSet.vectorMap || isNavTiled())
+    const bool poolView = isNavTiled() && !use3DCache;
+    if (!mapSet.vectorMap || poolView ||
+        (mapTempSprite.getBuffer() == nullptr && !use3DCache))
     {
         composeTileViewport();
         return;
@@ -3192,7 +3217,9 @@ void Maps::composeMap()
     }
     else
     {
-        if (manualHeading != 0.0f)
+        if (mapTempSprite.getBuffer() == nullptr)
+            composeTileViewport();
+        else if (manualHeading != 0.0f)
         {
             int16_t pivX = tileWidth  / 2 + displayOffsetX;
             int16_t pivY = tileHeight / 2 + displayOffsetY;
@@ -3302,7 +3329,9 @@ void Maps::displayMap()
 
     mapCanvasParent()->startWrite();
 
-    if (!mapSet.vectorMap || isNavTiled())
+    const bool poolView = isNavTiled() && !use3DCache;
+    if (!mapSet.vectorMap || poolView ||
+        (mapTempSprite.getBuffer() == nullptr && !use3DCache))
     {
         composeTileViewport();
         Maps::redrawMap = false;
@@ -3359,6 +3388,8 @@ void Maps::displayMap()
             Maps::mapTempSprite.pushRotated(&mapSprite, 360 - mapHeading);
         }
     }
+    else if (mapTempSprite.getBuffer() == nullptr)
+        composeTileViewport();
     else
     {
         if (!Maps::redrawMap)
@@ -3435,50 +3466,186 @@ bool Maps::isNavActive() const
 }
 
 /**
- * @brief Tells whether NAV1 paints into the tile pool instead of the grid canvas.
+ * @brief Tells whether the selected settings give the map a grid canvas.
  *
- * @details Pseudo-3D still samples the canvas until step 5, so it keeps the canvas path
- *          whenever a track or a waypoint is active and the mode is on. The pool is only
- *          used once it has been allocated by the render task, which is also the fallback
- *          when it does not fit in PSRAM.
+ * @details Only MVT over PMTiles samples the canvas. The native vector map composes the viewport from
+ *          the tile pool in 2D and in pseudo-3D, which reads the resident tiles through the
+ *          perspective warp. The creation in initMap() and the wait at the head of the render
+ *          task share this predicate, so they cannot disagree on which backend expects a
+ *          canvas.
  *
- * @return True when the tiled NAV1 path is active.
+ * @return True when the map needs the grid canvas.
+ */
+bool Maps::canvasBackendSelected() const
+{
+    return mapSet.vectorMap && mapSet.pmtilesMap;
+}
+
+/**
+ * @brief Tells whether the vector map paints into the tile pool instead of the grid canvas.
+ *
+ * @details The pool is the only path of the vector map, in 2D and in pseudo-3D, so the result of the
+ *          allocation is part of the decision only when the canvas backend still exists: a
+ *          pool that does not fit leaves the window empty instead of taking a canvas path
+ *          the backend does not own. The gate on vectorBackendOpen keeps the first enqueue
+ *          from being filtered by the tile path before the packs of the zoom are chosen,
+ *          which is what an MVT view needs to fill its whole grid.
+ *
+ * @return True when the tiled vector map path is active.
  */
 bool Maps::isNavTiled() const
 {
-    return mapSet.vectorMap && !mvtBackend && tilePoolReady && !(mapSet.map3D && isNavActive());
+    return mapSet.vectorMap && vectorBackendOpen && !mvtBackend &&
+           (tilePoolReady || !canvasBackendSelected());
 }
 
 void Maps::update3DCache()
 {
+    const bool was3D = use3DCache;
     use3DCache = mapSet.map3D && mapSet.vectorMap && isNavActive() && !scrolling;
+    if (use3DCache && !was3D)
+        skyPainted = false;
 }
 
 /**
- * @brief Applies a perspective scanline transform from mapTempSprite to mapSprite.
+ * @brief Tells whether the cached perspective cell table still belongs to this grid.
  *
- * @details Reads the 2D tile-space sprite (mapTempSprite), applies heading rotation and
- *          perspective projection in a single scanline pass, and writes directly into
- *          mapSprite (the viewport buffer). The GPS position is placed at the lower third
- *          of the viewport. For each output scanline Y, the corresponding ground-plane Y
- *          in the source sprite is computed via inverse perspective, then each pixel X is
- *          sampled by rotating back from heading-up screen space to tile space.
+ * @details Only the table header is compared, so the pass decides in a handful of
+ *          instructions whether it has to resolve the grid again. The pool buffer is part
+ *          of the header because a reallocated pool moves every tile address.
+ *
+ * @param tlX Tile column of the grid origin.
+ * @param tlY Tile row of the grid origin.
+ * @return True when the cached pointers address this grid and this pool.
+ */
+bool Maps::p3dCellTableMatches(int32_t tlX, int32_t tlY) const
+{
+    return p3dCellValid && p3dCellBuf == static_cast<const uint8_t*>(tilePoolBuf) &&
+           p3dCellOriginX == tlX && p3dCellOriginY == tlY && p3dCellZoom == zoomLevel;
+}
+
+/**
+ * @brief Tells whether every cached slot still holds the tile the table claims.
+ *
+ * @details The pool is shared with the pan staging and with the composition of the other
+ *          backends, so a slot can be taken by another tile while the grid origin stays
+ *          put; the keys are compared before the table is trusted for another pass.
+ *
+ * @return True when the table is complete and every key matches.
+ */
+bool Maps::p3dCellTableHoldsKeys() const
+{
+    if (p3dCellGap)
+        return false;
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            const int index = gy * tilesGrid + gx;
+            const int8_t slot = p3dCellSlot[index];
+            if (slot < 0)
+                return false;
+            if (tilePoolKey[slot] != p3dCellKey[index])
+                return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * @brief Resolves the pool tile of every grid cell into the perspective cell table.
+ *
+ * @details One lookup per cell with the producer of the active backend, keeping the slot,
+ *          the tile address and the pool key of each one. A cell whose tile the archive
+ *          does not have is left empty and flags a gap, so the next pass tries the grid
+ *          again instead of drawing the hole forever.
+ *
+ * @param tlX Tile column of the grid origin.
+ * @param tlY Tile row of the grid origin.
+ */
+void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
+{
+    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
+    const uint8_t zoom = (uint8_t)zoomLevel;
+
+    p3dCellBuf = static_cast<const uint8_t*>(tilePoolBuf);
+    p3dCellOriginX = tlX;
+    p3dCellOriginY = tlY;
+    p3dCellZoom = zoom;
+    p3dCellGap = false;
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            const int index = gy * tilesGrid + gx;
+            const uint32_t tileX = (uint32_t)(tlX + gx);
+            const uint32_t tileY = (uint32_t)(tlY + gy);
+            const int8_t slot = viewportTileSlot(tileX, tileY, zoom);
+
+            p3dCellPtr[index] = nullptr;
+            p3dCellSlot[index] = -1;
+            p3dCellKey[index] = 0;
+
+            if (slot < 0 || tilePoolMissing[slot])
+            {
+                p3dCellGap = true;
+                continue;
+            }
+
+            p3dCellPtr[index] = tilePoolBuf + tileBytes * (size_t)slot;
+            p3dCellSlot[index] = slot;
+            p3dCellKey[index] = tilePoolKeyOf(tileX, tileY, zoom);
+        }
+    }
+
+    p3dCellValid = true;
+}
+
+/**
+ * @brief Applies a perspective scanline transform from the map surface to mapSprite.
+ *
+ * @details Samples the grid canvas when the backend owns one and the resident pool tiles
+ *          otherwise, applying heading rotation and perspective projection in a single
+ *          scanline pass and writing directly into mapSprite (the viewport buffer). The GPS
+ *          position is placed at the lower third of the viewport. For each output scanline Y,
+ *          the corresponding ground-plane Y is computed via inverse perspective, then each
+ *          pixel X is sampled by rotating back from heading-up screen space to tile space.
+ *          The pool path keeps the pointer of the tile under the last sample and only goes
+ *          back to the cell table when the sample crosses into another one. The sky is a
+ *          constant band above a fixed horizon, so it is painted once when the pass enters
+ *          3D and left alone while the viewport keeps its size.
+ *          The tile pointers are kept in a table built once per grid origin: the pass only
+ *          copies them, and the grid is resolved again when the origin, the zoom or the
+ *          pool moves, or when a slot no longer holds the tile it did.
  *
  * @param heading  Current map heading in degrees (0 = north up, 90 = east up).
  */
 void Maps::apply3DPerspective(uint16_t heading)
 {
-    uint16_t* src = static_cast<uint16_t*>(mapTempSprite.getBuffer());
     uint16_t* dst = static_cast<uint16_t*>(mapSprite.getBuffer());
-    if (!src || !dst)
+    if (dst == nullptr)
         return;
 
-    const int64_t p3dMarkUs = esp_timer_get_time();
-    const int srcW = (int)(mapTempSprite.bufferLength() / (tileHeight * 2));
+    const uint16_t* src = reinterpret_cast<const uint16_t*>(mapTempSprite.getBuffer());
+    const int srcW = (int)tileWidth;
     const int srcH = (int)tileHeight;
     const int dstW = (int)mapScrWidth;
     const int dstH = (int)mapScrHeight;
     const int dstStride = (int)(mapSprite.bufferLength() / (mapScrHeight * 2));
+    const int32_t tlX = (int32_t)mapTlX;
+    const int32_t tlY = (int32_t)mapTlY;
+
+    const uint8_t* cell[36] = {};
+    if (src == nullptr)
+    {
+        if (!p3dCellTableMatches(tlX, tlY))
+            build3DCellTable(tlX, tlY);
+        for (int i = 0; i < tilesGrid * tilesGrid; i++)
+            cell[i] = p3dCellPtr[i];
+    }
 
     const int8_t gridOffset = tilesGrid / 2;
     const int gpsTileX = gridOffset * mapTileSize + (int)navArrowPosition.posX;
@@ -3503,8 +3670,11 @@ void Maps::apply3DPerspective(uint16_t heading)
 
         if (y <= horizonScreenY)
         {
-            for (int x = 0; x < dstW; x++)
-                dstRow[x] = skyColor;
+            if (!skyPainted)
+            {
+                for (int x = 0; x < dstW; x++)
+                    dstRow[x] = skyColor;
+            }
             continue;
         }
 
@@ -3529,22 +3699,63 @@ void Maps::apply3DPerspective(uint16_t heading)
         const int32_t dsxFix = static_cast<int32_t>(dsxF * 65536.0f);
         const int32_t dsyFix = static_cast<int32_t>(dsyF * 65536.0f);
 
+        if (src != nullptr)
+        {
+            for (int x = 0; x < dstW; x++)
+            {
+                const int sx = sxFix >> 16;
+                const int sy = syFix >> 16;
+
+                if ((uint32_t)sx < (uint32_t)srcW && (uint32_t)sy < (uint32_t)srcH)
+                    dstRow[x] = src[sy * srcW + sx];
+                else
+                    dstRow[x] = skyColor;
+
+                sxFix += dsxFix;
+                syFix += dsyFix;
+            }
+            continue;
+        }
+
+        const uint16_t* tilePx = nullptr;
+        int32_t tileIdx = -1;
         for (int x = 0; x < dstW; x++)
         {
-            int sx = sxFix >> 16;
-            int sy = syFix >> 16;
-
-            if ((uint32_t)sx < (uint32_t)srcW && (uint32_t)sy < (uint32_t)srcH)
-                dstRow[x] = src[sy * srcW + sx];
-            else
+            const int32_t px = sxFix >> 16;
+            const int32_t py = syFix >> 16;
+            if ((uint32_t)px >= (uint32_t)srcW || (uint32_t)py >= (uint32_t)srcH)
+            {
                 dstRow[x] = skyColor;
+                sxFix += dsxFix;
+                syFix += dsyFix;
+                continue;
+            }
 
+            const int32_t idx = (py >> 8) * tilesGrid + (px >> 8);
+            if (idx != tileIdx)
+            {
+                tileIdx = idx;
+                const uint8_t* const slot = cell[idx];
+                tilePx = (slot != nullptr) ? reinterpret_cast<const uint16_t*>(slot) : nullptr;
+            }
+            if (tilePx == nullptr)
+            {
+                dstRow[x] = skyColor;
+                sxFix += dsxFix;
+                syFix += dsyFix;
+                continue;
+            }
+
+            dstRow[x] = tilePx[(((uint32_t)py & 255u) << 8) | ((uint32_t)px & 255u)];
             sxFix += dsxFix;
             syFix += dsyFix;
         }
     }
 
-    ESP_LOGI(TAG, "P3D %.1fms", (esp_timer_get_time() - p3dMarkUs) / 1000.0);
+    if (src == nullptr && !p3dCellTableHoldsKeys())
+        build3DCellTable(tlX, tlY);
+
+    Maps::skyPainted = true;
 }
 
 /**
