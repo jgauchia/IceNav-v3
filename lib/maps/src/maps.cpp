@@ -79,6 +79,28 @@ static uint32_t polyCntByLayer[16] = {};
 static bool passAggressive = false;
 static uint32_t linePx = 0;
 static uint32_t trkPx = 0;
+static uint32_t p3dLabels = 0;
+static uint32_t p3dPieces = 0;
+
+struct RibbonVertex
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float half = 0.0f;
+    float nx = 0.0f;
+    float ny = 0.0f;
+};
+
+static RibbonVertex ribbonPrev;
+static RibbonVertex ribbonCur;
+static uint16_t* ribbonBuf = nullptr;
+static uint32_t ribbonStride = 0;
+static int16_t ribbonWidth = 0;
+static int16_t ribbonHeight = 0;
+static int16_t ribbonClipTop = 0;
+static uint16_t ribbonColor = 0;
+static int ribbonStage = 0;
+
 static uint32_t ppaTiles = 0;
 static uint32_t ppaUs = 0;
 static uint32_t polyDecUs = 0;
@@ -707,6 +729,9 @@ bool Maps::trackViewBounds(tileBounds& bounds)
 static void drawThickLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t y0,
                              int16_t x1, int16_t y1, uint8_t width, uint16_t rawColor,
                              int16_t w, int16_t h);
+static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, int16_t bx,
+                        int16_t by, int16_t cx, int16_t cy, int16_t dx, int16_t dy,
+                        uint16_t rawColor, int16_t w, int16_t h, int16_t clipTop);
 
 /**
  * @brief Maps a grid-canvas pixel to the destination the composition paints into.
@@ -743,15 +768,31 @@ void Maps::viewPoint(const ViewXform* view, int16_t cx, int16_t cy, int16_t& vx,
 }
 
 /**
+ * @brief Screen width of the track at the current zoom, from a small table of stops.
+ *
+ * @details Screen pixels, not ground: it grows sublinearly with the zoom, as a styled map does,
+ *          instead of doubling with it.
+ *
+ * @return Width in screen pixels.
+ */
+uint8_t Maps::trackWidthPx() const
+{
+    static const uint8_t widths[] = {3, 4, 5, 6, 8, 10};
+
+    int index = (int)zoomLevel - 12;
+    if (index < 0)
+        index = 0;
+    if (index > 5)
+        index = 5;
+
+    return widths[index];
+}
+
+/**
  * @brief Draw current track on map
  *
- * @details Walks the spatial index and skips the segments whose geographic bounds fall outside
- *          the grid, so only the points that can reach the sprite are projected. The comparison
- *          is done in geographic space because the pixel space of latLonToPixel() is an int16_t
- *          that wraps for points far from the grid origin. Which segments survive is the same set
- *          the per-point test would have accepted, and that test is unchanged, so what gets drawn
- *          is identical to drawing the whole track. Falls back to a single span covering the whole
- *          track when no index or no grid bounds are available.
+ * @details Culls index segments by geographic bounds, because the pixel space of latLonToPixel()
+ *          wraps far from the origin. Without an index it draws the whole track.
  *
  * @param map Target sprite.
  * @param view Grid-canvas to destination mapping, or nullptr to draw unshifted.
@@ -773,6 +814,7 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
     const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
     const int16_t trackW = viewW;
     const int16_t trackH = viewH;
+    const uint8_t trackWidth = trackWidthPx();
 
     const int lastIdx = (int)navCtx.trackData.size() - 1;
     TrackSegment wholeTrack;
@@ -817,9 +859,10 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
                 (x1 >= 0 && x1 < trackW && y1 >= 0 && y1 < trackH))
             {
                 if (rawPath)
-                    drawThickLineRaw(trackBuf, trackStride, x0, y0, x1, y1, 7, trackColor, trackW, trackH);
+                    drawThickLineRaw(trackBuf, trackStride, x0, y0, x1, y1, trackWidth, trackColor,
+                                     trackW, trackH);
                 else
-                    map.drawWideLine(x0, y0, x1, y1, 7, 0x6298);
+                    map.drawWideLine(x0, y0, x1, y1, (float)trackWidth * 0.5f, 0x6298);
             }
             prevX = curX;
             prevY = curY;
@@ -3605,6 +3648,474 @@ void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
 }
 
 /**
+ * @brief Projects a ground-plane point into the pseudo-3D viewport.
+ *
+ * @details Inverse of the scanline mapping: the point is rotated back to the heading-up frame
+ *          and the scanline fraction t is solved from the depth, which gives the row and the scale.
+ *
+ * @param view  Mapping built by the caller for this pass.
+ * @param gx    Ground X in grid-canvas coordinates.
+ * @param gy    Ground Y in grid-canvas coordinates.
+ * @param[out] px Viewport X.
+ * @param[out] py Viewport Y.
+ * @param[out] scale Viewport pixels per ground pixel at that point.
+ * @return True when the point is in front of the near plane.
+ */
+bool Maps::project3DPointF(const P3DView& view, float gx, float gy, float& px, float& py,
+                           float& scale) const
+{
+    const float dx = gx - view.gpsX;
+    const float dy = gy - view.gpsY;
+    const float u = dx * view.cosH + dy * view.sinH;
+    const float v = dx * view.sinH - dy * view.cosH;
+
+    float t = 1.0f;
+    if (v > 0.001f || v < -0.001f)
+    {
+        const float disc = view.depth * view.depth + 4.0f * view.depth * v;
+        if (disc < 0.0f)
+            return false;
+        t = (-view.depth + sqrtf(disc)) / (2.0f * v);
+    }
+
+    px = view.halfWidth + u * t / view.cosTilt;
+    py = (float)view.horizonY + t * view.spanY;
+    px = fmaxf(-30000.0f, fminf(30000.0f, px));
+    py = fmaxf(-30000.0f, fminf(30000.0f, py));
+    scale = t / view.cosTilt;
+    return true;
+}
+
+/**
+ * @brief Same projection rounded to whole viewport pixels.
+ *
+ * @param view  Mapping built by the caller for this pass.
+ * @param gx    Ground X in grid-canvas coordinates.
+ * @param gy    Ground Y in grid-canvas coordinates.
+ * @param[out] sx Viewport X.
+ * @param[out] sy Viewport Y.
+ * @param[out] scale Viewport pixels per ground pixel at that point.
+ * @return True when the point is in front of the near plane.
+ */
+bool Maps::project3DPoint(const P3DView& view, float gx, float gy, int16_t& sx, int16_t& sy,
+                          float& scale) const
+{
+    float px = 0.0f;
+    float py = 0.0f;
+    if (!project3DPointF(view, gx, gy, px, py, scale))
+        return false;
+
+    sx = (int16_t)lroundf(px);
+    sy = (int16_t)lroundf(py);
+    return true;
+}
+
+/**
+ * @brief Screen half width of the track, from its ground half width and the local scale.
+ */
+static float p3dHalfWidth(float groundHalf, float scale)
+{
+    float half = groundHalf * scale;
+    if (half < 0.5f)
+        half = 0.5f;
+    if (half > 7.5f)
+        half = 7.5f;
+    return half;
+}
+
+/**
+ * @brief Sets the normal of a ribbon vertex from the direction of its neighbours.
+ */
+static void ribbonNormal(RibbonVertex& v, float dx, float dy)
+{
+    const float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f)
+    {
+        v.nx = 0.0f;
+        v.ny = 0.0f;
+        return;
+    }
+
+    v.nx = -dy / len * v.half;
+    v.ny = dx / len * v.half;
+}
+
+/**
+ * @brief Fills the quad between the two vertices in hand.
+ */
+static void ribbonEmit()
+{
+    fillQuadRaw(ribbonBuf, ribbonStride,
+                (int16_t)lroundf(ribbonPrev.x + ribbonPrev.nx),
+                (int16_t)lroundf(ribbonPrev.y + ribbonPrev.ny),
+                (int16_t)lroundf(ribbonCur.x + ribbonCur.nx),
+                (int16_t)lroundf(ribbonCur.y + ribbonCur.ny),
+                (int16_t)lroundf(ribbonCur.x - ribbonCur.nx),
+                (int16_t)lroundf(ribbonCur.y - ribbonCur.ny),
+                (int16_t)lroundf(ribbonPrev.x - ribbonPrev.nx),
+                (int16_t)lroundf(ribbonPrev.y - ribbonPrev.ny), ribbonColor, ribbonWidth,
+                ribbonHeight, ribbonClipTop);
+    p3dPieces++;
+}
+
+/**
+ * @brief Starts a ribbon run over the pseudo-3D viewport.
+ *
+ * @details The run spans ground segments; only a discontinuity closes it.
+ *
+ * @param view     Mapping of the pass.
+ * @param rawColor Color as stored in the framebuffer.
+ */
+void Maps::p3dRibbonBegin(const P3DView& view, uint16_t rawColor)
+{
+    ribbonStage = 0;
+    ribbonBuf = view.buffer;
+    ribbonStride = view.stride;
+    ribbonWidth = view.width;
+    ribbonHeight = view.height;
+    ribbonClipTop = view.clipTop;
+    ribbonColor = rawColor;
+}
+
+/**
+ * @brief Adds a centreline point and fills the quad that closes at the previous one.
+ *
+ * @details The normal needs the point after it, so one vertex is kept fixed and one waiting;
+ *          sharing it keeps the ribbon continuous through a track vertex.
+ *
+ * @param x    Viewport X.
+ * @param y    Viewport Y.
+ * @param half Half width of the track at that point.
+ */
+void Maps::p3dRibbonAdd(float x, float y, float half)
+{
+    if (ribbonStage == 1 && fabsf(x - ribbonPrev.x) < 0.05f && fabsf(y - ribbonPrev.y) < 0.05f)
+    {
+        ribbonPrev.half = half;
+        return;
+    }
+    if (ribbonStage == 2 && fabsf(x - ribbonCur.x) < 0.05f && fabsf(y - ribbonCur.y) < 0.05f)
+    {
+        ribbonCur.half = half;
+        return;
+    }
+
+    if (ribbonStage == 0)
+    {
+        ribbonPrev.x = x;
+        ribbonPrev.y = y;
+        ribbonPrev.half = half;
+        ribbonStage = 1;
+        return;
+    }
+
+    if (ribbonStage == 1)
+    {
+        ribbonNormal(ribbonPrev, x - ribbonPrev.x, y - ribbonPrev.y);
+        ribbonCur.x = x;
+        ribbonCur.y = y;
+        ribbonCur.half = half;
+        ribbonStage = 2;
+        return;
+    }
+
+    ribbonNormal(ribbonCur, x - ribbonPrev.x, y - ribbonPrev.y);
+    ribbonEmit();
+    ribbonPrev = ribbonCur;
+    ribbonCur.x = x;
+    ribbonCur.y = y;
+    ribbonCur.half = half;
+}
+
+/**
+ * @brief Closes the run with a one-sided cap; a break ends the ribbon instead of joining it.
+ */
+void Maps::p3dRibbonEnd()
+{
+    if (ribbonStage == 2)
+    {
+        ribbonNormal(ribbonCur, ribbonCur.x - ribbonPrev.x, ribbonCur.y - ribbonPrev.y);
+        ribbonEmit();
+    }
+
+    ribbonStage = 0;
+}
+
+/**
+ * @brief Draws one ground segment of the track in perspective.
+ *
+ * @details The mapping is not a homography: the segment is clipped against the near plane and
+ *          split into points of a few pixels, which feed the caller's ribbon.
+ *
+ * @param view Mapping of the pass.
+ * @param x0   Ground start X in grid-canvas coordinates.
+ * @param y0   Ground start Y in grid-canvas coordinates.
+ * @param x1   Ground end X in grid-canvas coordinates.
+ * @param y1   Ground end Y in grid-canvas coordinates.
+ */
+void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, float y1)
+{
+    const float nearDepth = -view.depth * 0.249f;
+    float v0 = (x0 - view.gpsX) * view.sinH - (y0 - view.gpsY) * view.cosH;
+    float v1 = (x1 - view.gpsX) * view.sinH - (y1 - view.gpsY) * view.cosH;
+
+    if (v0 < nearDepth && v1 < nearDepth)
+    {
+        p3dRibbonEnd();
+        return;
+    }
+    if (v0 < nearDepth)
+    {
+        const float f = (nearDepth - v0) / (v1 - v0);
+        x0 += (x1 - x0) * f;
+        y0 += (y1 - y0) * f;
+    }
+    else if (v1 < nearDepth)
+    {
+        const float f = (nearDepth - v1) / (v0 - v1);
+        x1 += (x0 - x1) * f;
+        y1 += (y0 - y1) * f;
+    }
+
+    float px0 = 0.0f;
+    float py0 = 0.0f;
+    float px1 = 0.0f;
+    float py1 = 0.0f;
+    float scale0 = 0.0f;
+    float scale1 = 0.0f;
+    if (!project3DPointF(view, x0, y0, px0, py0, scale0) ||
+        !project3DPointF(view, x1, y1, px1, py1, scale1))
+    {
+        p3dRibbonEnd();
+        return;
+    }
+
+    const float chordX = px1 - px0;
+    const float chordY = py1 - py0;
+    int steps = (int)(sqrtf(chordX * chordX + chordY * chordY) / 6.0f) + 1;
+    if (steps > 64)
+        steps = 64;
+
+    p3dRibbonAdd(px0, py0, p3dHalfWidth(view.trackHalf, scale0));
+    for (int step = 1; step <= steps; step++)
+    {
+        float gx;
+        float gy;
+        if (step == steps)
+        {
+            gx = x1;
+            gy = y1;
+        }
+        else
+        {
+            const float f = (float)step / (float)steps;
+            gx = x0 + (x1 - x0) * f;
+            gy = y0 + (y1 - y0) * f;
+        }
+
+        float px = 0.0f;
+        float py = 0.0f;
+        float scale = 0.0f;
+        if (!project3DPointF(view, gx, gy, px, py, scale))
+        {
+            p3dRibbonEnd();
+            break;
+        }
+
+        p3dRibbonAdd(px, py, p3dHalfWidth(view.trackHalf, scale));
+    }
+}
+
+/**
+ * @brief Draws the track over the pseudo-3D viewport.
+ *
+ * @details Same index and geographic cull as drawTrack(), with one ribbon for the whole track so
+ *          the joins between track points are smooth.
+ *
+ * @param view Mapping of the pass.
+ */
+void Maps::draw3DTrack(const P3DView& view)
+{
+    if (navCtx.trackData.size() < 2)
+        return;
+
+    tileBounds viewBounds;
+    const bool haveBounds = trackViewBounds(viewBounds);
+    const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
+    p3dRibbonBegin(view, trackColor);
+
+    const int lastIdx = (int)navCtx.trackData.size() - 1;
+    TrackSegment wholeTrack;
+    const TrackSegment* segments = navCtx.trackIndex.data();
+    size_t segmentCount = navCtx.trackIndex.size();
+    if (segmentCount == 0)
+    {
+        wholeTrack.startIdx = 0;
+        wholeTrack.endIdx = lastIdx;
+        segments = &wholeTrack;
+        segmentCount = 1;
+    }
+
+    for (size_t s = 0; s < segmentCount; s++)
+    {
+        const TrackSegment& seg = segments[s];
+        if (seg.endIdx < 1)
+        {
+            p3dRibbonEnd();
+            continue;
+        }
+        if (haveBounds && segmentCount > 1 &&
+            (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
+             seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
+        {
+            p3dRibbonEnd();
+            continue;
+        }
+
+        const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
+        int16_t prevX = 0;
+        int16_t prevY = 0;
+        latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
+        const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
+        for (int i = firstIdx + 1; i <= endIdx; i++)
+        {
+            int16_t curX = 0;
+            int16_t curY = 0;
+            latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
+            draw3DGroundLine(view, (float)prevX, (float)prevY, (float)curX, (float)curY);
+            prevX = curX;
+            prevY = curY;
+        }
+    }
+
+    p3dRibbonEnd();
+}
+
+/**
+ * @brief Stamps the waypoint marker on the pseudo-3D viewport.
+ *
+ * @details Same marker as the 2D pass, at the projected position, stamped only from the first row
+ *          that has map.
+ *
+ * @param view Mapping of the pass.
+ */
+void Maps::draw3DWaypoint(const P3DView& view)
+{
+    if (!hasWaypoint)
+        return;
+    if (wptPosX >= tileWidth || wptPosY >= tileHeight)
+        return;
+
+    int16_t vx = 0;
+    int16_t vy = 0;
+    float scale = 0.0f;
+    if (!project3DPoint(view, (float)wptPosX, (float)wptPosY, vx, vy, scale))
+        return;
+
+    const int16_t bandTop = view.clipTop;
+    const int16_t iconTop = (int16_t)(vy - 8);
+    if (iconTop + 16 <= bandTop)
+        return;
+    if (iconTop >= bandTop)
+    {
+        mapSprite.pushImage(vx - 8, iconTop, 16, 16, (uint16_t *)waypoint, TFT_BLACK);
+        return;
+    }
+
+    const int16_t rowOffset = (int16_t)(bandTop - iconTop);
+    mapSprite.pushImage(vx - 8, bandTop, 16, (int16_t)(16 - rowOffset),
+                        (uint16_t *)(waypoint + rowOffset * 32), TFT_BLACK);
+}
+
+/**
+ * @brief Draws the tile labels over the pseudo-3D viewport.
+ *
+ * @details Same anchors as the 2D pass, projected, upright and resolved against
+ *          placedLabelsCache. One whose box reaches the sky band is dropped.
+ *
+ * @param view Mapping of the pass.
+ */
+void Maps::draw3DTileLabels(const P3DView& view)
+{
+    if (Maps::fontData == nullptr)
+        Maps::loadMapFont();
+    if (Maps::fontData == nullptr)
+        return;
+    if (view.buffer == nullptr)
+        return;
+
+    placedLabelsCache.clear();
+    const int32_t tlX = (int32_t)mapTlX;
+    const int32_t tlY = (int32_t)mapTlY;
+    const int16_t bandTop = view.clipTop;
+    const int pad = 4;
+
+    for (uint8_t priority = 0; priority < 16; priority++)
+    {
+        for (int16_t gy = 0; gy < (int16_t)tilesGrid; gy++)
+        {
+            for (int16_t gx = 0; gx < (int16_t)tilesGrid; gx++)
+            {
+                const int8_t slot = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
+                if (slot < 0 || tilePoolMissing[slot])
+                    continue;
+
+                for (const TileLabel& label : tileLabels[slot])
+                {
+                    if (label.priority != priority)
+                        continue;
+
+                    int16_t vx = 0;
+                    int16_t vy = 0;
+                    float anchorScale = 0.0f;
+                    const float cx = (float)(gx * mapTileSize + label.x);
+                    const float cy = (float)(gy * mapTileSize + label.y);
+                    if (!project3DPoint(view, cx, cy, vx, vy, anchorScale))
+                        continue;
+
+                    const float textScale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
+                    mapSprite.setTextSize(textScale);
+                    const int th = mapSprite.fontHeight();
+                    const int tw = mapSprite.textWidth(label.text);
+                    if (tw <= 0 || th <= 0)
+                        continue;
+
+                    const int16_t boxX = (int16_t)(vx - tw / 2);
+                    const int16_t boxY = (int16_t)(vy - th);
+                    if (boxY < bandTop || boxY >= (int16_t)mapScrHeight)
+                        continue;
+                    if (boxX + tw < 0 || boxX >= (int16_t)mapScrWidth)
+                        continue;
+
+                    bool collides = false;
+                    for (const auto& placed : placedLabelsCache)
+                    {
+                        if (boxX - pad < placed.x + placed.w && boxX + tw + pad > placed.x &&
+                            boxY - pad < placed.y + placed.h && boxY + th + pad > placed.y)
+                        {
+                            collides = true;
+                            break;
+                        }
+                    }
+                    if (collides)
+                        continue;
+
+                    mapSprite.setTextColor(label.color);
+                    mapSprite.setTextDatum(lgfx::top_center);
+                    mapSprite.drawString(label.text, vx, boxY);
+                    p3dLabels++;
+
+                    if (placedLabelsCache.size() < placedLabelsCache.capacity())
+                        placedLabelsCache.push_back({boxX, boxY, (int16_t)tw, (int16_t)th});
+                }
+            }
+        }
+    }
+
+    mapSprite.setTextDatum(lgfx::top_left);
+}
+
+/**
  * @brief Applies a perspective scanline transform from the map surface to mapSprite.
  *
  * @details Samples the grid canvas when the backend owns one and the resident pool tiles
@@ -3616,7 +4127,8 @@ void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
  *          The pool path keeps the pointer of the tile under the last sample and only goes
  *          back to the cell table when the sample crosses into another one. The sky is a
  *          constant band above a fixed horizon, so it is painted once when the pass enters
- *          3D and left alone while the viewport keeps its size.
+ *          3D and left alone while the viewport keeps its size. `clipTop` is the first row the
+ *          pass has map for, and the overlays stop there so nothing floats over that band.
  *          The tile pointers are kept in a table built once per grid origin: the pass only
  *          copies them, and the grid is resolved again when the origin, the zoom or the
  *          pool moves, or when a slot no longer holds the tile it did.
@@ -3629,6 +4141,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     if (dst == nullptr)
         return;
 
+    const int64_t p3dStartUs = esp_timer_get_time();
     const uint16_t* src = reinterpret_cast<const uint16_t*>(mapTempSprite.getBuffer());
     const int srcW = (int)tileWidth;
     const int srcH = (int)tileHeight;
@@ -3639,6 +4152,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     const int32_t tlY = (int32_t)mapTlY;
 
     const uint8_t* cell[36] = {};
+    const int64_t cellsMarkUs = esp_timer_get_time();
     if (src == nullptr)
     {
         if (!p3dCellTableMatches(tlX, tlY))
@@ -3646,6 +4160,7 @@ void Maps::apply3DPerspective(uint16_t heading)
         for (int i = 0; i < tilesGrid * tilesGrid; i++)
             cell[i] = p3dCellPtr[i];
     }
+    const uint32_t cellsUs = (uint32_t)(esp_timer_get_time() - cellsMarkUs);
 
     const int8_t gridOffset = tilesGrid / 2;
     const int gpsTileX = gridOffset * mapTileSize + (int)navArrowPosition.posX;
@@ -3663,7 +4178,10 @@ void Maps::apply3DPerspective(uint16_t heading)
 
     const float halfW = static_cast<float>(dstW) * 0.5f;
     const float invSpan = 1.0f / static_cast<float>(gpsScreenY - horizonScreenY);
+    const float poolEdge = static_cast<float>(tilesGrid * mapTileSize);
+    int firstTerrainRow = -1;
 
+    const int64_t loopStartUs = esp_timer_get_time();
     for (int y = 0; y < dstH; y++)
     {
         uint16_t* dstRow = dst + y * dstStride;
@@ -3689,6 +4207,14 @@ void Maps::apply3DPerspective(uint16_t heading)
 
         const float sxStart = static_cast<float>(gpsTileX) + (-halfW * invScale) * cosH + srcRelY * sinH;
         const float syStart = static_cast<float>(gpsTileY) - ((halfW * invScale) * sinH + srcRelY * cosH);
+
+        if (firstTerrainRow < 0 && src == nullptr)
+        {
+            const float centreSx = sxStart + dsxF * halfW;
+            const float centreSy = syStart + dsyF * halfW;
+            if (centreSx >= 0.0f && centreSx < poolEdge && centreSy >= 0.0f && centreSy < poolEdge)
+                firstTerrainRow = y;
+        }
 
         const float CLAMP = 30000.0f;
         float sxC = fmaxf(-CLAMP, fminf(CLAMP, sxStart));
@@ -3752,10 +4278,68 @@ void Maps::apply3DPerspective(uint16_t heading)
         }
     }
 
+    const int64_t samplingEndUs = esp_timer_get_time();
+
     if (src == nullptr && !p3dCellTableHoldsKeys())
         build3DCellTable(tlX, tlY);
 
+    const uint32_t tailUs = (uint32_t)(esp_timer_get_time() - samplingEndUs);
+
     Maps::skyPainted = true;
+
+    if (src != nullptr)
+        return;
+
+    if (firstTerrainRow < 0)
+        return;
+
+    P3DView p3d;
+    p3d.buffer = dst;
+    p3d.stride = (uint32_t)dstStride;
+    p3d.width = (int16_t)dstW;
+    p3d.height = (int16_t)dstH;
+
+    p3d.horizonY = (int16_t)horizonScreenY;
+    p3d.clipTop = (int16_t)((firstTerrainRow > horizonScreenY + 1) ? firstTerrainRow
+                                                                  : horizonScreenY + 1);
+    p3d.spanY = (float)(gpsScreenY - horizonScreenY);
+    p3d.halfWidth = halfW;
+    p3d.gpsX = (float)gpsTileX;
+    p3d.gpsY = (float)gpsTileY;
+    p3d.cosH = cosH;
+    p3d.sinH = sinH;
+    p3d.cosTilt = tiltCos;
+    p3d.depth = focalLength * tiltCos;
+    p3d.trackHalf = (float)trackWidthPx() * 0.5f * tiltCos;
+
+    p3dLabels = 0;
+    p3dPieces = 0;
+    const int64_t labelMarkUs = esp_timer_get_time();
+    draw3DTileLabels(p3d);
+    const int64_t trackMarkUs = esp_timer_get_time();
+    draw3DTrack(p3d);
+    const int64_t waypointMarkUs = esp_timer_get_time();
+    draw3DWaypoint(p3d);
+    const int64_t overlayEndUs = esp_timer_get_time();
+
+    ESP_LOGI(TAG,
+             "P3D z%u | tot %.1fms | smp %.1fms | ovl %.1fms (lbl %.1f trk %.1f wpt %.1f) | lbl %u | trk %u",
+             (unsigned)zoomLevel,
+             (float)(overlayEndUs - p3dStartUs) / 1000.0f,
+             (float)(samplingEndUs - loopStartUs) / 1000.0f,
+             (float)(overlayEndUs - labelMarkUs) / 1000.0f,
+             (float)(trackMarkUs - labelMarkUs) / 1000.0f,
+             (float)(waypointMarkUs - trackMarkUs) / 1000.0f,
+             (float)(overlayEndUs - waypointMarkUs) / 1000.0f,
+             (unsigned)p3dLabels,
+             (unsigned)p3dPieces);
+    ESP_LOGI(TAG,
+             "P3DDETAIL z%u | cells %.1fms x%u | tail %.1fms | grid %u",
+             (unsigned)zoomLevel,
+             (float)cellsUs / 1000.0f,
+             (unsigned)(tilesGrid * tilesGrid),
+             (float)tailUs / 1000.0f,
+             (unsigned)tilesGrid);
 }
 
 /**
@@ -5029,6 +5613,103 @@ static void drawThickLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t
     }
     for (int8_t i = -half; i <= half; i++)
         drawOffsetWalkRaw(buf, stride, ax, ay, bx, by, i, offsetIsY, rawColor, w, h);
+}
+
+/**
+ * @brief Fills a convex quad clipped to the sprite and to the rows below a top edge.
+ *
+ * @details One pass over the rows of the bounding box, spanning between the leftmost and the
+ *          rightmost crossing of the four edges.
+ *
+ * @param buf      Framebuffer pointer (uint16_t elements).
+ * @param stride   Framebuffer stride in uint16_t elements.
+ * @param ax       First corner X.
+ * @param ay       First corner Y.
+ * @param bx       Second corner X.
+ * @param by       Second corner Y.
+ * @param cx       Third corner X.
+ * @param cy       Third corner Y.
+ * @param dx       Fourth corner X.
+ * @param dy       Fourth corner Y.
+ * @param rawColor Color as stored in the framebuffer.
+ * @param w        Sprite width.
+ * @param h        Sprite height.
+ * @param clipTop  First row the fill may write.
+ */
+static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, int16_t bx,
+                        int16_t by, int16_t cx, int16_t cy, int16_t dx, int16_t dy,
+                        uint16_t rawColor, int16_t w, int16_t h, int16_t clipTop)
+{
+    const int16_t xs[4] = {ax, bx, cx, dx};
+    const int16_t ys[4] = {ay, by, cy, dy};
+
+    int16_t minX = xs[0];
+    int16_t maxX = xs[0];
+    int16_t minY = ys[0];
+    int16_t maxY = ys[0];
+    for (int i = 1; i < 4; i++)
+    {
+        if (xs[i] < minX)
+            minX = xs[i];
+        if (xs[i] > maxX)
+            maxX = xs[i];
+        if (ys[i] < minY)
+            minY = ys[i];
+        if (ys[i] > maxY)
+            maxY = ys[i];
+    }
+
+    if (maxX < 0 || minX >= w || maxY < clipTop || minY >= h)
+        return;
+    if (minY < clipTop)
+        minY = clipTop;
+    if (maxY > h - 1)
+        maxY = h - 1;
+    if (minY > maxY)
+        return;
+
+    for (int16_t y = minY; y <= maxY; y++)
+    {
+        int16_t spanLeft = maxX;
+        int16_t spanRight = minX;
+        bool crossed = false;
+        for (int e = 0; e < 4; e++)
+        {
+            const int16_t y0 = ys[e];
+            const int16_t y1 = ys[(e + 1) & 3];
+            if (y0 == y1)
+                continue;
+            if ((y < y0 && y < y1) || (y > y0 && y > y1))
+                continue;
+
+            const int16_t x0 = xs[e];
+            const int16_t x1 = xs[(e + 1) & 3];
+            const float f = (float)(y - y0) / (float)(y1 - y0);
+            const int16_t xi = (int16_t)lroundf((float)x0 + (float)(x1 - x0) * f);
+            if (xi < spanLeft)
+                spanLeft = xi;
+            if (xi > spanRight)
+                spanRight = xi;
+            crossed = true;
+        }
+
+        if (!crossed)
+        {
+            spanLeft = minX;
+            spanRight = maxX;
+        }
+        if (spanLeft < 0)
+            spanLeft = 0;
+        if (spanRight > w - 1)
+            spanRight = w - 1;
+        if (spanLeft > spanRight)
+            continue;
+
+        uint16_t* p = buf + (uint32_t)y * stride + (uint32_t)spanLeft;
+        for (int16_t x = spanLeft; x <= spanRight; x++)
+            *p++ = rawColor;
+        linePx += (uint32_t)(spanRight - spanLeft + 1);
+    }
 }
 
 /**

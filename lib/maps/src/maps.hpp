@@ -324,9 +324,46 @@ private:
         float pivY = 0.0f;
     };
 
+    /**
+     * @brief Ground-plane to viewport mapping of the pseudo-3D pass.
+     *
+     * @details Same heading, anchor, horizon and tilt the sampling uses, so an overlay lands
+     *          on the pixel its ground point is read from.
+     */
+    struct P3DView
+    {
+        uint16_t* buffer = nullptr;
+        uint32_t stride = 0;
+        int16_t width = 0;
+        int16_t height = 0;
+        int16_t horizonY = 0;
+        float spanY = 0.0f;
+        float halfWidth = 0.0f;
+        float gpsX = 0.0f;
+        float gpsY = 0.0f;
+        float cosH = 1.0f;
+        float sinH = 0.0f;
+        float cosTilt = 1.0f;
+        float depth = 0.0f;
+        int16_t clipTop = 0;
+        float trackHalf = 3.5f;
+    };
+
     void viewPoint(const ViewXform* view, int16_t cx, int16_t cy, int16_t& vx, int16_t& vy) const;
+    bool project3DPointF(const P3DView& view, float gx, float gy, float& px, float& py,
+                         float& scale) const;
+    bool project3DPoint(const P3DView& view, float gx, float gy, int16_t& sx, int16_t& sy,
+                        float& scale) const;
+    void p3dRibbonBegin(const P3DView& view, uint16_t rawColor);
+    void p3dRibbonAdd(float x, float y, float half);
+    void p3dRibbonEnd();
+    void draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, float y1);
+    void draw3DTrack(const P3DView& view);
+    void draw3DWaypoint(const P3DView& view);
+    void draw3DTileLabels(const P3DView& view);
     void drawTileLabels(const ViewXform& view);
     bool ensureLabelSprite();
+    uint8_t trackWidthPx() const;
     void drawTrack(MapCanvas& map, const ViewXform* view);
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
 #if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(EXTRA_LARGE_SCREEN)
