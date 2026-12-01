@@ -2638,14 +2638,16 @@ bool Maps::stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
  * @details One builder for the paint and for the prefetch: if they disagree on which tiles
  *          reach the window, one prepares a set the other never reads. Follow mode pivots on
  *          the GPS position, so the arrow stays on the same pixel; manual heading pivots on
- *          the centre of the grid; with neither, the mapping is a plain translation.
+ *          the centre of the grid; with neither, the mapping is a plain translation. The GPS
+ *          anchor is measured from mapTlX/mapTlY, the same origin the tiles are keyed to, so
+ *          a fix that has crossed into a tile the grid has not adopted yet still lands on the
+ *          pixel of that grid instead of on the pixel of its own tile.
  *
  * @param view Mapping to fill: either the translation, or the pivot and the rotation.
  * @return True when the view is rotated.
  */
 bool Maps::buildViewXform(ViewXform& view)
 {
-    const int8_t gridOffset = (int8_t)(tilesGrid / 2);
     const int32_t gridW = (int32_t)tileWidth;
     const int32_t gridH = (int32_t)tileHeight;
     const int32_t scrW = (int32_t)mapScrWidth;
@@ -2669,9 +2671,13 @@ bool Maps::buildViewXform(ViewXform& view)
         #else
             mapHeading = gpsSnap.heading;
         #endif
+        const int32_t gpsTileX = (int32_t)lon2tilex(gpsSnap.longitude, zoomLevel);
+        const int32_t gpsTileY = (int32_t)lat2tiley(gpsSnap.latitude, zoomLevel);
         navArrowPosition = coord2ScreenPos(gpsSnap.longitude, gpsSnap.latitude, zoomLevel, mapTileSize);
-        view.pivX = (float)(gridOffset * mapTileSize + navArrowPosition.posX);
-        view.pivY = (float)(gridOffset * mapTileSize + navArrowPosition.posY);
+        navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + navArrowPosition.posX);
+        navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + navArrowPosition.posY);
+        view.pivX = (float)navArrowPosition.posX;
+        view.pivY = (float)navArrowPosition.posY;
         angleDeg = 360.0f - mapHeading;
     }
     else if (manualHeading != 0.0f)
@@ -3245,15 +3251,18 @@ void Maps::composeMap()
 
         const float lat = gpsSnap.latitude;
         const float lon = gpsSnap.longitude;
-        const int8_t gridOffset = tilesGrid / 2;
+        const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, Maps::zoomLevel);
+        const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, Maps::zoomLevel);
         Maps::navArrowPosition = Maps::coord2ScreenPos(lon, lat, Maps::zoomLevel, Maps::mapTileSize);
+        Maps::navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + Maps::navArrowPosition.posX);
+        Maps::navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + Maps::navArrowPosition.posY);
 
         if (use3DCache)
             apply3DPerspective(mapHeading);
         else
         {
-            Maps::mapTempSprite.setPivot(gridOffset * mapTileSize + Maps::navArrowPosition.posX,
-                                         gridOffset * mapTileSize + Maps::navArrowPosition.posY);
+            Maps::mapTempSprite.setPivot(Maps::navArrowPosition.posX,
+                                         Maps::navArrowPosition.posY);
             Maps::mapSprite.setPivot(mapScrWidth / 2, mapScrHeight / 2);
             Maps::mapTempSprite.pushRotated(&mapSprite, 360 - mapHeading);
         }
@@ -3404,8 +3413,11 @@ void Maps::displayMap()
 
         const float lat = gpsSnap.latitude;
         const float lon = gpsSnap.longitude;
-        const int8_t gridOffset = tilesGrid / 2;
+        const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, Maps::zoomLevel);
+        const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, Maps::zoomLevel);
         Maps::navArrowPosition = Maps::coord2ScreenPos(lon, lat, Maps::zoomLevel, Maps::mapTileSize);
+        Maps::navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + Maps::navArrowPosition.posX);
+        Maps::navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + Maps::navArrowPosition.posY);
 
         if (!Maps::redrawMap)
         {
@@ -3425,8 +3437,8 @@ void Maps::displayMap()
             apply3DPerspective(mapHeading);
         else
         {
-            Maps::mapTempSprite.setPivot(gridOffset * mapTileSize + Maps::navArrowPosition.posX,
-                                         gridOffset * mapTileSize + Maps::navArrowPosition.posY);
+            Maps::mapTempSprite.setPivot(Maps::navArrowPosition.posX,
+                                         Maps::navArrowPosition.posY);
             Maps::mapSprite.setPivot(mapScrWidth / 2, mapScrHeight / 2);
             Maps::mapTempSprite.pushRotated(&mapSprite, 360 - mapHeading);
         }
@@ -3572,7 +3584,8 @@ bool Maps::p3dCellTableMatches(int32_t tlX, int32_t tlY) const
  *
  * @details The pool is shared with the pan staging and with the composition of the other
  *          backends, so a slot can be taken by another tile while the grid origin stays
- *          put; the keys are compared before the table is trusted for another pass.
+ *          put; the keys are compared before the table is trusted for another pass. A slot
+ *          whose fill failed is not a tile either, so it rejects the table as well.
  *
  * @return True when the table is complete and every key matches.
  */
@@ -3587,7 +3600,7 @@ bool Maps::p3dCellTableHoldsKeys() const
         {
             const int index = gy * tilesGrid + gx;
             const int8_t slot = p3dCellSlot[index];
-            if (slot < 0)
+            if (slot < 0 || tilePoolMissing[slot])
                 return false;
             if (tilePoolKey[slot] != p3dCellKey[index])
                 return false;
@@ -3603,7 +3616,10 @@ bool Maps::p3dCellTableHoldsKeys() const
  * @details One lookup per cell with the producer of the active backend, keeping the slot,
  *          the tile address and the pool key of each one. A cell whose tile the archive
  *          does not have is left empty and flags a gap, so the next pass tries the grid
- *          again instead of drawing the hole forever.
+ *          again instead of drawing the hole forever. The pool is the size of the grid, so
+ *          a fill can evict a slot an earlier cell already resolved; the resolved cells are
+ *          compared against the pool once the pass is complete and the stale ones are
+ *          resolved again before the table is handed out.
  *
  * @param tlX Tile column of the grid origin.
  * @param tlY Tile row of the grid origin.
@@ -3619,29 +3635,51 @@ void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
     p3dCellZoom = zoom;
     p3dCellGap = false;
 
-    for (int gy = 0; gy < tilesGrid; gy++)
+    auto resolveCell = [&](int index, int gx, int gy)
     {
-        for (int gx = 0; gx < tilesGrid; gx++)
+        const uint32_t tileX = (uint32_t)(tlX + gx);
+        const uint32_t tileY = (uint32_t)(tlY + gy);
+        const int8_t slot = viewportTileSlot(tileX, tileY, zoom);
+
+        p3dCellPtr[index] = nullptr;
+        p3dCellSlot[index] = -1;
+        p3dCellKey[index] = 0;
+
+        if (slot < 0 || tilePoolMissing[slot])
         {
-            const int index = gy * tilesGrid + gx;
-            const uint32_t tileX = (uint32_t)(tlX + gx);
-            const uint32_t tileY = (uint32_t)(tlY + gy);
-            const int8_t slot = viewportTileSlot(tileX, tileY, zoom);
-
-            p3dCellPtr[index] = nullptr;
-            p3dCellSlot[index] = -1;
-            p3dCellKey[index] = 0;
-
-            if (slot < 0 || tilePoolMissing[slot])
-            {
-                p3dCellGap = true;
-                continue;
-            }
-
-            p3dCellPtr[index] = tilePoolBuf + tileBytes * (size_t)slot;
-            p3dCellSlot[index] = slot;
-            p3dCellKey[index] = tilePoolKeyOf(tileX, tileY, zoom);
+            p3dCellGap = true;
+            return;
         }
+
+        p3dCellPtr[index] = tilePoolBuf + tileBytes * (size_t)slot;
+        p3dCellSlot[index] = slot;
+        p3dCellKey[index] = tilePoolKeyOf(tileX, tileY, zoom);
+    };
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+        for (int gx = 0; gx < tilesGrid; gx++)
+            resolveCell(gy * tilesGrid + gx, gx, gy);
+
+    for (int round = 0; round < 2; round++)
+    {
+        bool stale = false;
+        for (int gy = 0; gy < tilesGrid; gy++)
+        {
+            for (int gx = 0; gx < tilesGrid; gx++)
+            {
+                const int index = gy * tilesGrid + gx;
+                const int8_t slot = p3dCellSlot[index];
+                if (slot < 0)
+                    continue;
+                if (tilePoolKey[slot] == p3dCellKey[index] && !tilePoolMissing[slot])
+                    continue;
+
+                stale = true;
+                resolveCell(index, gx, gy);
+            }
+        }
+        if (!stale)
+            break;
     }
 
     p3dCellValid = true;
@@ -4129,8 +4167,8 @@ void Maps::draw3DTileLabels(const P3DView& view)
  *          constant band above a fixed horizon, so it is painted once when the pass enters
  *          3D and left alone while the viewport keeps its size. `clipTop` is the first row the
  *          pass has map for, and the overlays stop there so nothing floats over that band.
- *          The tile pointers are kept in a table built once per grid origin: the pass only
- *          copies them, and the grid is resolved again when the origin, the zoom or the
+ *          The tile pointers are kept in a table built once per grid origin: the pass checks
+ *          it and copies it, and the grid is resolved again when the origin, the zoom or the
  *          pool moves, or when a slot no longer holds the tile it did.
  *
  * @param heading  Current map heading in degrees (0 = north up, 90 = east up).
@@ -4155,16 +4193,15 @@ void Maps::apply3DPerspective(uint16_t heading)
     const int64_t cellsMarkUs = esp_timer_get_time();
     if (src == nullptr)
     {
-        if (!p3dCellTableMatches(tlX, tlY))
+        if (!p3dCellTableMatches(tlX, tlY) || !p3dCellTableHoldsKeys())
             build3DCellTable(tlX, tlY);
         for (int i = 0; i < tilesGrid * tilesGrid; i++)
             cell[i] = p3dCellPtr[i];
     }
     const uint32_t cellsUs = (uint32_t)(esp_timer_get_time() - cellsMarkUs);
 
-    const int8_t gridOffset = tilesGrid / 2;
-    const int gpsTileX = gridOffset * mapTileSize + (int)navArrowPosition.posX;
-    const int gpsTileY = gridOffset * mapTileSize + (int)navArrowPosition.posY;
+    const int gpsTileX = (int)navArrowPosition.posX;
+    const int gpsTileY = (int)navArrowPosition.posY;
 
     int gpsScreenY = dstH * 3 / 4 - mapClimbShift;
 
@@ -4280,11 +4317,6 @@ void Maps::apply3DPerspective(uint16_t heading)
 
     const int64_t samplingEndUs = esp_timer_get_time();
 
-    if (src == nullptr && !p3dCellTableHoldsKeys())
-        build3DCellTable(tlX, tlY);
-
-    const uint32_t tailUs = (uint32_t)(esp_timer_get_time() - samplingEndUs);
-
     Maps::skyPainted = true;
 
     if (src != nullptr)
@@ -4334,11 +4366,10 @@ void Maps::apply3DPerspective(uint16_t heading)
              (unsigned)p3dLabels,
              (unsigned)p3dPieces);
     ESP_LOGI(TAG,
-             "P3DDETAIL z%u | cells %.1fms x%u | tail %.1fms | grid %u",
+             "P3DDETAIL z%u | cells %.1fms x%u | grid %u",
              (unsigned)zoomLevel,
              (float)cellsUs / 1000.0f,
              (unsigned)(tilesGrid * tilesGrid),
-             (float)tailUs / 1000.0f,
              (unsigned)tilesGrid);
 }
 
