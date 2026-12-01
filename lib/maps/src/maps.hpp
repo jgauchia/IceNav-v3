@@ -354,6 +354,8 @@ private:
                          float& scale) const;
     bool project3DPoint(const P3DView& view, float gx, float gy, int16_t& sx, int16_t& sy,
                         float& scale) const;
+    void ribbonBegin(uint16_t* buf, uint32_t stride, int16_t width, int16_t height,
+                     int16_t clipTop, uint16_t rawColor);
     void p3dRibbonBegin(const P3DView& view, uint16_t rawColor);
     void p3dRibbonAdd(float x, float y, float half);
     void p3dRibbonEnd();

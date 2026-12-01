@@ -726,9 +726,6 @@ bool Maps::trackViewBounds(tileBounds& bounds)
     return bounds.lat_min <= bounds.lat_max && bounds.lon_min <= bounds.lon_max;
 }
 
-static void drawThickLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t y0,
-                             int16_t x1, int16_t y1, uint8_t width, uint16_t rawColor,
-                             int16_t w, int16_t h);
 static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, int16_t bx,
                         int16_t by, int16_t cx, int16_t cy, int16_t dx, int16_t dy,
                         uint16_t rawColor, int16_t w, int16_t h, int16_t clipTop);
@@ -791,8 +788,9 @@ uint8_t Maps::trackWidthPx() const
 /**
  * @brief Draw current track on map
  *
- * @details Culls index segments by geographic bounds, because the pixel space of latLonToPixel()
- *          wraps far from the origin. Without an index it draws the whole track.
+ * @details Culls index segments by geographic bounds (the pixel space of latLonToPixel() wraps
+ *          far from the origin; without an index it draws the whole track) and emits the track
+ *          as one ribbon of quads, the emitter the pseudo-3D pass already uses.
  *
  * @param map Target sprite.
  * @param view Grid-canvas to destination mapping, or nullptr to draw unshifted.
@@ -806,15 +804,19 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
     const bool haveBounds = trackViewBounds(viewBounds);
 
     uint16_t* const trackBuf = static_cast<uint16_t*>(map.getBuffer());
-    const int16_t viewW = (int16_t)map.width();
-    const int16_t viewH = (int16_t)map.height();
-    const bool rawPath = (trackBuf != nullptr && (view == nullptr || !view->rotate));
-    const uint32_t trackStride = (trackBuf && viewH > 0)
-                                     ? (uint32_t)(map.bufferLength() / ((size_t)viewH * 2)) : 0;
+    if (trackBuf == nullptr)
+        return;
+
+    const int16_t trackW = (int16_t)map.width();
+    const int16_t trackH = (int16_t)map.height();
+    if (trackH <= 0)
+        return;
+
+    const uint32_t trackStride = (uint32_t)(map.bufferLength() / ((size_t)trackH * 2));
     const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
-    const int16_t trackW = viewW;
-    const int16_t trackH = viewH;
-    const uint8_t trackWidth = trackWidthPx();
+    const float trackHalf = (float)trackWidthPx() * 0.5f;
+
+    ribbonBegin(trackBuf, trackStride, trackW, trackH, 0, trackColor);
 
     const int lastIdx = (int)navCtx.trackData.size() - 1;
     TrackSegment wholeTrack;
@@ -833,11 +835,17 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
     {
         const TrackSegment& seg = segments[s];
         if (seg.endIdx < 1)
+        {
+            p3dRibbonEnd();
             continue;
+        }
         if (haveBounds && segmentCount > 1 &&
             (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
              seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
+        {
+            p3dRibbonEnd();
             continue;
+        }
 
         const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
         int16_t prevX;
@@ -858,16 +866,16 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
             if ((x0 >= 0 && x0 < trackW && y0 >= 0 && y0 < trackH) ||
                 (x1 >= 0 && x1 < trackW && y1 >= 0 && y1 < trackH))
             {
-                if (rawPath)
-                    drawThickLineRaw(trackBuf, trackStride, x0, y0, x1, y1, trackWidth, trackColor,
-                                     trackW, trackH);
-                else
-                    map.drawWideLine(x0, y0, x1, y1, (float)trackWidth * 0.5f, 0x6298);
+                p3dRibbonAdd((float)x0, (float)y0, trackHalf);
+                p3dRibbonAdd((float)x1, (float)y1, trackHalf);
             }
+            else
+                p3dRibbonEnd();
             prevX = curX;
             prevY = curY;
         }
     }
+    p3dRibbonEnd();
     const uint32_t trackPxDelta = linePx - linePxStart;
     trkPx += trackPxDelta;
     linePx -= trackPxDelta;
@@ -3797,6 +3805,31 @@ static void ribbonEmit()
 }
 
 /**
+ * @brief Points the ribbon emitter at a framebuffer.
+ *
+ * @details The 2D track and the pseudo-3D one share the emitter; only the mapping that
+ *          walks the centreline changes.
+ *
+ * @param buf      Framebuffer pointer (uint16_t elements).
+ * @param stride   Framebuffer stride in uint16_t elements.
+ * @param width    Framebuffer width.
+ * @param height   Framebuffer height.
+ * @param clipTop  First row the fill may write.
+ * @param rawColor Color as stored in the framebuffer.
+ */
+void Maps::ribbonBegin(uint16_t* buf, uint32_t stride, int16_t width, int16_t height,
+                       int16_t clipTop, uint16_t rawColor)
+{
+    ribbonStage = 0;
+    ribbonBuf = buf;
+    ribbonStride = stride;
+    ribbonWidth = width;
+    ribbonHeight = height;
+    ribbonClipTop = clipTop;
+    ribbonColor = rawColor;
+}
+
+/**
  * @brief Starts a ribbon run over the pseudo-3D viewport.
  *
  * @details The run spans ground segments; only a discontinuity closes it.
@@ -3806,13 +3839,7 @@ static void ribbonEmit()
  */
 void Maps::p3dRibbonBegin(const P3DView& view, uint16_t rawColor)
 {
-    ribbonStage = 0;
-    ribbonBuf = view.buffer;
-    ribbonStride = view.stride;
-    ribbonWidth = view.width;
-    ribbonHeight = view.height;
-    ribbonClipTop = view.clipTop;
-    ribbonColor = rawColor;
+    ribbonBegin(view.buffer, view.stride, view.width, view.height, view.clipTop, rawColor);
 }
 
 /**
