@@ -30,7 +30,8 @@ public:
     static void closePack();
     static bool isOpen();
     static bool findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length);
-    static bool readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize);
+    static bool readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize,
+                         uint32_t* readUs = nullptr, uint32_t* inflateUs = nullptr);
     static bool reserveTileBuffer(size_t capacity);
     static uint64_t tileIdFromZxy(uint8_t zoom, uint32_t tileX, uint32_t tileY);
     static const char* lastError();

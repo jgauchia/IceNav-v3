@@ -89,6 +89,25 @@ static uint32_t trkPx = 0;
 static uint32_t p3dLabels = 0;
 static uint32_t p3dPieces = 0;
 
+static uint32_t cacheHits = 0;
+static uint32_t cacheMisses = 0;
+static uint32_t cacheLoads = 0;
+static uint32_t cacheEvictions = 0;
+static uint32_t featureTileMax = 0;
+static uint32_t casingTileMax = 0;
+static uint32_t textTileMax = 0;
+static uint32_t layerTileMax[16] = {};
+static uint32_t guiFrames = 0;
+static uint32_t guiTiles = 0;
+static uint32_t guiFrameUs = 0;
+static uint32_t guiFillUs = 0;
+static volatile bool guiFrameActive = false;
+static uint32_t mvtReadUs = 0;
+static uint32_t mvtInflateUs = 0;
+static uint32_t mvtDecodeUs = 0;
+static uint32_t mvtPaintUs = 0;
+static uint32_t mvtTiles = 0;
+
 /**
  * @brief Temporary probe: one vector line, with its time and its pixels.
  */
@@ -2047,6 +2066,81 @@ void Maps::mapRenderTask(void* pvParameters)
                 if (viewportComplete)
                     passCounter++;
                 const uint32_t passTiles = viewportComplete ? tilesRendered : 0;
+                uint32_t repCacheHits = 0;
+                uint32_t repCacheMisses = 0;
+                uint32_t repCacheLoads = 0;
+                uint32_t repCacheEvictions = 0;
+                uint32_t repLiveCount = 0;
+                uint32_t repLiveBytes = 0;
+                uint32_t repFreeCount = 0;
+                uint32_t repFreeBytes = 0;
+                uint32_t repEdgeBytes = 0;
+                uint32_t repFeatureMax = 0;
+                uint32_t repCasingMax = 0;
+                uint32_t repTextMax = 0;
+                uint32_t repLayerMax = 0;
+                uint32_t repLayerPriority = 0;
+                uint32_t repGuiFrames = 0;
+                uint32_t repGuiTiles = 0;
+                uint32_t repGuiFrameUs = 0;
+                uint32_t repGuiFillUs = 0;
+                uint32_t repMvtReadUs = 0;
+                uint32_t repMvtInflateUs = 0;
+                uint32_t repMvtDecodeUs = 0;
+                uint32_t repMvtPaintUs = 0;
+                uint32_t repMvtTiles = 0;
+                if (viewportComplete)
+                {
+                    repCacheHits = cacheHits;
+                    repCacheMisses = cacheMisses;
+                    repCacheLoads = cacheLoads;
+                    repCacheEvictions = cacheEvictions;
+                    cacheHits = 0;
+                    cacheMisses = 0;
+                    cacheLoads = 0;
+                    cacheEvictions = 0;
+                    repGuiFrames = guiFrames;
+                    repGuiTiles = guiTiles;
+                    repGuiFrameUs = guiFrameUs;
+                    repGuiFillUs = guiFillUs;
+                    guiFrames = 0;
+                    guiTiles = 0;
+                    guiFrameUs = 0;
+                    guiFillUs = 0;
+                    repFeatureMax = featureTileMax;
+                    repCasingMax = casingTileMax;
+                    repTextMax = textTileMax;
+                    for (uint8_t i = 0; i < 16; i++)
+                    {
+                        if (layerTileMax[i] > repLayerMax)
+                        {
+                            repLayerMax = layerTileMax[i];
+                            repLayerPriority = i;
+                        }
+                    }
+                    repMvtReadUs = mvtReadUs;
+                    repMvtInflateUs = mvtInflateUs;
+                    repMvtDecodeUs = mvtDecodeUs;
+                    repMvtPaintUs = mvtPaintUs;
+                    repMvtTiles = mvtTiles;
+                    repLiveCount = (uint32_t)instance->vectorCache.size();
+                    for (const auto& entry : instance->vectorCache)
+                        repLiveBytes += (uint32_t)entry.size;
+                    repFreeCount = (uint32_t)instance->bufferFreeList.size();
+                    for (const auto& entry : instance->bufferFreeList)
+                        repFreeBytes += (uint32_t)entry.capacity;
+                    repEdgeBytes = (uint32_t)(instance->edgePool.capacity() * sizeof(Edge));
+                    featureTileMax = 0;
+                    casingTileMax = 0;
+                    textTileMax = 0;
+                    for (uint8_t i = 0; i < 16; i++)
+                        layerTileMax[i] = 0;
+                    mvtReadUs = 0;
+                    mvtInflateUs = 0;
+                    mvtDecodeUs = 0;
+                    mvtPaintUs = 0;
+                    mvtTiles = 0;
+                }
                 xSemaphoreGiveRecursive(instance->mapMutex);
                 if (viewportComplete)
                 {
@@ -2127,6 +2221,40 @@ void Maps::mapRenderTask(void* pvParameters)
                         yieldProbeWaitUs = 0;
                         lineProbeUs = 0;
                         lineProbePx = 0;
+                    }
+                    ESP_LOGI(TAG,
+                             "CACHE z%u #%u | hit %u miss %u load %u evict %u | live %u %.1fkB free %u %.1fkB | edge %.1fkB | feat max %u | idx max L%u %u | cas max %u | txt max %u | gui[f %u t %u %.1fms fill %.1fms]",
+                             (unsigned)instance->zoomLevel,
+                             (unsigned)passCounter,
+                             (unsigned)repCacheHits,
+                             (unsigned)repCacheMisses,
+                             (unsigned)repCacheLoads,
+                             (unsigned)repCacheEvictions,
+                             (unsigned)repLiveCount,
+                             repLiveBytes / 1024.0,
+                             (unsigned)repFreeCount,
+                             repFreeBytes / 1024.0,
+                             repEdgeBytes / 1024.0,
+                             (unsigned)repFeatureMax,
+                             (unsigned)repLayerPriority,
+                             (unsigned)repLayerMax,
+                             (unsigned)repCasingMax,
+                             (unsigned)repTextMax,
+                             (unsigned)repGuiFrames,
+                             (unsigned)repGuiTiles,
+                             repGuiFrameUs / 1000.0,
+                             repGuiFillUs / 1000.0);
+                    if (instance->mvtBackend)
+                    {
+                        ESP_LOGI(TAG,
+                                 "V15 z%u #%u | read %.1fms inflate %.1fms decode %.1fms paint %.1fms | tiles %u",
+                                 (unsigned)instance->zoomLevel,
+                                 (unsigned)passCounter,
+                                 repMvtReadUs / 1000.0,
+                                 repMvtInflateUs / 1000.0,
+                                 repMvtDecodeUs / 1000.0,
+                                 repMvtPaintUs / 1000.0,
+                                 (unsigned)repMvtTiles);
                     }
                     {
                         static char layerLine[448];
@@ -2557,7 +2685,13 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
     if (slot < 0)
         return -1;
 
+    const int64_t produceMarkUs = esp_timer_get_time();
     produceTile(slot, tileX, tileY, zoom, paintUs);
+    if (guiFrameActive && isNavTiled())
+    {
+        guiTiles++;
+        guiFillUs += (uint32_t)(esp_timer_get_time() - produceMarkUs);
+    }
     return slot;
 }
 
@@ -2595,8 +2729,10 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     tileLabels[slot].clear();
 
     size_t dataSize = 0;
+    uint32_t mvtRead = 0;
+    uint32_t mvtInflate = 0;
     const int64_t loadMarkUs = esp_timer_get_time();
-    uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize) :
+    uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize, &mvtRead, &mvtInflate) :
                                  vectorCacheLookupOrLoad(tileX, tileY, zoom, dataSize);
     const uint32_t loadUs = (uint32_t)(esp_timer_get_time() - loadMarkUs);
     if (paintUs != nullptr)
@@ -2604,6 +2740,12 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         decLoadUs += loadUs;
         if (loadUs > decLoadMaxUs)
             decLoadMaxUs = loadUs;
+        if (mvtBackend)
+        {
+            mvtReadUs += mvtRead;
+            mvtInflateUs += mvtInflate;
+            mvtTiles++;
+        }
     }
     if (!data || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
     {
@@ -2616,9 +2758,26 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         decodeVectorFeaturesMvt(data, dataSize, 0, 0, zoom);
     else
         decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
+    const uint32_t decodeUs = (uint32_t)(esp_timer_get_time() - decodeMarkUs);
     if (paintUs != nullptr)
-        decDecUs += (uint32_t)(esp_timer_get_time() - decodeMarkUs);
+    {
+        decDecUs += decodeUs;
+        if (mvtBackend)
+            mvtDecodeUs += decodeUs;
+    }
     tilePoolMissing[slot] = false;
+
+    if ((uint32_t)featurePool.size() > featureTileMax)
+        featureTileMax = (uint32_t)featurePool.size();
+    for (uint8_t i = 0; i < 16; i++)
+    {
+        if ((uint32_t)layers[i].size() > layerTileMax[i])
+            layerTileMax[i] = (uint32_t)layers[i].size();
+        if ((uint32_t)layersCasing[i].size() > casingTileMax)
+            casingTileMax = (uint32_t)layersCasing[i].size();
+        if ((uint32_t)layersText[i].size() > textTileMax)
+            textTileMax = (uint32_t)layersText[i].size();
+    }
 
     tileLabels[slot].clear();
     uint8_t labelDrops = 0;
@@ -2680,8 +2839,13 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         for (uint16_t idx : layersCasing[i])
             renderVectorLine(featurePool[idx], tileDecodeSprite, false);
     }
+    const uint32_t paintTileUs = (uint32_t)(esp_timer_get_time() - paintMarkUs);
     if (paintUs != nullptr)
-        *paintUs += (uint32_t)(esp_timer_get_time() - paintMarkUs);
+    {
+        *paintUs += paintTileUs;
+        if (mvtBackend)
+            mvtPaintUs += paintTileUs;
+    }
     return true;
 }
 
@@ -3492,7 +3656,12 @@ void Maps::displayMap()
     if (!mapSet.vectorMap || poolView ||
         (mapTempSprite.getBuffer() == nullptr && !use3DCache))
     {
+        const int64_t guiFrameMarkUs = esp_timer_get_time();
+        guiFrames++;
+        guiFrameActive = true;
         composeTileViewport();
+        guiFrameActive = false;
+        guiFrameUs += (uint32_t)(esp_timer_get_time() - guiFrameMarkUs);
         Maps::redrawMap = false;
         mapCanvasParent()->endWrite();
         xSemaphoreGiveRecursive(mapMutex);
@@ -6352,9 +6521,11 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
             vectorCache[i].lastAccess = ++cacheCounter;
             vectorCache[i].isPinned = true;
             outDataSize = vectorCache[i].size;
+            cacheHits++;
             return vectorCache[i].data;
         }
     }
+    cacheMisses++;
 
     if (!VectMapReader::openPack(zoom))
         return nullptr;
@@ -6391,6 +6562,7 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
             {
                 bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].size});
                 vectorCache.erase(vectorCache.begin() + i);
+                cacheEvictions++;
             }
         }
         data = acquireCacheBuffer(size);
@@ -6420,9 +6592,11 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         {
             bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].size});
             vectorCache.erase(vectorCache.begin() + lru);
+            cacheEvictions++;
         }
     }
 
+    cacheLoads++;
     vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0});
     outDataSize = size;
     return data;
@@ -6559,6 +6733,7 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
                     {
                         bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].size});
                         vectorCache.erase(vectorCache.begin() + i);
+                        cacheEvictions++;
                     }
                 }
                 tileBuf = acquireCacheBuffer(tileSize);
@@ -6585,8 +6760,10 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
                 {
                     bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].size});
                     vectorCache.erase(vectorCache.begin() + lru);
+                    cacheEvictions++;
                 }
             }
+            cacheLoads++;
             vectorCache.push_back({tileBuf, tileSize, cellHash, ++cacheCounter, true, 0});
         }
 

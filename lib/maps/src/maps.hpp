@@ -141,7 +141,7 @@ private:
     void preloadVectorTiles(int8_t dirX, int8_t dirY, uint8_t stepCount = 1);
     bool renderVectorViewport(float centerLat, float centerLon, uint8_t zoom);
     void renderVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, int16_t screenX, int16_t screenY, MapCanvas &map);
-    uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
+    uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs = nullptr, uint32_t* inflateUs = nullptr);
     bool ensureMvtBuffers();
     bool ensureMvtScratch();
     bool ensureMvtArena();

@@ -326,15 +326,21 @@ static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defa
 /**
  * @brief Fetch and inflate one MVT tile into the scratch buffer.
  *
- * @param tileX   Global tile column.
- * @param tileY   Global tile row.
- * @param zoom    Zoom level.
- * @param outSize Output: inflated size.
+ * @param tileX     Global tile column.
+ * @param tileY     Global tile row.
+ * @param zoom      Zoom level.
+ * @param outSize   Output: inflated size.
+ * @param readUs    Accumulator for the storage read, or null.
+ * @param inflateUs Accumulator for the inflation, or null.
  * @return Pointer to the inflated tile, or nullptr.
  */
-uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize)
+uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs, uint32_t* inflateUs)
 {
     outSize = 0;
+    if (readUs != nullptr)
+        *readUs = 0;
+    if (inflateUs != nullptr)
+        *inflateUs = 0;
     if (!PmtilesReader::isOpen())
         return nullptr;
 
@@ -355,7 +361,7 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
     if (zoom <= MVT_COMPRESSED_RESERVE_MAX_ZOOM)
         PmtilesReader::reserveTileBuffer(MVT_COMPRESSED_BYTES);
 
-    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
+    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
     {
         // A low zoom tile inflates past the floor a 3D pass can afford: double the
         // scratch and read the same tile again instead of leaving it out of the map.
@@ -378,7 +384,7 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
                 if (mvtTileBuffer)
                 {
                     mvtTileBufferSize = target;
-                    if (PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
+                    if (PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
                         return mvtTileBuffer;
                 }
             }
