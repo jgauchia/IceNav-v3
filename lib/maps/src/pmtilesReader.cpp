@@ -32,8 +32,11 @@ static const char* TAG = "PMTILES";
 static constexpr size_t PMTILES_HEADER_SIZE = 127;
 /// Largest directory accepted, in entries. Protomaps leaves stay below 15k.
 static constexpr uint32_t PMTILES_MAX_ENTRIES = 60000;
-/// Directory working buffer: the planet's largest leaf expands to about 101 KB.
+/// Directory working buffer ceiling: the planet's largest leaf expands to about 101 KB.
 static constexpr size_t PMTILES_DIR_BUFFER = 262144;
+/// First directory buffer size. A leaf is a few KB in practice and the ceiling
+/// asked up front was the largest contiguous hole a 3D pass still needs.
+static constexpr size_t PMTILES_DIR_START_BUFFER = 32768;
 /// seekAndReadDirect takes a 32-bit offset, so the archive must fit in 2 GiB.
 static constexpr uint64_t PMTILES_MAX_ARCHIVE = 0x7FFFFFFFULL;
 
@@ -220,10 +223,19 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
     size_t dataLength = (size_t)length;
     if (internalCompression == PMTILES_COMP_GZIP)
     {
-        if (!ensureInflateBuffer(PMTILES_DIR_BUFFER))
-            return false;
-        if (!gunzip(compressedBuffer, (size_t)length, inflateBuffer, inflateCapacity, dataLength))
-            return false;
+        size_t capacity = PMTILES_DIR_START_BUFFER;
+        for (;;)
+        {
+            if (!ensureInflateBuffer(capacity))
+                return false;
+            if (gunzip(compressedBuffer, (size_t)length, inflateBuffer, inflateCapacity, dataLength))
+                break;
+            if (capacity >= PMTILES_DIR_BUFFER || strcmp(errorText, "tile does not fit") != 0)
+                return false;
+            capacity = (capacity * 2 > PMTILES_DIR_BUFFER) ? PMTILES_DIR_BUFFER : capacity * 2;
+        }
+        ESP_LOGI(TAG, "directory %u B compressed, %u B inflated in a %u B buffer",
+                 (unsigned)length, (unsigned)dataLength, (unsigned)capacity);
         data = inflateBuffer;
     }
     else if (internalCompression != PMTILES_COMP_NONE)
@@ -591,6 +603,31 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
 }
 
 /**
+ * @brief Take the compressed-tile buffer ahead of a pass, at a fixed capacity.
+ *
+ * @details A pass starts with a small tile, so a buffer sized per tile stays
+ *          small and then fails on a low zoom tile once the arena has taken the
+ *          heap. Taking it at a fixed capacity before the arena keeps the room it
+ *          will need, and readTile only grows it for a tile beyond that.
+ *
+ * @param capacity Bytes to keep for the compressed tile.
+ * @return True when the buffer is ready.
+ */
+bool PmtilesReader::reserveTileBuffer(size_t capacity)
+{
+    if (compressedBuffer && compressedCapacity >= capacity)
+        return true;
+    uint8_t* resized = static_cast<uint8_t*>(allocPsramFirst(capacity));
+    if (!resized)
+        return false;
+    if (compressedBuffer)
+        heap_caps_free(compressedBuffer);
+    compressedBuffer = resized;
+    compressedCapacity = capacity;
+    return true;
+}
+
+/**
  * @brief Ensure the compressed-tile working buffer can hold a given length.
  *
  * @param bytes Required capacity.
@@ -604,7 +641,11 @@ bool PmtilesReader::ensureCompressedBuffer(size_t bytes)
     uint8_t* resized = static_cast<uint8_t*>(allocPsramFirst(capacity));
     if (!resized)
     {
-        errorText = "no memory for the compressed buffer";
+        // The size is part of the reason: a low zoom tile asks for several
+        // hundred KB, which is what a pass short on PSRAM has to be told.
+        static char text[64];
+        snprintf(text, sizeof(text), "no memory for the compressed buffer (%u B)", (unsigned)capacity);
+        errorText = text;
         return false;
     }
     if (compressedBuffer)

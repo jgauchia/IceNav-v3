@@ -142,8 +142,11 @@ private:
     void renderVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, int16_t screenX, int16_t screenY, MapCanvas &map);
     uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
     bool ensureMvtBuffers();
+    bool ensureMvtScratch();
+    bool ensureMvtArena();
     void releaseMvtBuffers();
     void releaseMvtMemory();
+    bool reserveMvtArenaBlock();
     bool takeMvtArenaBlock();
     void resetMvtArena();
     void decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom);
@@ -452,6 +455,7 @@ private:
     bool tilePoolReady = false;
     bool vectorBackendOpen = false;
     uint8_t* mvtBlocks[MVT_ARENA_BLOCK_COUNT] = { nullptr };
+    size_t mvtBlockBytes[MVT_ARENA_BLOCK_COUNT] = { 0 };
     uint8_t mvtBlockCount = 0;
     uint8_t mvtBlockIndex = 0;
     uint8_t* mvtArena = nullptr;

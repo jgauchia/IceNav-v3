@@ -26,18 +26,64 @@ static const char* TAG = "MVTTILE";
 /// Vertices kept for a single layer feature. Matches Maps::MAX_POLYGON_POINTS,
 /// which is private: a longer ring would be refused by the renderer.
 static constexpr uint16_t MVT_MAX_POINTS = 8192;
-/// Arena block the decoder fills before taking the next one. Six blocks keep the
-/// previous ceilings (3 MB on P4, 1,5 MB on S3), but a light pass only pays the
-/// block it touches and a dense map grows into the rest: the size stops being a
-/// bet on the densest map anybody will load.
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-static constexpr size_t MVT_ARENA_BLOCK_BYTES = 512 * 1024;
 /// Inflated tile scratch: the densest measured z15 tile is 566 KB.
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
 static constexpr size_t MVT_TILE_BYTES = 1024 * 1024;
 #else
-static constexpr size_t MVT_ARENA_BLOCK_BYTES = 256 * 1024;
 static constexpr size_t MVT_TILE_BYTES = 768 * 1024;
 #endif
+
+/**
+ * @brief Arena block size for the PSRAM the board actually has.
+ *
+ * @details On 8 MB a 3D pass leaves holes of about 200 KB, and a block freed last
+ *          pass reports 12 B less than it was asked for, so the block is 128 KB: it
+ *          fits with room to spare and the hole re-forms. Sizes follow installed
+ *          PSRAM, not the target: 512 KB on 32 MB, 256 KB on 16 MB.
+ *
+ * @return Bytes per arena block.
+ */
+static size_t mvtArenaBlockBytes()
+{
+    const size_t psramTotal = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    if (psramTotal >= 32u * 1024u * 1024u)
+        return 512 * 1024;
+    if (psramTotal >= 16u * 1024u * 1024u)
+        return 256 * 1024;
+    return 128 * 1024;
+}
+
+/// Scratch a pass falls back to when the full ceiling cannot share PSRAM with an
+/// arena block. A 3D pass on 8 MB leaves about 1 MB free, so the ceiling never fits.
+static constexpr size_t MVT_TILE_FLOOR_BYTES = 384 * 1024;
+
+/// Smallest block accepted when PSRAM keeps no room for a full one. A densest 3D
+/// tile needs about 230 KB, so a 100 KB leftover still decodes most of it.
+static constexpr size_t MVT_ARENA_MIN_BLOCK_BYTES = 32 * 1024;
+
+/// Compressed tile room kept for the whole pass. A z10 tile reached 197 KB, and the
+/// buffer has to exist before the arena takes the heap, or the low zooms lose tiles.
+static constexpr size_t MVT_COMPRESSED_BYTES = 256 * 1024;
+
+/// Highest zoom that takes the fixed compressed buffer. From z13 up the tiles are
+/// small and the buffer grows to the tile, which leaves the arena more room.
+static constexpr uint8_t MVT_COMPRESSED_RESERVE_MAX_ZOOM = 12;
+
+/**
+ * @brief Pick the first inflated-tile scratch size from the largest free PSRAM block.
+ *
+ * @details Both buffers come out of that block, so the ceiling stays only while the
+ *          block still holds the arena afterwards. Free size alone is not enough: the
+ *          sum fitted with 34 KB to spare and the arena then missed by 12 bytes.
+ *
+ * @return Bytes to request for the inflated tile scratch.
+ */
+static size_t mvtInitialTileBytes()
+{
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < MVT_TILE_BYTES + mvtArenaBlockBytes())
+        return MVT_TILE_FLOOR_BYTES;
+    return MVT_TILE_BYTES;
+}
 
 /// A drawable kind derived from a style rule. None marks a class the firmware knows
 /// about on purpose only to keep it off the map.
@@ -295,53 +341,189 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
     uint64_t offset = 0;
     uint32_t length = 0;
     if (!PmtilesReader::findTile(tileX, tileY, zoom, offset, length))
+    {
+        ESP_LOGW(TAG, "z%u tile %u,%u: %s", (unsigned)zoom, (unsigned)tileX, (unsigned)tileY,
+                 PmtilesReader::lastError());
+        return nullptr;
+    }
+
+    if (!ensureMvtScratch())
         return nullptr;
 
-    if (!ensureMvtBuffers())
-        return nullptr;
+    // Low zooms carry tiles of 100 KB and more compressed, and the first tile of the
+    // pass is the only moment the buffer can be sized before the arena takes the heap.
+    if (zoom <= MVT_COMPRESSED_RESERVE_MAX_ZOOM)
+        PmtilesReader::reserveTileBuffer(MVT_COMPRESSED_BYTES);
 
     if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
     {
-        // The caller logs the tile and the reason, so a failed tile leaves one line.
+        // A low zoom tile inflates past the floor a 3D pass can afford: double the
+        // scratch and read the same tile again instead of leaving it out of the map.
+        const bool doesNotFit = strcmp(PmtilesReader::lastError(), "tile does not fit") == 0;
+        size_t target = mvtTileBufferSize * 2;
+        if (target > MVT_TILE_BYTES)
+            target = MVT_TILE_BYTES;
+        if (doesNotFit && target > mvtTileBufferSize)
+        {
+            const size_t previous = mvtTileBufferSize;
+            heap_caps_free(mvtTileBuffer);
+            mvtTileBuffer = nullptr;
+            mvtTileBufferSize = 0;
+            const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+            if (largest < target)
+                target = largest;
+            if (target > previous)
+            {
+                mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
+                if (mvtTileBuffer)
+                {
+                    mvtTileBufferSize = target;
+                    if (PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
+                        return mvtTileBuffer;
+                }
+            }
+        }
+        ESP_LOGW(TAG, "z%u tile %u,%u: %s (scratch %u B)", (unsigned)zoom, (unsigned)tileX,
+                 (unsigned)tileY, PmtilesReader::lastError(), (unsigned)mvtTileBufferSize);
         outSize = 0;
         return nullptr;
     }
+
+    // The arena is taken once the tile is in hand: a low zoom tile needs several
+    // hundred KB in the compressed buffer, and a block reserved before that left
+    // the tile without room.
+    if (!ensureMvtArena())
+        return nullptr;
     return mvtTileBuffer;
 }
 
 /**
  * @brief Allocate the MVT working buffers.
  *
- * @details The arena is taken first and as early as possible: a large
- *          compressed tile grows the reader buffer before the first decode, and
- *          that growth can take the contiguous block the arena needs.
+ * @details The tile scratch is taken first and the arena block after it: on a
+ *          board with 8 MB of PSRAM a 3D pass only has about 1 MB left, and an
+ *          arena block taken beforehand left the scratch without room.
  *
  * @return True when both buffers are ready.
  */
 bool Maps::ensureMvtBuffers()
 {
+    return ensureMvtScratch() && ensureMvtArena();
+}
+
+/**
+ * @brief Allocate the inflated-tile scratch alone.
+ *
+ * @details A low zoom tile arrives compressed at several hundred KB, so the
+ *          compressed buffer has to be taken before any arena block: with the
+ *          arena already reserved a z11 tile found no room and left the window
+ *          empty.
+ *
+ * @return True when the scratch is ready.
+ */
+bool Maps::ensureMvtScratch()
+{
+    if (!mvtTileBuffer)
+    {
+        size_t tileBytes = mvtInitialTileBytes();
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+        if (!mvtTileBuffer && tileBytes > MVT_TILE_FLOOR_BYTES)
+        {
+            tileBytes = MVT_TILE_FLOOR_BYTES;
+            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+        }
+        if (!mvtTileBuffer)
+            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (!mvtTileBuffer)
+        {
+            ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u, internal free %u, internal largest %u",
+                     (unsigned)tileBytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            return false;
+        }
+        mvtTileBufferSize = tileBytes;
+    }
+
+    return true;
+}
+
+/**
+ * @brief Allocate the first arena block and take the second one ahead of time.
+ *
+ * @details Called once the tile is inflated, so the arena only keeps what the
+ *          scratch and the compressed tile left over. A densest tile takes
+ *          several blocks, and taking one here while the heap is still one piece
+ *          saves the second allocation from a fragmented PSRAM.
+ *
+ * @return True when the first block is ready.
+ */
+bool Maps::ensureMvtArena()
+{
     if (!mvtArena)
     {
         if (!takeMvtArenaBlock())
         {
-            ESP_LOGE(TAG, "no memory for the feature arena (%u B block)", (unsigned)MVT_ARENA_BLOCK_BYTES);
+            ESP_LOGE(TAG, "no memory for the feature arena (%u B block): psram free %u, psram largest %u, internal free %u, internal largest %u",
+                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             return false;
         }
+        // A densest tile takes several blocks, and the decoder would ask for the
+        // second one after PSRAM filled with the first block's slices, so it is
+        // taken here, as soon as the inflated tile is in hand.
+        if (!reserveMvtArenaBlock())
+            ESP_LOGW(TAG, "no second arena block (%u B): psram free %u, psram largest %u",
+                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
     }
 
-    if (!mvtTileBuffer)
+    return true;
+}
+
+/**
+ * @brief Add one more arena block without moving the decoder.
+ *
+ * @return True when the block was allocated; false when PSRAM has no room left.
+ */
+bool Maps::reserveMvtArenaBlock()
+{
+    if (mvtBlockCount >= MVT_ARENA_BLOCK_COUNT)
+        return false;
+
+    const size_t blockBytes = mvtArenaBlockBytes();
+    size_t bytes = blockBytes;
+    uint8_t* block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+    if (!block)
     {
-        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(MVT_TILE_BYTES, MALLOC_CAP_SPIRAM));
-        if (!mvtTileBuffer)
-            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(MVT_TILE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!mvtTileBuffer)
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        if (largest >= MVT_ARENA_MIN_BLOCK_BYTES && largest < blockBytes)
         {
-            ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B)", (unsigned)MVT_TILE_BYTES);
-            return false;
+            // A full block no longer fits, but the leftover hole still holds part
+            // of the tile: a smaller last block decodes that part instead of
+            // dropping every feature left in the pass.
+            bytes = largest;
+            block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+            if (!block)
+            {
+                bytes = MVT_ARENA_MIN_BLOCK_BYTES;
+                block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+            }
         }
-        mvtTileBufferSize = MVT_TILE_BYTES;
     }
-
+    if (!block)
+    {
+        bytes = blockBytes;
+        block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
+    if (!block)
+        return false;
+    mvtBlocks[mvtBlockCount] = block;
+    mvtBlockBytes[mvtBlockCount] = bytes;
+    mvtBlockCount++;
     return true;
 }
 
@@ -355,20 +537,12 @@ bool Maps::takeMvtArenaBlock()
     if (mvtBlockIndex >= MVT_ARENA_BLOCK_COUNT)
         return false;
 
-    if (mvtBlockIndex >= mvtBlockCount)
-    {
-        uint8_t* block = static_cast<uint8_t*>(heap_caps_malloc(MVT_ARENA_BLOCK_BYTES, MALLOC_CAP_SPIRAM));
-        if (!block)
-            block = static_cast<uint8_t*>(heap_caps_malloc(MVT_ARENA_BLOCK_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!block)
-            return false;
-        mvtBlocks[mvtBlockCount] = block;
-        mvtBlockCount++;
-    }
+    if (mvtBlockIndex >= mvtBlockCount && !reserveMvtArenaBlock())
+        return false;
 
     mvtArena = mvtBlocks[mvtBlockIndex];
+    mvtArenaSize = mvtBlockBytes[mvtBlockIndex];
     mvtBlockIndex++;
-    mvtArenaSize = MVT_ARENA_BLOCK_BYTES;
     mvtArenaUsed = 0;
     return true;
 }
@@ -394,9 +568,16 @@ void Maps::releaseMvtMemory()
     // Blocks are only taken as the pass needs them, so the peak is the last one.
     if (mvtBlockCount > 0 && mvtBlockIndex > 0)
     {
-        const size_t used = (size_t)(mvtBlockIndex - 1) * MVT_ARENA_BLOCK_BYTES + mvtArenaUsed;
+        size_t used = mvtArenaUsed;
+        size_t total = 0;
+        for (uint8_t block = 0; block < mvtBlockCount; block++)
+        {
+            total += mvtBlockBytes[block];
+            if (block + 1 < mvtBlockIndex)
+                used += mvtBlockBytes[block];
+        }
         ESP_LOGI(TAG, "arena peak %u of %u B in %u blocks", (unsigned)used,
-                 (unsigned)(mvtBlockCount * MVT_ARENA_BLOCK_BYTES), (unsigned)mvtBlockCount);
+                 (unsigned)total, (unsigned)mvtBlockCount);
     }
 
     for (uint8_t block = 0; block < MVT_ARENA_BLOCK_COUNT; block++)
@@ -404,6 +585,7 @@ void Maps::releaseMvtMemory()
         if (mvtBlocks[block])
             heap_caps_free(mvtBlocks[block]);
         mvtBlocks[block] = nullptr;
+        mvtBlockBytes[block] = 0;
     }
     mvtBlockCount = 0;
     mvtBlockIndex = 0;

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <utility>
 #include "tasks.hpp"
 #include "mainScr.hpp"
@@ -1283,7 +1284,7 @@ void Maps::mapRenderTask(void* pvParameters)
                             if (PmtilesReader::openPack(instance->zoomLevel))
                             {
                                 instance->mvtBackend = true;
-                                instance->ensureMvtBuffers();
+                                instance->ensureMvtScratch();
                                 VectMapReader::closePack();
                             }
                             else
@@ -1301,11 +1302,9 @@ void Maps::mapRenderTask(void* pvParameters)
                             else if (PmtilesReader::openPack(instance->zoomLevel))
                             {
                                 instance->mvtBackend = true;
-                                instance->ensureMvtBuffers();
+                                instance->ensureMvtScratch();
                             }
                         }
-                        if (instance->mvtBackend && instance->mapTempSprite.getBuffer() == nullptr)
-                            instance->createMapCanvas();
                         rstOpenUs += (uint32_t)(esp_timer_get_time() - openMarkUs);
                     }
                     else if (instance->mapTempSprite.getBuffer())
@@ -1341,7 +1340,7 @@ void Maps::mapRenderTask(void* pvParameters)
                     }
                     instance->vectorBackendOpen = true;
                     if (mapSet.vectorMap)
-                        instance->tilePoolReady = (!instance->mvtBackend) ? instance->ensureTilePool() : false;
+                        instance->tilePoolReady = instance->ensureTilePool();
                 }
                 rstUs += (uint32_t)(esp_timer_get_time() - resetMarkUs);
 
@@ -2441,11 +2440,13 @@ int8_t Maps::navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill
 /**
  * @brief Paints one vector map tile into its pool slot with local coordinates.
  *
- * @details The same decode and layer order the grid canvas uses, with the tile origin at
- *          0,0 and the surface extent at 256 px: the feature cull and every raster clip
- *          stop at the slot edge, so a shape that crosses the joint is cut by its own
- *          tile. Text features are decoded but not rasterised; the label pass draws them
- *          over the composed viewport.
+ * @details Both archives land in the same slot shape: the native pack through
+ *          decodeVectorFeatures() and the MVT through decodeVectorFeaturesMvt(), with the
+ *          tile origin at 0,0 and the surface extent at 256 px. The feature cull and every
+ *          raster clip stop at the slot edge, so a shape that crosses the joint is cut by
+ *          its own tile, and the 4 px a MVT tile carries past its border are cut by the
+ *          same edge instead of the clip of the canvas fill. Text features are decoded but
+ *          not rasterised; the label pass draws them over the composed viewport.
  *
  * @param slot    Pool slot to fill.
  * @param tileX   Tile column.
@@ -2472,7 +2473,8 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
 
     size_t dataSize = 0;
     const int64_t loadMarkUs = esp_timer_get_time();
-    uint8_t* data = vectorCacheLookupOrLoad(tileX, tileY, zoom, dataSize);
+    uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize) :
+                                 vectorCacheLookupOrLoad(tileX, tileY, zoom, dataSize);
     const uint32_t loadUs = (uint32_t)(esp_timer_get_time() - loadMarkUs);
     if (paintUs != nullptr)
     {
@@ -2480,19 +2482,23 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         if (loadUs > decLoadMaxUs)
             decLoadMaxUs = loadUs;
     }
-    if (!data || dataSize < NAV_TILE_HDR_SIZE)
+    if (!data || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
     {
         tilePoolMissing[slot] = true;
         return false;
     }
 
     const int64_t decodeMarkUs = esp_timer_get_time();
-    decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
+    if (mvtBackend)
+        decodeVectorFeaturesMvt(data, dataSize, 0, 0, zoom);
+    else
+        decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
     if (paintUs != nullptr)
         decDecUs += (uint32_t)(esp_timer_get_time() - decodeMarkUs);
     tilePoolMissing[slot] = false;
 
     tileLabels[slot].clear();
+    uint8_t labelDrops = 0;
     for (uint8_t priority = 0; priority < 16; priority++)
     {
         for (uint16_t idx : layersText[priority])
@@ -2518,7 +2524,20 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
             label.priority = priority;
             memcpy(label.text, feat.ptr + 5, textLen);
             label.text[textLen] = '\0';
-            tileLabels[slot].push_back(label);
+            try
+            {
+                tileLabels[slot].push_back(label);
+            }
+            catch (const std::bad_alloc&)
+            {
+                // Labels are decoration: a zoom change can leave PSRAM with no
+                // contiguous room for the vector growth, and the allocator throws
+                // where the firmware has no handler.
+                if (labelDrops++ == 0)
+                    ESP_LOGW(TAG, "label dropped: psram free %u largest %u",
+                             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+            }
         }
     }
 
@@ -3531,35 +3550,33 @@ bool Maps::isNavActive() const
 /**
  * @brief Tells whether the selected settings give the map a grid canvas.
  *
- * @details Only MVT over PMTiles samples the canvas. The native vector map composes the viewport from
- *          the tile pool in 2D and in pseudo-3D, which reads the resident tiles through the
- *          perspective warp. The creation in initMap() and the wait at the head of the render
- *          task share this predicate, so they cannot disagree on which backend expects a
- *          canvas.
+ * @details No backend samples the canvas any more. The native pack and the MVT both compose
+ *          the viewport from the tile pool, in 2D and in pseudo-3D, so the canvas keeps only
+ *          the removal left for the closing step. The creation in initMap() goes through this
+ *          predicate, so an empty answer is all it takes to stop allocating it.
  *
- * @return True when the map needs the grid canvas.
+ * @return Always false: no backend needs the grid canvas.
  */
 bool Maps::canvasBackendSelected() const
 {
-    return mapSet.vectorMap && mapSet.pmtilesMap;
+    return false;
 }
 
 /**
  * @brief Tells whether the vector map paints into the tile pool instead of the grid canvas.
  *
- * @details The pool is the only path of the vector map, in 2D and in pseudo-3D, so the result of the
- *          allocation is part of the decision only when the canvas backend still exists: a
- *          pool that does not fit leaves the window empty instead of taking a canvas path
- *          the backend does not own. The gate on vectorBackendOpen keeps the first enqueue
- *          from being filtered by the tile path before the packs of the zoom are chosen,
- *          which is what an MVT view needs to fill its whole grid.
+ * @details The pool is the only path of the vector map, in 2D and in pseudo-3D, for the native
+ *          pack and for the MVT alike, so the result of the allocation is the whole
+ *          decision: a pool that does not fit leaves the window empty instead of taking a
+ *          canvas path no backend owns. The gate on vectorBackendOpen keeps the first
+ *          enqueue from being filtered by the tile path before the packs of the zoom are
+ *          chosen, which is what an MVT view needs to fill its whole grid.
  *
  * @return True when the tiled vector map path is active.
  */
 bool Maps::isNavTiled() const
 {
-    return mapSet.vectorMap && vectorBackendOpen && !mvtBackend &&
-           (tilePoolReady || !canvasBackendSelected());
+    return mapSet.vectorMap && vectorBackendOpen && tilePoolReady;
 }
 
 void Maps::update3DCache()
@@ -5120,7 +5137,25 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
 
     edgePool.clear();
     if (edgePool.capacity() < (size_t)numPoints)
-        edgePool.reserve(numPoints);
+    {
+        // The pool is 20 B per edge and internal RAM cannot hold it, so a dense
+        // polygon leans on PSRAM. The allocator throws when neither fits and the
+        // firmware has no exceptions, which used to reboot the board.
+        try
+        {
+            edgePool.reserve(numPoints);
+        }
+        catch (const std::bad_alloc&)
+        {
+            ESP_LOGE(TAG, "polygon dropped, edge pool %u pts: psram free %u largest %u, internal free %u largest %u, arena %u of %u B in %u blocks",
+                     (unsigned)numPoints, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)mvtArenaUsed, (unsigned)mvtArenaSize, (unsigned)mvtBlockCount);
+            return;
+        }
+    }
     int clampedMaxY = std::min(maxY, (int)surfaceH - 1);
     int bucketCount = clampedMaxY - minY + 1;
     if ((int)edgeBuckets.size() < bucketCount)
