@@ -115,6 +115,7 @@ private:
     tileBounds getTileBounds(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     bool isCoordInBounds(float lat, float lon, tileBounds bound);
     ScreenCoord coord2ScreenPos(float lon, float lat, uint8_t zoomLevel, uint16_t tileSize);
+    ScreenCoord gpsGridPosition(float lon, float lat);
     void coords2map(float lat, float lon, const tileBounds& bound, uint16_t *pixelX, uint16_t *pixelY);
     void panMap(int8_t dx, int8_t dy);
     void viewCenterLatLon(float& lat, float& lon) const;
@@ -360,8 +361,8 @@ private:
     void ribbonBegin(uint16_t* buf, uint32_t stride, int16_t width, int16_t height,
                      int16_t clipTop, uint16_t rawColor);
     void p3dRibbonBegin(const P3DView& view, uint16_t rawColor);
-    void p3dRibbonAdd(float x, float y, float half);
-    void p3dRibbonEnd();
+    void ribbonAdd(float x, float y, float half);
+    void ribbonEnd();
     void draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, float y1);
     void draw3DTrack(const P3DView& view);
     void draw3DWaypoint(const P3DView& view);
@@ -369,6 +370,8 @@ private:
     void drawTileLabels(const ViewXform& view);
     bool ensureLabelSprite();
     uint8_t trackWidthPx() const;
+    template <typename BeginFn, typename EndFn, typename SegmentFn>
+    void forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment);
     void drawTrack(MapCanvas& map, const ViewXform* view);
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
 #if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(EXTRA_LARGE_SCREEN)
@@ -416,14 +419,14 @@ private:
     bool ensureTilePool();
     int8_t tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     int8_t tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom);
-    int8_t tilePoolSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool decode);
-    int8_t navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
+    int8_t tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
+    bool produceTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs);
     bool fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
-    int8_t viewportTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill = true);
+    static constexpr size_t kTileBytes = (size_t)mapTileSize * mapTileSize * 2;
+    uint8_t* tilePixels(int8_t slot) const;
     void build3DCellTable(int32_t tlX, int32_t tlY);
     bool p3dCellTableMatches(int32_t tlX, int32_t tlY) const;
     bool p3dCellTableHoldsKeys() const;
-    bool stageViewportTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     bool tileInWindow(int gx, int gy, int16_t slack = -1) const;
     bool tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const;
     bool stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);

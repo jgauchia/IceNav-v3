@@ -71,6 +71,12 @@ static uint32_t yldUs = 0;
 static uint32_t srmUs = 0;
 static uint32_t atomicMaxUs = 0;
 static uint32_t yldCount = 0;
+static uint32_t yieldProbeCount = 0;
+static uint32_t yieldProbeResident = 0;
+static uint32_t yieldProbeDelayUs = 0;
+static uint32_t yieldProbeWaitUs = 0;
+static uint32_t lineProbeUs = 0;
+static uint32_t lineProbePx = 0;
 static int64_t atomicMarkUs = 0;
 static uint32_t fillPx = 0;
 static uint32_t fillPxByLayer[16] = {};
@@ -82,6 +88,23 @@ static uint32_t linePx = 0;
 static uint32_t trkPx = 0;
 static uint32_t p3dLabels = 0;
 static uint32_t p3dPieces = 0;
+
+/**
+ * @brief Temporary probe: one vector line, with its time and its pixels.
+ */
+struct LineProbe
+{
+    int64_t markUs;
+    uint32_t pxBefore;
+
+    LineProbe() : markUs(esp_timer_get_time()), pxBefore(linePx) {}
+
+    ~LineProbe()
+    {
+        lineProbeUs += (uint32_t)(esp_timer_get_time() - markUs);
+        lineProbePx += linePx - pxBefore;
+    }
+};
 
 struct RibbonVertex
 {
@@ -512,6 +535,26 @@ Maps::ScreenCoord Maps::coord2ScreenPos(float lon, float lat, uint8_t zoomLevel,
 }
 
 /**
+ * @brief Position of the GPS fix in grid pixels, measured from the grid origin.
+ *
+ * @details The arrow and the pivot share it, so a fix whose tile is not the grid origin
+ *          still lands on the grid pixel. The int16_t cast is bounded in H18.
+ *
+ * @param lon Longitude of the fix.
+ * @param lat Latitude of the fix.
+ * @return Position in grid pixels, from the top-left corner of the grid.
+ */
+Maps::ScreenCoord Maps::gpsGridPosition(float lon, float lat)
+{
+    const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, zoomLevel);
+    const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, zoomLevel);
+    ScreenCoord pos = coord2ScreenPos(lon, lat, zoomLevel, mapTileSize);
+    pos.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + pos.posX);
+    pos.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + pos.posY);
+    return pos;
+}
+
+/**
  * @brief Convert coordinates to map pixels
  * 
  * @param lat Latitude
@@ -787,37 +830,26 @@ uint8_t Maps::trackWidthPx() const
 }
 
 /**
- * @brief Draw current track on map
+ * @brief Walks the track segments the 2D and the pseudo-3D passes share.
  *
- * @details Culls index segments by geographic bounds (the pixel space of latLonToPixel() wraps
- *          far from the origin; without an index it draws the whole track) and emits the track
- *          as one ribbon of quads, the emitter the pseudo-3D pass already uses.
+ * @details Culls index segments by geographic bounds —the pixel space of latLonToPixel() wraps
+ *          far from the origin, and without an index the whole track is one segment— and hands
+ *          each pair of consecutive points to the caller, which only differs in how it maps and
+ *          emits it.
  *
- * @param map Target sprite.
- * @param view Grid-canvas to destination mapping, or nullptr to draw unshifted.
+ * @param begin   Opens the ribbon.
+ * @param end     Closes the ribbon at every break.
+ * @param segment Receives one pair of consecutive points, in pixel space.
  */
-void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
+template <typename BeginFn, typename EndFn, typename SegmentFn>
+void Maps::forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment)
 {
     if (navCtx.trackData.size() < 2)
         return;
 
     tileBounds viewBounds;
     const bool haveBounds = trackViewBounds(viewBounds);
-
-    uint16_t* const trackBuf = static_cast<uint16_t*>(map.getBuffer());
-    if (trackBuf == nullptr)
-        return;
-
-    const int16_t trackW = (int16_t)map.width();
-    const int16_t trackH = (int16_t)map.height();
-    if (trackH <= 0)
-        return;
-
-    const uint32_t trackStride = (uint32_t)(map.bufferLength() / ((size_t)trackH * 2));
-    const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
-    const float trackHalf = (float)trackWidthPx() * 0.5f;
-
-    ribbonBegin(trackBuf, trackStride, trackW, trackH, 0, trackColor);
+    begin();
 
     const int lastIdx = (int)navCtx.trackData.size() - 1;
     TrackSegment wholeTrack;
@@ -831,52 +863,93 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
         segmentCount = 1;
     }
 
-    const uint32_t linePxStart = linePx;
     for (size_t s = 0; s < segmentCount; s++)
     {
         const TrackSegment& seg = segments[s];
         if (seg.endIdx < 1)
         {
-            p3dRibbonEnd();
+            end();
             continue;
         }
         if (haveBounds && segmentCount > 1 &&
             (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
              seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
         {
-            p3dRibbonEnd();
+            end();
             continue;
         }
 
         const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
-        int16_t prevX;
-        int16_t prevY;
+        int16_t prevX = 0;
+        int16_t prevY = 0;
         latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
         const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
         for (int i = firstIdx + 1; i <= endIdx; i++)
         {
-            int16_t curX;
-            int16_t curY;
+            int16_t curX = 0;
+            int16_t curY = 0;
             latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
-            int16_t x0 = 0;
-            int16_t y0 = 0;
-            int16_t x1 = 0;
-            int16_t y1 = 0;
-            viewPoint(view, prevX, prevY, x0, y0);
-            viewPoint(view, curX, curY, x1, y1);
-            if ((x0 >= 0 && x0 < trackW && y0 >= 0 && y0 < trackH) ||
-                (x1 >= 0 && x1 < trackW && y1 >= 0 && y1 < trackH))
-            {
-                p3dRibbonAdd((float)x0, (float)y0, trackHalf);
-                p3dRibbonAdd((float)x1, (float)y1, trackHalf);
-            }
-            else
-                p3dRibbonEnd();
+            segment(prevX, prevY, curX, curY);
             prevX = curX;
             prevY = curY;
         }
     }
-    p3dRibbonEnd();
+
+    end();
+}
+
+/**
+ * @brief Draw current track on map
+ *
+ * @details Emits the track as one ribbon of quads, the emitter the pseudo-3D pass already uses,
+ *          clipped to the canvas the ribbon paints into.
+ *
+ * @param map Target sprite.
+ * @param view Grid-canvas to destination mapping, or nullptr to draw unshifted.
+ */
+void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
+{
+    uint16_t* const trackBuf = static_cast<uint16_t*>(map.getBuffer());
+    if (trackBuf == nullptr)
+        return;
+
+    const int16_t trackW = (int16_t)map.width();
+    const int16_t trackH = (int16_t)map.height();
+    if (trackH <= 0)
+        return;
+
+    const uint32_t trackStride = (uint32_t)(map.bufferLength() / ((size_t)trackH * 2));
+    const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
+    const float trackHalf = (float)trackWidthPx() * 0.5f;
+    const uint32_t linePxStart = linePx;
+
+    forEachTrackSegment(
+        [&]()
+        {
+            ribbonBegin(trackBuf, trackStride, trackW, trackH, 0, trackColor);
+        },
+        [&]()
+        {
+            ribbonEnd();
+        },
+        [&](int16_t ax, int16_t ay, int16_t bx, int16_t by)
+        {
+            int16_t x0 = 0;
+            int16_t y0 = 0;
+            int16_t x1 = 0;
+            int16_t y1 = 0;
+            viewPoint(view, ax, ay, x0, y0);
+            viewPoint(view, bx, by, x1, y1);
+            if ((x0 >= 0 && x0 < trackW && y0 >= 0 && y0 < trackH) ||
+                (x1 >= 0 && x1 < trackW && y1 >= 0 && y1 < trackH))
+            {
+                ribbonAdd((float)x0, (float)y0, trackHalf);
+                ribbonAdd((float)x1, (float)y1, trackHalf);
+            }
+            else
+                ribbonEnd();
+        });
+
     const uint32_t trackPxDelta = linePx - linePxStart;
     trkPx += trackPxDelta;
     linePx -= trackPxDelta;
@@ -1443,6 +1516,11 @@ void Maps::mapRenderTask(void* pvParameters)
                     yldDelayUs += (uint32_t)(retakeMarkUs - yieldMarkUs);
                     yldWaitUs += waitUs;
                     yldUs += (uint32_t)(retakeEndUs - yieldMarkUs);
+                    yieldProbeCount++;
+                    if (!painted)
+                        yieldProbeResident++;
+                    yieldProbeDelayUs += (uint32_t)(retakeMarkUs - yieldMarkUs);
+                    yieldProbeWaitUs += waitUs;
                     if (waitUs > (uint32_t)YLD_CONTENTION_US)
                     {
                         yldContend++;
@@ -1517,7 +1595,7 @@ void Maps::mapRenderTask(void* pvParameters)
                         if (navTiledPass)
                         {
                             const bool resident = instance->tilePoolFind(t.x, t.y, instance->zoomLevel) >= 0;
-                            const int8_t slot = instance->navTileSlot(t.x, t.y, instance->zoomLevel, true, &tpaintUs);
+                            const int8_t slot = instance->tileSlot(t.x, t.y, instance->zoomLevel, true, &tpaintUs);
                             if (slot >= 0)
                             {
                                 if (resident)
@@ -1530,14 +1608,22 @@ void Maps::mapRenderTask(void* pvParameters)
                         else
                             instance->renderVectorTile(t.x, t.y, instance->zoomLevel, t.screenX, t.screenY, instance->mapTempSprite);
                         decUs += (uint32_t)(esp_timer_get_time() - tileMarkUs);
-                        if (yieldTile(painted)) { aborted = true; break; }
+                        if (yieldTile(painted))
+                        {
+                            aborted = true;
+                            break;
+                        }
                     }
                     else if (t.type == TILE_PNG)
                     {
                         const int64_t tileMarkUs = esp_timer_get_time();
                         instance->stageTile(t.x, t.y, instance->zoomLevel);
                         decUs += (uint32_t)(esp_timer_get_time() - tileMarkUs);
-                        if (yieldTile(painted)) { aborted = true; break; }
+                        if (yieldTile(painted))
+                        {
+                            aborted = true;
+                            break;
+                        }
                     }
                 }
 
@@ -1703,7 +1789,8 @@ void Maps::mapRenderTask(void* pvParameters)
 
                 int16_t clipTileX = -32768;
                 int16_t clipTileY = -32768;
-                auto applyMvtClip = [&](const FeatureRef& feat) {
+                auto applyMvtClip = [&](const FeatureRef& feat)
+                {
                     if (!instance->mvtBackend)
                         return;
                     if (feat.tileOffsetX == clipTileX && feat.tileOffsetY == clipTileY)
@@ -2010,6 +2097,25 @@ void Maps::mapRenderTask(void* pvParameters)
                              holdUsByPhase[static_cast<uint8_t>(HoldPhase::Paint)] / 1000.0,
                              holdUsByPhase[static_cast<uint8_t>(HoldPhase::Trk)] / 1000.0,
                              holdUsByPhase[static_cast<uint8_t>(HoldPhase::Tail)] / 1000.0);
+                    if (yieldProbeCount > 0)
+                    {
+                        ESP_LOGI(TAG,
+                                 "YIELD z%u #%u | yields %u resident %u | delay %.1fms wait %.1fms | line %.1fms linePx %u",
+                                 (unsigned)instance->zoomLevel,
+                                 (unsigned)passCounter,
+                                 (unsigned)yieldProbeCount,
+                                 (unsigned)yieldProbeResident,
+                                 yieldProbeDelayUs / 1000.0,
+                                 yieldProbeWaitUs / 1000.0,
+                                 lineProbeUs / 1000.0,
+                                 (unsigned)lineProbePx);
+                        yieldProbeCount = 0;
+                        yieldProbeResident = 0;
+                        yieldProbeDelayUs = 0;
+                        yieldProbeWaitUs = 0;
+                        lineProbeUs = 0;
+                        lineProbePx = 0;
+                    }
                     {
                         static char layerLine[448];
                         int off = snprintf(layerLine, sizeof(layerLine), "[LAYER] z%u #%u lod%u px/poly/fill/n",
@@ -2264,6 +2370,17 @@ uint8_t Maps::tilePoolNeededSlots(bool wholeTurn) const
 }
 
 /**
+ * @brief Pixels of one pool slot.
+ *
+ * @param slot Pool slot.
+ * @return Pointer to the first pixel of the slot.
+ */
+uint8_t* Maps::tilePixels(int8_t slot) const
+{
+    return tilePoolBuf + kTileBytes * (size_t)slot;
+}
+
+/**
  * @brief Allocates the decoded-tile pool on its first use.
  *
  * @details As many slots as the window can need at once (see tilePoolNeededSlots), each one
@@ -2284,15 +2401,14 @@ bool Maps::ensureTilePool()
     if (slots == 0)
         return false;
 
-    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
-    uint8_t* mem = static_cast<uint8_t*>(heap_caps_aligned_alloc(128, tileBytes * slots, MALLOC_CAP_SPIRAM));
+    uint8_t* mem = static_cast<uint8_t*>(heap_caps_aligned_alloc(128, kTileBytes * slots, MALLOC_CAP_SPIRAM));
     if (mem == nullptr)
     {
         const uint8_t fallback = tilePoolNeededSlots(false);
         if (fallback < slots)
         {
             slots = fallback;
-            mem = static_cast<uint8_t*>(heap_caps_aligned_alloc(128, tileBytes * slots, MALLOC_CAP_SPIRAM));
+            mem = static_cast<uint8_t*>(heap_caps_aligned_alloc(128, kTileBytes * slots, MALLOC_CAP_SPIRAM));
         }
     }
     if (mem == nullptr)
@@ -2383,45 +2499,41 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 }
 
 /**
- * @brief Tile pool lookup, decoding the PNG tile on a miss when asked to.
+ * @brief Fills one claimed slot with the producer of the active backend.
  *
- * @param tileX Tile column.
- * @param tileY Tile row.
- * @param zoom Zoom level of the tile.
- * @param decode True to decode and store the tile on a miss, false to only look it up.
- * @return Slot index, or -1 when the tile is not resident or the pool is unusable.
+ * @details The PNG path decodes the file into the slot and the vector path paints it
+ *          through fillNavTile(); isNavTiled() cannot change inside a pass.
+ *
+ * @param slot    Claimed pool slot.
+ * @param tileX   Tile column.
+ * @param tileY   Tile row.
+ * @param zoom    Zoom level of the tile.
+ * @param paintUs Accumulator for the layer paint, null outside the render pass.
+ * @return True when the archive has the tile and the slot was filled.
  */
-int8_t Maps::tilePoolSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool decode)
+bool Maps::produceTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
 {
-    int8_t slot = tilePoolFind(tileX, tileY, zoom);
-    if (slot >= 0)
-        return slot;
-    if (!decode)
-        return -1;
-
-    slot = tilePoolClaim(tileX, tileY, zoom);
-    if (slot < 0)
-        return -1;
+    if (isNavTiled())
+        return fillNavTile(slot, tileX, tileY, zoom, paintUs);
 
     char tilePath[128];
     snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tileX, tileY);
-    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
-    tileDecodeSprite.setBuffer(tilePoolBuf + tileBytes * (size_t)slot, mapTileSize, mapTileSize, 16);
+    tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
     tilePoolMissing[slot] = !tileDecodeSprite.drawPngFile(static_cast<const char*>(tilePath), 0, 0);
-    return slot;
+    return !tilePoolMissing[slot];
 }
 
 /**
- * @brief Tile pool lookup, painting the vector map tile on a miss when asked to.
+ * @brief Finds a resident tile, or claims a slot and lets the backend fill it.
  *
  * @param tileX   Tile column.
  * @param tileY   Tile row.
  * @param zoom    Zoom level of the tile.
- * @param fill    True to paint and store the tile on a miss, false to only look it up.
+ * @param fill    True to produce the tile on a miss, false to only look it up.
  * @param paintUs Accumulator for the layer paint, null outside the render pass.
  * @return Slot index, or -1 when the tile is not resident and fill is false.
  */
-int8_t Maps::navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs)
+int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs)
 {
     int8_t slot = tilePoolFind(tileX, tileY, zoom);
     if (slot >= 0)
@@ -2433,7 +2545,7 @@ int8_t Maps::navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill
     if (slot < 0)
         return -1;
 
-    fillNavTile(slot, tileX, tileY, zoom, paintUs);
+    produceTile(slot, tileX, tileY, zoom, paintUs);
     return slot;
 }
 
@@ -2457,8 +2569,7 @@ int8_t Maps::navTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill
  */
 bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
 {
-    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
-    tileDecodeSprite.setBuffer(tilePoolBuf + tileBytes * (size_t)slot, mapTileSize, mapTileSize, 16);
+    tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
     tileDecodeSprite.fillSprite(mapFillColor);
 
     featurePool.clear();
@@ -2563,39 +2674,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
 }
 
 /**
- * @brief Acquires the slot the viewport composition reads for a grid tile.
- *
- * @details Dispatches to the producer of the active backend, so the composition stays
- *          agnostic about whether the slot holds decoded pixels or painted geometry.
- *
- * @param tileX Tile column.
- * @param tileY Tile row.
- * @param zoom  Zoom level of the tile.
- * @param fill  True to produce the tile on a miss, false to only look it up.
- * @return Slot index, or -1 when the pool is unusable.
- */
-int8_t Maps::viewportTileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill)
-{
-    if (isNavTiled())
-        return navTileSlot(tileX, tileY, zoom, fill);
-    return tilePoolSlot(tileX, tileY, zoom, fill);
-}
-
-/**
- * @brief Makes sure a viewport tile is resident, with the producer of the backend.
- *
- * @param tileX Tile column.
- * @param tileY Tile row.
- * @param zoom  Zoom level of the tile.
- * @return True when the tile is resident and the archive has it.
- */
-bool Maps::stageViewportTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
-{
-    const int8_t slot = viewportTileSlot(tileX, tileY, zoom, true);
-    return slot >= 0 && !tilePoolMissing[slot];
-}
-
-/**
  * @brief Tells whether a grid tile can reach the viewport and is worth decoding.
  *
  * @details One criterion for the cold grid, the pan band and the composition, so none of
@@ -2655,7 +2733,7 @@ bool Maps::tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const
  */
 bool Maps::stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 {
-    const int8_t slot = tilePoolSlot(tileX, tileY, zoom, true);
+    const int8_t slot = tileSlot(tileX, tileY, zoom, true);
     return slot >= 0 && !tilePoolMissing[slot];
 }
 
@@ -2698,11 +2776,7 @@ bool Maps::buildViewXform(ViewXform& view)
         #else
             mapHeading = gpsSnap.heading;
         #endif
-        const int32_t gpsTileX = (int32_t)lon2tilex(gpsSnap.longitude, zoomLevel);
-        const int32_t gpsTileY = (int32_t)lat2tiley(gpsSnap.latitude, zoomLevel);
-        navArrowPosition = coord2ScreenPos(gpsSnap.longitude, gpsSnap.latitude, zoomLevel, mapTileSize);
-        navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + navArrowPosition.posX);
-        navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + navArrowPosition.posY);
+        navArrowPosition = gpsGridPosition(gpsSnap.longitude, gpsSnap.latitude);
         view.pivX = (float)navArrowPosition.posX;
         view.pivY = (float)navArrowPosition.posY;
         angleDeg = 360.0f - mapHeading;
@@ -2927,7 +3001,6 @@ void Maps::composeTileViewport()
     {
         mapSprite.fillSprite(TFT_WHITE);
         uint16_t* const dst = static_cast<uint16_t*>(mapSprite.getBuffer());
-        const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
         const int32_t tlX = (int32_t)mapTlX;
         const int32_t tlY = (int32_t)mapTlY;
 
@@ -2940,7 +3013,7 @@ void Maps::composeTileViewport()
                 if (dx >= scrW || dy >= scrH || dx <= -mapTileSize || dy <= -mapTileSize)
                     continue;
 
-                const int8_t slot = viewportTileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
+                const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
                 if (slot < 0)
                     continue;
 
@@ -2956,7 +3029,7 @@ void Maps::composeTileViewport()
 
                 if (dst == nullptr)
                     continue;
-                const uint16_t* src = reinterpret_cast<const uint16_t*>(tilePoolBuf + tileBytes * (size_t)slot);
+                const uint16_t* src = reinterpret_cast<const uint16_t*>(tilePixels(slot));
                 int16_t x0 = (dx < 0) ? (int16_t)-dx : 0;
                 int16_t y0 = (dy < 0) ? (int16_t)-dy : 0;
                 int16_t w = (int16_t)mapTileSize - x0;
@@ -3025,7 +3098,6 @@ void Maps::composeTileRotated(const ViewXform& view)
     const int16_t halfH = (int16_t)(scrH / 2);
     const int32_t gridW = (int32_t)tileWidth;
     const int32_t gridH = (int32_t)tileHeight;
-    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
 
@@ -3042,10 +3114,10 @@ void Maps::composeTileRotated(const ViewXform& view)
             if (!tileReachesRotated(view, gx, gy))
                 continue;
 
-            const int8_t slot = viewportTileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
+            const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
             if (slot < 0 || tilePoolMissing[slot])
                 continue;
-            cell[gy * tilesGrid + gx] = reinterpret_cast<const uint16_t*>(tilePoolBuf + tileBytes * (size_t)slot);
+            cell[gy * tilesGrid + gx] = reinterpret_cast<const uint16_t*>(tilePixels(slot));
         }
     }
 
@@ -3140,7 +3212,7 @@ bool Maps::prefetchRotatedTile(const ViewXform& view)
             const uint32_t tileY = (uint32_t)(tlY + gy);
             if (!tileReachesRotated(view, gx, gy))
                 continue;
-            if (viewportTileSlot(tileX, tileY, zoomLevel, false) >= 0)
+            if (tileSlot(tileX, tileY, zoomLevel, false) >= 0)
                 continue;
             const float centreX = (float)(gx * mapTileSize + mapTileSize / 2);
             const float centreY = (float)(gy * mapTileSize + mapTileSize / 2);
@@ -3157,7 +3229,7 @@ bool Maps::prefetchRotatedTile(const ViewXform& view)
     }
 
     const bool staged = (bestGx >= 0) &&
-                        stageViewportTile((uint32_t)(tlX + bestGx), (uint32_t)(tlY + bestGy), zoomLevel);
+                        stageTile((uint32_t)(tlX + bestGx), (uint32_t)(tlY + bestGy), zoomLevel);
 
     xSemaphoreGiveRecursive(mapMutex);
     return staged;
@@ -3231,8 +3303,8 @@ void Maps::prefetchTile()
     if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE)
         return;
 
-    if (viewportTileSlot(targetX, targetY, zoomLevel, false) < 0)
-        stageViewportTile(targetX, targetY, zoomLevel);
+    if (tileSlot(targetX, targetY, zoomLevel, false) < 0)
+        stageTile(targetX, targetY, zoomLevel);
 
     xSemaphoreGiveRecursive(mapMutex);
 }
@@ -3278,11 +3350,7 @@ void Maps::composeMap()
 
         const float lat = gpsSnap.latitude;
         const float lon = gpsSnap.longitude;
-        const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, Maps::zoomLevel);
-        const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, Maps::zoomLevel);
-        Maps::navArrowPosition = Maps::coord2ScreenPos(lon, lat, Maps::zoomLevel, Maps::mapTileSize);
-        Maps::navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + Maps::navArrowPosition.posX);
-        Maps::navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + Maps::navArrowPosition.posY);
+        Maps::navArrowPosition = Maps::gpsGridPosition(lon, lat);
 
         if (use3DCache)
             apply3DPerspective(mapHeading);
@@ -3440,11 +3508,7 @@ void Maps::displayMap()
 
         const float lat = gpsSnap.latitude;
         const float lon = gpsSnap.longitude;
-        const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, Maps::zoomLevel);
-        const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, Maps::zoomLevel);
-        Maps::navArrowPosition = Maps::coord2ScreenPos(lon, lat, Maps::zoomLevel, Maps::mapTileSize);
-        Maps::navArrowPosition.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + Maps::navArrowPosition.posX);
-        Maps::navArrowPosition.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + Maps::navArrowPosition.posY);
+        Maps::navArrowPosition = Maps::gpsGridPosition(lon, lat);
 
         if (!Maps::redrawMap)
         {
@@ -3651,7 +3715,6 @@ bool Maps::p3dCellTableHoldsKeys() const
  */
 void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
 {
-    const size_t tileBytes = (size_t)mapTileSize * mapTileSize * 2;
     const uint8_t zoom = (uint8_t)zoomLevel;
 
     p3dCellBuf = static_cast<const uint8_t*>(tilePoolBuf);
@@ -3664,7 +3727,7 @@ void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
     {
         const uint32_t tileX = (uint32_t)(tlX + gx);
         const uint32_t tileY = (uint32_t)(tlY + gy);
-        const int8_t slot = viewportTileSlot(tileX, tileY, zoom);
+        const int8_t slot = tileSlot(tileX, tileY, zoom, true);
 
         p3dCellPtr[index] = nullptr;
         p3dCellSlot[index] = -1;
@@ -3676,7 +3739,7 @@ void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
             return;
         }
 
-        p3dCellPtr[index] = tilePoolBuf + tileBytes * (size_t)slot;
+        p3dCellPtr[index] = tilePixels(slot);
         p3dCellSlot[index] = slot;
         p3dCellKey[index] = tilePoolKeyOf(tileX, tileY, zoom);
     };
@@ -3869,7 +3932,7 @@ void Maps::p3dRibbonBegin(const P3DView& view, uint16_t rawColor)
  * @param y    Viewport Y.
  * @param half Half width of the track at that point.
  */
-void Maps::p3dRibbonAdd(float x, float y, float half)
+void Maps::ribbonAdd(float x, float y, float half)
 {
     if (ribbonStage == 1 && fabsf(x - ribbonPrev.x) < 0.05f && fabsf(y - ribbonPrev.y) < 0.05f)
     {
@@ -3912,7 +3975,7 @@ void Maps::p3dRibbonAdd(float x, float y, float half)
 /**
  * @brief Closes the run with a one-sided cap; a break ends the ribbon instead of joining it.
  */
-void Maps::p3dRibbonEnd()
+void Maps::ribbonEnd()
 {
     if (ribbonStage == 2)
     {
@@ -3943,7 +4006,7 @@ void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, f
 
     if (v0 < nearDepth && v1 < nearDepth)
     {
-        p3dRibbonEnd();
+        ribbonEnd();
         return;
     }
     if (v0 < nearDepth)
@@ -3968,7 +4031,7 @@ void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, f
     if (!project3DPointF(view, x0, y0, px0, py0, scale0) ||
         !project3DPointF(view, x1, y1, px1, py1, scale1))
     {
-        p3dRibbonEnd();
+        ribbonEnd();
         return;
     }
 
@@ -3978,7 +4041,7 @@ void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, f
     if (steps > 64)
         steps = 64;
 
-    p3dRibbonAdd(px0, py0, p3dHalfWidth(view.trackHalf, scale0));
+    ribbonAdd(px0, py0, p3dHalfWidth(view.trackHalf, scale0));
     for (int step = 1; step <= steps; step++)
     {
         float gx;
@@ -4000,77 +4063,39 @@ void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, f
         float scale = 0.0f;
         if (!project3DPointF(view, gx, gy, px, py, scale))
         {
-            p3dRibbonEnd();
+            ribbonEnd();
             break;
         }
 
-        p3dRibbonAdd(px, py, p3dHalfWidth(view.trackHalf, scale));
+        ribbonAdd(px, py, p3dHalfWidth(view.trackHalf, scale));
     }
 }
 
 /**
  * @brief Draws the track over the pseudo-3D viewport.
  *
- * @details Same index and geographic cull as drawTrack(), with one ribbon for the whole track so
- *          the joins between track points are smooth.
+ * @details Shares the segment walk with drawTrack(), with one ribbon for the whole track so the
+ *          joins between track points are smooth.
  *
  * @param view Mapping of the pass.
  */
 void Maps::draw3DTrack(const P3DView& view)
 {
-    if (navCtx.trackData.size() < 2)
-        return;
-
-    tileBounds viewBounds;
-    const bool haveBounds = trackViewBounds(viewBounds);
     const uint16_t trackColor = (uint16_t)((0x6298u >> 8) | (0x6298u << 8));
-    p3dRibbonBegin(view, trackColor);
 
-    const int lastIdx = (int)navCtx.trackData.size() - 1;
-    TrackSegment wholeTrack;
-    const TrackSegment* segments = navCtx.trackIndex.data();
-    size_t segmentCount = navCtx.trackIndex.size();
-    if (segmentCount == 0)
-    {
-        wholeTrack.startIdx = 0;
-        wholeTrack.endIdx = lastIdx;
-        segments = &wholeTrack;
-        segmentCount = 1;
-    }
-
-    for (size_t s = 0; s < segmentCount; s++)
-    {
-        const TrackSegment& seg = segments[s];
-        if (seg.endIdx < 1)
+    forEachTrackSegment(
+        [&]()
         {
-            p3dRibbonEnd();
-            continue;
-        }
-        if (haveBounds && segmentCount > 1 &&
-            (seg.maxLat < viewBounds.lat_min || seg.minLat > viewBounds.lat_max ||
-             seg.maxLon < viewBounds.lon_min || seg.minLon > viewBounds.lon_max))
+            p3dRibbonBegin(view, trackColor);
+        },
+        [&]()
         {
-            p3dRibbonEnd();
-            continue;
-        }
-
-        const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
-        int16_t prevX = 0;
-        int16_t prevY = 0;
-        latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
-        const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
-        for (int i = firstIdx + 1; i <= endIdx; i++)
+            ribbonEnd();
+        },
+        [&](int16_t ax, int16_t ay, int16_t bx, int16_t by)
         {
-            int16_t curX = 0;
-            int16_t curY = 0;
-            latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
-            draw3DGroundLine(view, (float)prevX, (float)prevY, (float)curX, (float)curY);
-            prevX = curX;
-            prevY = curY;
-        }
-    }
-
-    p3dRibbonEnd();
+            draw3DGroundLine(view, (float)ax, (float)ay, (float)bx, (float)by);
+        });
 }
 
 /**
@@ -4991,7 +5016,7 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
         {
             if (!tileOverlaps(gx, gy, panSlack, crossSlack))
                 continue;
-            stageViewportTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
+            stageTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
         }
     }
     else if (dirY != 0)
@@ -5001,7 +5026,7 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
         {
             if (!tileOverlaps(gx, gy, crossSlack, panSlack))
                 continue;
-            stageViewportTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
+            stageTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
         }
     }
 
@@ -5820,6 +5845,7 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
  */
 void Maps::renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing)
 {
+    LineProbe probe;
     if (ref.coordCount < 2)
         return;
 
