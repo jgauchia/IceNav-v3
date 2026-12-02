@@ -214,6 +214,7 @@ public:
 
 private:
     void initResources();
+    void reserveVectorPools();
     void loadMapFont();
 
     struct FeatureRef

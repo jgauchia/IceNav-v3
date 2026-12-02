@@ -293,12 +293,12 @@ Maps::Maps() : vectorZoom(0),
     }
 
 /**
- * @brief Allocate PSRAM pools, sync primitives and start the render task.
+ * @brief Allocate the PSRAM pools of the vector engine.
  *
- * @details Split out of the constructor so it runs from setup(), when PSRAM and
- *          the FreeRTOS scheduler are available.
+ * @details Called from initMap() only in vector mode, so the PNG backend does not keep the
+ *          engine's memory reserved. It runs before initResources() starts the render task.
  */
-void Maps::initResources()
+void Maps::reserveVectorPools()
 {
     projBuf32X.reserve(MAX_POLYGON_POINTS);
     projBuf32Y.reserve(MAX_POLYGON_POINTS);
@@ -318,6 +318,16 @@ void Maps::initResources()
     placedLabelsCache.reserve(MAX_PLACED_LABELS);
     vectorCache.reserve(NAV_DATA_CACHE_SIZE);
     bufferFreeList.reserve(NAV_DATA_CACHE_SIZE);
+}
+
+/**
+ * @brief Allocate the sync primitives, the PPA clients and start the render task.
+ *
+ * @details Split out of the constructor so it runs from setup(), when PSRAM and
+ *          the FreeRTOS scheduler are available.
+ */
+void Maps::initResources()
+{
     mapMutex = xSemaphoreCreateRecursiveMutex();
     mapEventGroup = xEventGroupCreate();
     xEventGroupSetBits(mapEventGroup, MAP_EVENT_FREE);
@@ -640,6 +650,8 @@ void Maps::initMap(uint16_t mapWidth, uint16_t mapHeight)
     Maps::tileWidth = neededGrid * mapTileSize;
     Maps::tileHeight = neededGrid * mapTileSize;
 
+    if (mapSet.vectorMap)
+        Maps::reserveVectorPools();
     initResources();
     Maps::mapScrHeight = mapHeight;
     Maps::mapScrWidth = mapWidth;
