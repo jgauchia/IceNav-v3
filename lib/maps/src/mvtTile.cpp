@@ -206,6 +206,12 @@ static size_t mvtKeyLengths[128];
 static const uint8_t* mvtValueSlices[512];
 static size_t mvtValueLengths[512];
 
+/// Rule resolved for each value of the current layer, so a class shared by every
+/// feature is looked up once. 0xFF marks a value not seen yet.
+static constexpr uint8_t MVT_RULE_UNSET = 0xFF;
+static constexpr uint8_t MVT_RULE_NONE = 0xFE;
+static uint8_t mvtValueRule[512];
+
 /**
  * @brief Read an unsigned LEB128 varint from a memory buffer.
  *
@@ -267,33 +273,32 @@ static bool writeVarint(uint8_t*& dst, uint8_t* dstEnd, uint32_t value)
 }
 
 /**
- * @brief Find the style rule that applies to a layer and class.
+ * @brief Find the index of the style rule that applies to a layer and class.
  *
- * @param layer      Layer name of the MVT feature.
- * @param layerLen   Length of the layer name.
- * @param cls        Class or kind value, may be nullptr.
- * @param clsLen     Length of the class value.
- * @param out        Output rule.
- * @return True when a rule matched.
+ * @details Returns the index so the caller can memoize it per value: the same class
+ *          arrives in every feature of the layer and used to walk the table again.
+ *
+ * @param layer     Layer name of the MVT feature.
+ * @param layerLen  Length of the layer name.
+ * @param cls       Class or kind value, may be nullptr.
+ * @param clsLen    Length of the class value.
+ * @return Index into MVT_STYLE, or -1 when no rule matches.
  */
-static bool findStyle(const char* layer, size_t layerLen, const char* cls, size_t clsLen, MvtStyleRule& out)
+static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cls, size_t clsLen)
 {
+    int16_t index = 0;
     for (const MvtStyleRule& rule : MVT_STYLE)
     {
-        if (strlen(rule.layer) != layerLen || strncmp(rule.layer, layer, layerLen) != 0)
-            continue;
-        if (rule.cls == nullptr)
+        if (strlen(rule.layer) == layerLen && strncmp(rule.layer, layer, layerLen) == 0)
         {
-            out = rule;
-            return true;
+            if (rule.cls == nullptr)
+                return index;
+            if (cls != nullptr && strlen(rule.cls) == clsLen && strncmp(rule.cls, cls, clsLen) == 0)
+                return index;
         }
-        if (cls != nullptr && strlen(rule.cls) == clsLen && strncmp(rule.cls, cls, clsLen) == 0)
-        {
-            out = rule;
-            return true;
-        }
+        index++;
     }
-    return false;
+    return -1;
 }
 
 /**
@@ -753,6 +758,12 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                 MvtStyleRule defaultRule = {};
                 const bool layerKnown = (layerName != nullptr) &&
                                         layerHasRules(layerName, layerNameLength, defaultRule);
+                if (layerKnown)
+                    memset(mvtValueRule, MVT_RULE_UNSET, sizeof(mvtValueRule));
+                // The basemap encodes every layer at extent 4096, where scaling a
+                // coordinate to the tile is the identity and the division costs a
+                // __divdi3 per point.
+                const bool nativeExtent = (extent == 4096);
 
                 const uint8_t* featureCursor = layer;
                 while (layerKnown && featureCursor < scanEnd)
@@ -892,8 +903,19 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                                          (nameLength == 4 && strncmp(name, "kind", 4) == 0) ||
                                                          (nameLength == 8 && strncmp(name, "subclass", 8) == 0);
                                     if (isClass)
-                                        findStyle(layerName, layerNameLength,
-                                                  reinterpret_cast<const char*>(stringCursor), (size_t)stringLength, rule);
+                                    {
+                                        uint8_t ruleIndex = mvtValueRule[(uint16_t)tagValue];
+                                        if (ruleIndex == MVT_RULE_UNSET)
+                                        {
+                                            const int16_t found = findStyleIndex(layerName, layerNameLength,
+                                                                                reinterpret_cast<const char*>(stringCursor),
+                                                                                (size_t)stringLength);
+                                            ruleIndex = (found < 0) ? MVT_RULE_NONE : (uint8_t)found;
+                                            mvtValueRule[(uint16_t)tagValue] = ruleIndex;
+                                        }
+                                        if (ruleIndex != MVT_RULE_NONE)
+                                            rule = MVT_STYLE[ruleIndex];
+                                    }
                                     if (nameLength == 4 && strncmp(name, "name", 4) == 0)
                                     {
                                         textPointer = reinterpret_cast<const char*>(stringCursor);
@@ -958,8 +980,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 uint8_t* payload = mvtArena + mvtArenaUsed;
                                 mvtArenaUsed += payloadSize;
 
-                                const int16_t px = (int16_t)((int64_t)cursorX * 4096 / (int64_t)extent);
-                                const int16_t py = (int16_t)((int64_t)cursorY * 4096 / (int64_t)extent);
+                                const int16_t px = (int16_t)(nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent));
+                                const int16_t py = (int16_t)(nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent));
                                 memcpy(payload, &px, 2);
                                 memcpy(payload + 2, &py, 2);
                                 payload[4] = (uint8_t)textSize;
@@ -1222,8 +1244,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     }
                                     cursorX += decodeZigZag((int32_t)deltaX);
                                     cursorY += decodeZigZag((int32_t)deltaY);
-                                    const int32_t scaledX = (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
-                                    const int32_t scaledY = (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
+                                    const int32_t scaledX = nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
+                                    const int32_t scaledY = nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
                                     if (ringSkipped)
                                         continue;
                                     // A vertex that lands on the pixel of the previous one
