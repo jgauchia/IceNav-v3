@@ -225,6 +225,15 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
     if (internalCompression == PMTILES_COMP_GZIP)
     {
         size_t capacity = PMTILES_DIR_START_BUFFER;
+        if (length >= 18)
+        {
+            const size_t isize = (size_t)compressedBuffer[length - 4]
+                               | ((size_t)compressedBuffer[length - 3] << 8)
+                               | ((size_t)compressedBuffer[length - 2] << 16)
+                               | ((size_t)compressedBuffer[length - 1] << 24);
+            if (isize > 0 && isize <= PMTILES_DIR_BUFFER)
+                capacity = isize;
+        }
         for (;;)
         {
             if (!ensureInflateBuffer(capacity))

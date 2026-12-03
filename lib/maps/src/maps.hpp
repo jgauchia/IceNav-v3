@@ -244,6 +244,7 @@ private:
         uint32_t lastAccess;
         bool isPinned;
         uint8_t pinLeft;
+        size_t capacity;
     };
 
     struct NavFreeBuffer
@@ -444,7 +445,7 @@ private:
     void scrollVectorSprite(int16_t shiftX, int16_t shiftY);
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
     bool tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom);
-    uint8_t* acquireCacheBuffer(size_t neededSize);
+    uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
     void prefetchNextTile();
     void decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW = 0, int16_t clipH = 0);
     static void drawThickLine(MapCanvas& map, int16_t x0, int16_t y0,

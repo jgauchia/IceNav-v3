@@ -6577,30 +6577,32 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
     if (!VectMapReader::findTileInPack(tileX, tileY, offset, size))
         return nullptr;
 
-    uint8_t* data = acquireCacheBuffer(size);
+    size_t capacity = 0;
+    uint8_t* data = acquireCacheBuffer(size, capacity);
     if (!data)
     {
         for (int i = (int)vectorCache.size() - 1; i >= 0; i--)
         {
             if (!vectorCache[i].isPinned)
             {
-                bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].size});
+                bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].capacity});
                 vectorCache.erase(vectorCache.begin() + i);
                 cacheEvictions++;
             }
         }
-        data = acquireCacheBuffer(size);
+        data = acquireCacheBuffer(size, capacity);
     }
     if (!data)
     {
         data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, size, MALLOC_CAP_SPIRAM));
         if (!data)
             return nullptr;
+        capacity = size;
     }
 
     if (storage.seekAndReadDirect(VectMapReader::packFile, offset, data, size) != size)
     {
-        bufferFreeList.push_back({data, size});
+        bufferFreeList.push_back({data, capacity});
         return nullptr;
     }
 
@@ -6614,25 +6616,25 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         }
         if (lru != -1)
         {
-            bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].size});
+            bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
             vectorCache.erase(vectorCache.begin() + lru);
             cacheEvictions++;
         }
     }
 
     cacheLoads++;
-    vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0});
+    vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0, capacity});
     outDataSize = size;
     return data;
 }
 
 /**
- * @brief Loads every missing tile of one viewport row with one read per run.
+ * @brief Loads every missing tile of one viewport row with one read per tile.
  *
- * Resolves the screen row that contains the requested tile, merges tiles that
- * are contiguous on disk into runs, reads each run in a single call and stores
- * each tile into the vector cache. Falls back to nothing on any guard failure:
- * the caller then follows the plain per-tile path.
+ * Resolves the screen row that contains the requested tile, reads each tile
+ * straight into its cache buffer and stores it in the vector cache. Falls back
+ * to nothing on any guard failure: the caller then follows the plain per-tile
+ * path.
  *
  * @param tileX Global X tile index of the row anchor.
  * @param tileY Global Y tile index of the row anchor.
@@ -6702,113 +6704,84 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
         return false;
     }
 
-    std::sort(cells, cells + cnt, [](const CellSlot& a, const CellSlot& b)
+    for (int j = 0; j < cnt; j++)
     {
-        return a.offset < b.offset;
-    });
-
-    static uint8_t* runBuf = nullptr;
-    static uint32_t runBufSize = 0;
-    int idx = 0;
-    while (idx < cnt)
-    {
-        uint32_t runStart = cells[idx].offset;
-        uint32_t runEnd = runStart + cells[idx].size;
-        uint32_t totBytes = cells[idx].size;
-        int last = idx;
-        while (last + 1 < cnt && cells[last + 1].offset <= runEnd)
+        const size_t tileSize = cells[j].size;
+        size_t capacity = 0;
+        uint8_t* tileBuf = acquireCacheBuffer(tileSize, capacity);
+        if (!tileBuf)
         {
-            last++;
-            const uint32_t cellEnd = cells[last].offset + cells[last].size;
-            if (cellEnd > runEnd)
-                runEnd = cellEnd;
-            totBytes += cells[last].size;
-        }
-        const uint32_t runLen = runEnd - runStart;
-        if (runLen > totBytes * 2 + 65536)
-        {
-            return false;
-        }
-
-        if (runLen > runBufSize)
-        {
-            heap_caps_free(runBuf);
-            runBuf = static_cast<uint8_t*>(heap_caps_malloc(runLen, MALLOC_CAP_SPIRAM));
-            if (!runBuf)
+            for (int i = (int)vectorCache.size() - 1; i >= 0; i--)
             {
-                runBufSize = 0;
-                return false;
-            }
-            runBufSize = runLen;
-        }
-
-        if (storage.seekAndReadDirect(VectMapReader::packFile, runStart, runBuf, runLen) != runLen)
-            return false;
-
-        for (int j = idx; j <= last; j++)
-        {
-            const size_t tileSize = cells[j].size;
-            uint8_t* tileBuf = acquireCacheBuffer(tileSize);
-            if (!tileBuf)
-            {
-                for (int i = (int)vectorCache.size() - 1; i >= 0; i--)
+                if (!vectorCache[i].isPinned)
                 {
-                    if (!vectorCache[i].isPinned)
-                    {
-                        bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].size});
-                        vectorCache.erase(vectorCache.begin() + i);
-                        cacheEvictions++;
-                    }
-                }
-                tileBuf = acquireCacheBuffer(tileSize);
-            }
-            if (!tileBuf)
-            {
-                tileBuf = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, tileSize, MALLOC_CAP_SPIRAM));
-                if (!tileBuf)
-                    continue;
-            }
-
-            memcpy(tileBuf, runBuf + (cells[j].offset - runStart), tileSize);
-
-            const uint32_t cellHash = zoomShift | ((cells[j].x & 0x3FFFu) << 14) | (rowY & 0x3FFFu);
-            if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
-            {
-                int lru = -1;
-                for (int i = 0; i < (int)vectorCache.size(); i++)
-                {
-                    if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
-                        lru = i;
-                }
-                if (lru != -1)
-                {
-                    bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].size});
-                    vectorCache.erase(vectorCache.begin() + lru);
+                    bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].capacity});
+                    vectorCache.erase(vectorCache.begin() + i);
                     cacheEvictions++;
                 }
             }
-            cacheLoads++;
-            vectorCache.push_back({tileBuf, tileSize, cellHash, ++cacheCounter, true, 0});
+            tileBuf = acquireCacheBuffer(tileSize, capacity);
+        }
+        if (!tileBuf)
+        {
+            tileBuf = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, tileSize, MALLOC_CAP_SPIRAM));
+            if (!tileBuf)
+                continue;
+            capacity = tileSize;
         }
 
-        idx = last + 1;
+        if (storage.seekAndReadDirect(VectMapReader::packFile, cells[j].offset, tileBuf, tileSize) != tileSize)
+        {
+            bufferFreeList.push_back({tileBuf, capacity});
+            continue;
+        }
+
+        const uint32_t cellHash = zoomShift | ((cells[j].x & 0x3FFFu) << 14) | (rowY & 0x3FFFu);
+        if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
+        {
+            int lru = -1;
+            for (int i = 0; i < (int)vectorCache.size(); i++)
+            {
+                if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
+                    lru = i;
+            }
+            if (lru != -1)
+            {
+                bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
+                vectorCache.erase(vectorCache.begin() + lru);
+                cacheEvictions++;
+            }
+        }
+        cacheLoads++;
+        vectorCache.push_back({tileBuf, tileSize, cellHash, ++cacheCounter, true, 0, capacity});
     }
 
     return true;
 }
 
-uint8_t* Maps::acquireCacheBuffer(size_t neededSize)
+/**
+ * @brief Takes the smallest free buffer that still fits the request.
+ *
+ * @param neededSize Bytes required by the tile.
+ * @param outCapacity Capacity of the returned buffer in bytes.
+ * @return Buffer pointer, or nullptr when no free buffer fits.
+ */
+uint8_t* Maps::acquireCacheBuffer(size_t neededSize, size_t& outCapacity)
 {
+    int best = -1;
     for (int i = 0; i < (int)bufferFreeList.size(); i++)
     {
-        if (bufferFreeList[i].capacity >= neededSize)
-        {
-            uint8_t* data = bufferFreeList[i].data;
-            bufferFreeList.erase(bufferFreeList.begin() + i);
-            return data;
-        }
+        if (bufferFreeList[i].capacity < neededSize)
+            continue;
+        if (best == -1 || bufferFreeList[i].capacity < bufferFreeList[best].capacity)
+            best = i;
     }
-    return nullptr;
+    if (best == -1)
+        return nullptr;
+    uint8_t* data = bufferFreeList[best].data;
+    outCapacity = bufferFreeList[best].capacity;
+    bufferFreeList.erase(bufferFreeList.begin() + best);
+    return data;
 }
 
 /**
