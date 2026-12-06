@@ -383,6 +383,12 @@ private:
     volatile bool mapGeneratePending = false;
     volatile uint8_t mapGenerateZoom = 0;
     static void mapRenderTask(void* pvParameters);
+    bool renderWorkPending() const;
+    void restartRenderPass(bool zoomChanged);
+    bool drainPendingTiles();
+    void publishRasterFrame();
+    void prepareVectorFrame();
+    void closeVectorPass(int64_t passStartUs);
     void prefetchTile();
     bool ensureTilePool();
     int8_t tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom);

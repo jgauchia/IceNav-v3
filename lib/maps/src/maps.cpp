@@ -1014,7 +1014,7 @@ void Maps::mapRenderTask(void* pvParameters)
 
     while (1)
     {
-        if (!instance->pendingTiles.empty() || instance->mapGeneratePending || instance->mapComposePending)
+        if (instance->renderWorkPending())
         {
             if (xSemaphoreTakeRecursive(instance->mapMutex, pdMS_TO_TICKS(200)) == pdTRUE)
             {
@@ -1023,11 +1023,11 @@ void Maps::mapRenderTask(void* pvParameters)
                     instance->mapGeneratePending = false;
                     instance->generateMap(instance->mapGenerateZoom);
                 }
-                bool zoomChanged = (instance->zoomLevel != lastZoom);
+                const bool zoomChanged = (instance->zoomLevel != lastZoom);
                 const bool navTiledNow = instance->isNavTiled();
-                bool fullReset = zoomChanged ||
-                                 (mapSet.vectorMap && !instance->vectorBackendOpen) ||
-                                 (!navTiledNow && instance->pendingTiles.size() >= (size_t)(instance->tilesGrid * instance->tilesGrid));
+                const bool fullReset = zoomChanged ||
+                                       (mapSet.vectorMap && !instance->vectorBackendOpen) ||
+                                       (!navTiledNow && instance->pendingTiles.size() >= (size_t)(instance->tilesGrid * instance->tilesGrid));
                 lastZoom = instance->zoomLevel;
 
                 if (instance->pendingTiles.empty())
@@ -1056,121 +1056,9 @@ void Maps::mapRenderTask(void* pvParameters)
                 const int64_t passStartUs = esp_timer_get_time();
 
                 if (fullReset)
-                {
-                    xEventGroupClearBits(instance->mapEventGroup, MAP_EVENT_DONE | MAP_EVENT_ERROR);
-                    xEventGroupSetBits(instance->mapEventGroup, MAP_EVENT_START);
+                    instance->restartRenderPass(zoomChanged);
 
-                    if (zoomChanged)
-                    {
-                        for (auto& entry : instance->vectorCache)
-                            heap_caps_free(entry.data);
-
-                        instance->vectorCache.clear();
-                        for (auto& freeBuf : instance->bufferFreeList)
-                            heap_caps_free(freeBuf.data);
-
-                        instance->bufferFreeList.clear();
-                    }
-
-                    instance->featurePool.clear();
-                    instance->decodedCoords.clear();
-                    instance->resetMvtArena();
-                    for (int i = 0; i < 16; i++)
-                    {
-                        instance->layers[i].clear();
-                        instance->layersCasing[i].clear();
-                        instance->layersText[i].clear();
-                    }
-
-                    if (mapSet.vectorMap)
-                    {
-                        instance->mvtBackend = false;
-                        mapFillColor = mapBackgroundColor;
-
-                        if (mapSet.pmtilesMap)
-                        {
-                            if (PmtilesReader::openPack(instance->zoomLevel))
-                            {
-                                instance->mvtBackend = true;
-                                instance->ensureMvtScratch();
-                                VectMapReader::closePack();
-                            }
-                            else
-                            {
-                                ESP_LOGW(TAG, "PMTiles z%u not opened (%s), falling back to the native pack",
-                                         (unsigned)instance->zoomLevel, PmtilesReader::lastError());
-                                VectMapReader::openPack(instance->zoomLevel);
-                            }
-                        }
-                        else
-                        {
-                            VectMapReader::openPack(instance->zoomLevel);
-                            if (VectMapReader::packFile != nullptr)
-                                PmtilesReader::closePack();
-                            else if (PmtilesReader::openPack(instance->zoomLevel))
-                            {
-                                instance->mvtBackend = true;
-                                instance->ensureMvtScratch();
-                            }
-                        }
-                    }
-                    instance->vectorBackendOpen = true;
-                    if (mapSet.vectorMap)
-                    {
-                        if (!instance->ensureTilePool())
-                            ESP_LOGW(TAG, "tile pool did not fit, the viewport stays empty");
-                    }
-                }
-
-                auto yieldTile = [&](bool painted) -> bool
-                {
-                    if (!painted)
-                        return false;
-                    xSemaphoreGiveRecursive(instance->mapMutex);
-                    vTaskDelay(1);
-                    bool shouldAbort = xSemaphoreTakeRecursive(instance->mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
-                    if (!shouldAbort && instance->pendingTiles.size() >= (size_t)(instance->tilesGrid * instance->tilesGrid))
-                        shouldAbort = true;
-                    return shouldAbort;
-                };
-
-                bool aborted = false;
-                while (!instance->pendingTiles.empty())
-                {
-                    PendingTile t = instance->pendingTiles.back();
-                    instance->pendingTiles.pop_back();
-                    tilesRendered++;
-                    if (instance->pendingTiles.empty())
-                        instance->pendingTilesNotEmpty = false;
-                    if (t.type == TILE_NAV)
-                    {
-                        const bool resident = instance->tilePoolFind(t.x, t.y, instance->zoomLevel) >= 0;
-                        const int8_t slot = instance->tileSlot(t.x, t.y, instance->zoomLevel, true, &tpaintUs);
-                        if (slot >= 0)
-                        {
-                            if (resident)
-                                slotsReused++;
-                            else
-                                slotsPainted++;
-                        }
-                        if (yieldTile(slot >= 0 && !resident))
-                        {
-                            aborted = true;
-                            break;
-                        }
-                    }
-                    else if (t.type == TILE_PNG)
-                    {
-                        instance->stageTile(t.x, t.y, instance->zoomLevel);
-                        if (yieldTile(true))
-                        {
-                            aborted = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (aborted)
+                if (instance->drainPendingTiles())
                 {
                     resetPassCounters();
                     xSemaphoreGiveRecursive(instance->mapMutex);
@@ -1179,70 +1067,13 @@ void Maps::mapRenderTask(void* pvParameters)
 
                 if (!mapSet.vectorMap)
                 {
-                    const int32_t tlX = (int32_t)instance->mapTlX;
-                    const int32_t tlY = (int32_t)instance->mapTlY;
-                    instance->totalBounds = instance->getTileBounds((uint32_t)tlX, (uint32_t)tlY, instance->zoomLevel);
-                    const tileBounds brBounds = instance->getTileBounds((uint32_t)(tlX + instance->tilesGrid - 1),
-                                                                        (uint32_t)(tlY + instance->tilesGrid - 1), instance->zoomLevel);
-                    if (brBounds.lat_min < instance->totalBounds.lat_min)
-                        instance->totalBounds.lat_min = brBounds.lat_min;
-                    if (brBounds.lat_max > instance->totalBounds.lat_max)
-                        instance->totalBounds.lat_max = brBounds.lat_max;
-                    if (brBounds.lon_min < instance->totalBounds.lon_min)
-                        instance->totalBounds.lon_min = brBounds.lon_min;
-                    if (brBounds.lon_max > instance->totalBounds.lon_max)
-                        instance->totalBounds.lon_max = brBounds.lon_max;
-
-                    if (instance->isMapFound && instance->isCoordInBounds(instance->destLat, instance->destLon, instance->totalBounds))
-                        instance->coords2map(instance->destLat, instance->destLon, instance->totalBounds, &instance->wptPosX, &instance->wptPosY);
-                    else
-                    {
-                        instance->wptPosX = -1;
-                        instance->wptPosY = -1;
-                    }
-
-                    instance->displayOffsetX = instance->offsetX;
-                    instance->displayOffsetY = instance->offsetY;
-                    instance->lastTileX = instance->tileX;
-                    instance->lastTileY = instance->tileY;
-
-                    instance->redrawMap = true;
-#if !defined(CONFIG_IDF_TARGET_ESP32P4)
-                    if (instance->mapComposePending)
-                    {
-                        EventBits_t freeBits = xEventGroupWaitBits(instance->mapEventGroup, MAP_EVENT_FREE, pdFALSE, pdTRUE, pdMS_TO_TICKS(50));
-                        if (freeBits & MAP_EVENT_FREE)
-                        {
-                            instance->mapComposePending = false;
-                            instance->composeMap();
-                        }
-                    }
-#endif
-                    xEventGroupSetBits(instance->mapEventGroup, MAP_EVENT_DONE);
-                    xEventGroupClearBits(instance->mapEventGroup, MAP_EVENT_START);
-                    passCounter++;
-                    resetPassCounters();
+                    instance->publishRasterFrame();
                     xSemaphoreGiveRecursive(instance->mapMutex);
                     triggerMapRedraw();
                     continue;
                 }
 
-                instance->update3DCache();
-                instance->placedLabelsCache.clear();
-                for (auto& entry : instance->vectorCache)
-                {
-                    if (entry.pinLeft > 0)
-                        entry.pinLeft--;
-                    else
-                        entry.isPinned = false;
-                }
-
-                instance->displayOffsetX = instance->offsetX;
-                instance->displayOffsetY = instance->offsetY;
-                instance->lastTileX = instance->tileX;
-                instance->lastTileY = instance->tileY;
-
-                instance->redrawMap = true;
+                instance->prepareVectorFrame();
 
                 bool frameReady = true;
 #if !defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -1264,13 +1095,7 @@ void Maps::mapRenderTask(void* pvParameters)
                     xEventGroupSetBits(instance->mapEventGroup, MAP_EVENT_DONE);
                     xEventGroupClearBits(instance->mapEventGroup, MAP_EVENT_START);
                 }
-                if (instance->mvtBackend)
-                    instance->releaseMvtBuffers();
-                else
-                    instance->releaseMvtMemory();
-                const int64_t passEndUs = esp_timer_get_time();
-                totalUs += (uint32_t)(passEndUs - passStartUs);
-                passCounter++;
+                instance->closeVectorPass(passStartUs);
                 xSemaphoreGiveRecursive(instance->mapMutex);
                 ESP_LOGI(TAG,
                          "PASS z%u #%u | %.1fms | tpaint %.1fms | slots %u/%u | tiles %u | fillPx %u | linePx %u",
@@ -1298,6 +1123,245 @@ void Maps::mapRenderTask(void* pvParameters)
             instance->prefetchTile();
         vTaskDelay(1);
     }
+}
+
+/**
+ * @brief Tells whether the render task has a map, a composition or tiles waiting.
+ *
+ * @return True when the loop has work to take the mutex for.
+ */
+bool Maps::renderWorkPending() const
+{
+    return !pendingTiles.empty() || mapGeneratePending || mapComposePending;
+}
+
+/**
+ * @brief Drops what the previous pass left and opens the backend for this zoom.
+ *
+ * @param zoomChanged Frees the vector cache and the free buffer list as well.
+ *
+ * @details Runs on the first pass of a zoom or when the queue no longer fits the
+ *          grid.
+ */
+void Maps::restartRenderPass(bool zoomChanged)
+{
+    xEventGroupClearBits(mapEventGroup, MAP_EVENT_DONE | MAP_EVENT_ERROR);
+    xEventGroupSetBits(mapEventGroup, MAP_EVENT_START);
+
+    if (zoomChanged)
+    {
+        for (auto& entry : vectorCache)
+            heap_caps_free(entry.data);
+
+        vectorCache.clear();
+        for (auto& freeBuf : bufferFreeList)
+            heap_caps_free(freeBuf.data);
+
+        bufferFreeList.clear();
+    }
+
+    featurePool.clear();
+    decodedCoords.clear();
+    resetMvtArena();
+    for (int i = 0; i < 16; i++)
+    {
+        layers[i].clear();
+        layersCasing[i].clear();
+        layersText[i].clear();
+    }
+
+    if (mapSet.vectorMap)
+    {
+        mvtBackend = false;
+        mapFillColor = mapBackgroundColor;
+
+        if (mapSet.pmtilesMap)
+        {
+            if (PmtilesReader::openPack(zoomLevel))
+            {
+                mvtBackend = true;
+                ensureMvtScratch();
+                VectMapReader::closePack();
+            }
+            else
+            {
+                ESP_LOGW(TAG, "PMTiles z%u not opened (%s), falling back to the native pack",
+                         (unsigned)zoomLevel, PmtilesReader::lastError());
+                VectMapReader::openPack(zoomLevel);
+            }
+        }
+        else
+        {
+            VectMapReader::openPack(zoomLevel);
+            if (VectMapReader::packFile != nullptr)
+                PmtilesReader::closePack();
+            else if (PmtilesReader::openPack(zoomLevel))
+            {
+                mvtBackend = true;
+                ensureMvtScratch();
+            }
+        }
+    }
+    vectorBackendOpen = true;
+    if (mapSet.vectorMap)
+    {
+        if (!ensureTilePool())
+            ESP_LOGW(TAG, "tile pool did not fit, the viewport stays empty");
+    }
+}
+
+/**
+ * @brief Paints every queued tile, yielding once per painted tile.
+ *
+ * @return True when the pass has to be dropped because the queue grew again.
+ *
+ * @details Releases the map mutex around the yield and takes it again, so the
+ *          caller still owns it on return.
+ */
+bool Maps::drainPendingTiles()
+{
+    auto yieldTile = [&](bool painted) -> bool
+    {
+        if (!painted)
+            return false;
+        xSemaphoreGiveRecursive(mapMutex);
+        vTaskDelay(1);
+        bool shouldAbort = xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
+        if (!shouldAbort && pendingTiles.size() >= (size_t)(tilesGrid * tilesGrid))
+            shouldAbort = true;
+        return shouldAbort;
+    };
+
+    bool aborted = false;
+    while (!pendingTiles.empty())
+    {
+        PendingTile t = pendingTiles.back();
+        pendingTiles.pop_back();
+        tilesRendered++;
+        if (pendingTiles.empty())
+            pendingTilesNotEmpty = false;
+        if (t.type == TILE_NAV)
+        {
+            const bool resident = tilePoolFind(t.x, t.y, zoomLevel) >= 0;
+            const int8_t slot = tileSlot(t.x, t.y, zoomLevel, true, &tpaintUs);
+            if (slot >= 0)
+            {
+                if (resident)
+                    slotsReused++;
+                else
+                    slotsPainted++;
+            }
+            if (yieldTile(slot >= 0 && !resident))
+            {
+                aborted = true;
+                break;
+            }
+        }
+        else if (t.type == TILE_PNG)
+        {
+            stageTile(t.x, t.y, zoomLevel);
+            if (yieldTile(true))
+            {
+                aborted = true;
+                break;
+            }
+        }
+    }
+    return aborted;
+}
+
+/**
+ * @brief Publishes the bounds and the destination of the raster pass.
+ *
+ * @details Closes the pass too; the caller still owns the mutex.
+ */
+void Maps::publishRasterFrame()
+{
+    const int32_t tlX = (int32_t)mapTlX;
+    const int32_t tlY = (int32_t)mapTlY;
+    totalBounds = getTileBounds((uint32_t)tlX, (uint32_t)tlY, zoomLevel);
+    const tileBounds brBounds = getTileBounds((uint32_t)(tlX + tilesGrid - 1),
+                                              (uint32_t)(tlY + tilesGrid - 1), zoomLevel);
+    if (brBounds.lat_min < totalBounds.lat_min)
+        totalBounds.lat_min = brBounds.lat_min;
+    if (brBounds.lat_max > totalBounds.lat_max)
+        totalBounds.lat_max = brBounds.lat_max;
+    if (brBounds.lon_min < totalBounds.lon_min)
+        totalBounds.lon_min = brBounds.lon_min;
+    if (brBounds.lon_max > totalBounds.lon_max)
+        totalBounds.lon_max = brBounds.lon_max;
+
+    if (isMapFound && isCoordInBounds(destLat, destLon, totalBounds))
+        coords2map(destLat, destLon, totalBounds, &wptPosX, &wptPosY);
+    else
+    {
+        wptPosX = -1;
+        wptPosY = -1;
+    }
+
+    displayOffsetX = offsetX;
+    displayOffsetY = offsetY;
+    lastTileX = tileX;
+    lastTileY = tileY;
+
+    redrawMap = true;
+#if !defined(CONFIG_IDF_TARGET_ESP32P4)
+    if (mapComposePending)
+    {
+        EventBits_t freeBits = xEventGroupWaitBits(mapEventGroup, MAP_EVENT_FREE, pdFALSE, pdTRUE, pdMS_TO_TICKS(50));
+        if (freeBits & MAP_EVENT_FREE)
+        {
+            mapComposePending = false;
+            composeMap();
+        }
+    }
+#endif
+    xEventGroupSetBits(mapEventGroup, MAP_EVENT_DONE);
+    xEventGroupClearBits(mapEventGroup, MAP_EVENT_START);
+    passCounter++;
+    resetPassCounters();
+}
+
+/**
+ * @brief Clears the label and cache state the vector frame is built on.
+ *
+ * @details Also copies the scroll offset into the displayed one, which is what the
+ *          GUI reads while the next pass runs.
+ */
+void Maps::prepareVectorFrame()
+{
+    update3DCache();
+    placedLabelsCache.clear();
+    for (auto& entry : vectorCache)
+    {
+        if (entry.pinLeft > 0)
+            entry.pinLeft--;
+        else
+            entry.isPinned = false;
+    }
+
+    displayOffsetX = offsetX;
+    displayOffsetY = offsetY;
+    lastTileX = tileX;
+    lastTileY = tileY;
+
+    redrawMap = true;
+}
+
+/**
+ * @brief Releases the backend memory and closes the pass timing.
+ *
+ * @param passStartUs Timestamp taken before the first tile was painted.
+ */
+void Maps::closeVectorPass(int64_t passStartUs)
+{
+    if (mvtBackend)
+        releaseMvtBuffers();
+    else
+        releaseMvtMemory();
+    const int64_t passEndUs = esp_timer_get_time();
+    totalUs += (uint32_t)(passEndUs - passStartUs);
+    passCounter++;
 }
 
 /**
