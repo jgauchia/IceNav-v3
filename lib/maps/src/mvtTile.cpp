@@ -61,6 +61,9 @@ static constexpr size_t MVT_TILE_FLOOR_BYTES = 384 * 1024;
 /// tile needs about 230 KB, so a 100 KB leftover still decodes most of it.
 static constexpr size_t MVT_ARENA_MIN_BLOCK_BYTES = 32 * 1024;
 
+/// Blocks below this size keep the eager second-block reserve.
+static constexpr size_t MVT_ARENA_EAGER_BELOW_BYTES = 512 * 1024;
+
 /// Compressed tile room kept for the whole pass. A z10 tile reached 197 KB, and the
 /// buffer has to exist before the arena takes the heap, or the low zooms lose tiles.
 static constexpr size_t MVT_COMPRESSED_BYTES = 256 * 1024;
@@ -492,12 +495,12 @@ void Maps::growMvtScratch(size_t bytes)
 }
 
 /**
- * @brief Allocate the first arena block and take the second one ahead of time.
+ * @brief Allocate the first arena block and, below 512 KB, take the second one ahead of time.
  *
  * @details Called once the tile is inflated, so the arena only keeps what the
- *          scratch and the compressed tile left over. A densest tile takes
- *          several blocks, and taking one here while the heap is still one piece
- *          saves the second allocation from a fragmented PSRAM.
+ *          scratch and the compressed tile left over. A 512 KB block holds the
+ *          densest measured tile, so the second one is left to the decoder;
+ *          smaller blocks keep the eager reserve against fragmentation.
  *
  * @return True when the first block is ready.
  */
@@ -514,10 +517,9 @@ bool Maps::ensureMvtArena()
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             return false;
         }
-        // A densest tile takes several blocks, and the decoder would ask for the
-        // second one after PSRAM filled with the first block's slices, so it is
-        // taken here, as soon as the inflated tile is in hand.
-        if (!reserveMvtArenaBlock())
+        // A 512 KB block holds the densest measured tile; the decoder asks for the next one.
+        // S3: re-measure its per-tile peak before extending this to 128/256 KB blocks.
+        if (mvtArenaSize < MVT_ARENA_EAGER_BELOW_BYTES && !reserveMvtArenaBlock())
             ESP_LOGW(TAG, "no second arena block (%u B): psram free %u, psram largest %u",
                      (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
