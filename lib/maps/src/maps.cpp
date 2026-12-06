@@ -4298,7 +4298,10 @@ static void drawLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t y0,
 }
 
 /**
- * @brief Walks an already clipped segment displaced on one axis, writing the pixels inside the sprite.
+ * @brief Walks the centre of a clipped segment once and writes the width run at each step.
+ *
+ * @details The displaced walks shared the centre sequence, so one step covers the same pixels
+ *          as the whole set of offsets: a column when the segment dominates X, a row otherwise.
  *
  * @param buf       Framebuffer pointer (uint16_t elements).
  * @param stride    Framebuffer stride in uint16_t elements.
@@ -4306,34 +4309,51 @@ static void drawLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t y0,
  * @param ay        Clipped start Y.
  * @param bx        Clipped end X.
  * @param by        Clipped end Y.
- * @param offset    Displacement in pixels along the chosen axis.
- * @param offsetIsY True to displace Y, false to displace X.
+ * @param half      Half the line width, in pixels.
+ * @param offsetIsY True when the run is a column, false when it is a row.
  * @param rawColor  Color as stored in the framebuffer (byte-swapped RGB565).
  * @param w         Sprite width.
  * @param h         Sprite height.
  */
-static void drawOffsetWalkRaw(uint16_t* buf, uint32_t stride, int ax, int ay, int bx, int by,
-                              int offset, bool offsetIsY, uint16_t rawColor, int16_t w, int16_t h)
+static void drawThickRunRaw(uint16_t* buf, uint32_t stride, int ax, int ay, int bx, int by,
+                            int half, bool offsetIsY, uint16_t rawColor, int16_t w, int16_t h)
 {
     int sx = (ax < bx) ? 1 : -1;
     int sy = (ay < by) ? 1 : -1;
     int dx = abs(bx - ax);
     int dy = -abs(by - ay);
     int err = dx + dy;
-    const uint32_t steps = (uint32_t)(std::max(abs(bx - ax), abs(by - ay)) + 1);
-    uint32_t dropped = 0;
     while (true)
     {
-        const int px = offsetIsY ? ax : ax + offset;
-        const int py = offsetIsY ? ay + offset : ay;
-        const bool inside = offsetIsY ? ((uint32_t)py < (uint32_t)h) : ((uint32_t)px < (uint32_t)w);
-        if (inside)
+        if (offsetIsY)
         {
-            buf[(uint32_t)py * stride + (uint32_t)px] = rawColor;
+            int runY0 = ay - half;
+            int runY1 = ay + half;
+            if (runY0 < 0)
+                runY0 = 0;
+            if (runY1 > h - 1)
+                runY1 = h - 1;
+            uint16_t* p = buf + (uint32_t)runY0 * stride + (uint32_t)ax;
+            for (int y = runY0; y <= runY1; y++)
+            {
+                *p = rawColor;
+                p += stride;
+            }
+            linePx += (uint32_t)(runY1 - runY0 + 1);
         }
         else
         {
-            dropped++;
+            int runX0 = ax - half;
+            int runX1 = ax + half;
+            if (runX0 < 0)
+                runX0 = 0;
+            if (runX1 > w - 1)
+                runX1 = w - 1;
+            uint16_t* p = buf + (uint32_t)ay * stride + (uint32_t)runX0;
+            const int runLen = runX1 - runX0 + 1;
+            for (int x = 0; x < runLen; x++)
+                *p++ = rawColor;
+            linePx += (uint32_t)runLen;
         }
         if (ax == bx && ay == by)
             break;
@@ -4349,7 +4369,6 @@ static void drawOffsetWalkRaw(uint16_t* buf, uint32_t stride, int ax, int ay, in
             ay += sy;
         }
     }
-    linePx += steps - dropped;
 }
 
 /**
@@ -4431,8 +4450,7 @@ static void drawThickLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t
         if (!clipSegmentRaw(x0, y0, x1, y1, xMin, yMin, xMax, yMax, ax, ay, bx, by))
             return;
     }
-    for (int8_t i = -half; i <= half; i++)
-        drawOffsetWalkRaw(buf, stride, ax, ay, bx, by, i, offsetIsY, rawColor, w, h);
+    drawThickRunRaw(buf, stride, ax, ay, bx, by, half, offsetIsY, rawColor, w, h);
 }
 
 /**
