@@ -192,15 +192,15 @@ static uint8_t mvtSliverLogs = 0;
 
 static uint8_t* tilePoolBuf = nullptr;
 static uint8_t tilePoolSlots = 0;
-static constexpr uint8_t TILE_POOL_MAX_SLOTS = 25;
-static uint32_t tilePoolKey[TILE_POOL_MAX_SLOTS] = {};
+static constexpr uint8_t TILE_POOL_MAX_SLOTS = Maps::MAX_TILES_GRID * Maps::MAX_TILES_GRID;
+static uint64_t tilePoolKey[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
-static const uint8_t* p3dCellPtr[36] = {};
-static int8_t p3dCellSlot[36] = {};
-static uint32_t p3dCellKey[36] = {};
+static const uint8_t* p3dCellPtr[TILE_POOL_MAX_SLOTS] = {};
+static int8_t p3dCellSlot[TILE_POOL_MAX_SLOTS] = {};
+static uint64_t p3dCellKey[TILE_POOL_MAX_SLOTS] = {};
 static const uint8_t* p3dCellBuf = nullptr;
 static int32_t p3dCellOriginX = 0;
 static int32_t p3dCellOriginY = 0;
@@ -208,9 +208,9 @@ static uint8_t p3dCellZoom = 0;
 static bool p3dCellGap = false;
 static bool p3dCellValid = false;
 
-static inline uint32_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+static inline uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 {
-    return (uint32_t(zoom) << 28) | (uint32_t(tileX & 0x3FFF) << 14) | uint32_t(tileY & 0x3FFF);
+    return (uint64_t(zoom + 1) << 58) | (uint64_t(tileX & 0x1FFFFFFF) << 29) | uint64_t(tileY & 0x1FFFFFFF);
 }
 
 static inline void resetPassCounters()
@@ -274,6 +274,27 @@ static const uint8_t PREFETCH_MAX_LOAD_PER_PASS = 4;
 static const float PREFETCH_DIR_AXIS_RATIO = 2.41421f;
 #endif
 static const float PREFETCH_MIN_DRAG_VELOCITY = 0.5f;
+static const size_t CACHE_BUFFER_CLASSES[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
+
+/**
+ * @brief Rounds a tile size up to the cache buffer class it is served by.
+ *
+ * @details A freed buffer keeps its capacity, so rounding every one to a class lets it serve
+ *          the next tile of its size instead of clearing the cache on a size mismatch.
+ *
+ * @param neededSize Bytes the tile needs.
+ * @return Class capacity in bytes, or neededSize when it exceeds the largest class.
+ */
+static size_t cacheBufferClass(size_t neededSize)
+{
+    for (uint8_t i = 0; i < sizeof(CACHE_BUFFER_CLASSES) / sizeof(CACHE_BUFFER_CLASSES[0]); i++)
+    {
+        if (neededSize <= CACHE_BUFFER_CLASSES[i])
+            return CACHE_BUFFER_CLASSES[i];
+    }
+
+    return neededSize;
+}
 #if defined(EXTRA_LARGE_SCREEN)
 static const float INERTIA_LOD_MIN_VELOCITY = 0.5f;
 #endif
@@ -573,7 +594,8 @@ Maps::ScreenCoord Maps::coord2ScreenPos(float lon, float lat, uint8_t zoomLevel,
  * @brief Position of the GPS fix in grid pixels, measured from the grid origin.
  *
  * @details The arrow and the pivot share it, so a fix whose tile is not the grid origin
- *          still lands on the grid pixel. The int16_t cast is bounded in H18.
+ *          still lands on the grid pixel. A fix outside the grid is clamped to its edge, so
+ *          the int16_t position cannot overflow after a jump.
  *
  * @param lon Longitude of the fix.
  * @param lat Latitude of the fix.
@@ -584,8 +606,23 @@ Maps::ScreenCoord Maps::gpsGridPosition(float lon, float lat)
     const int32_t gpsTileX = (int32_t)Maps::lon2tilex(lon, zoomLevel);
     const int32_t gpsTileY = (int32_t)Maps::lat2tiley(lat, zoomLevel);
     ScreenCoord pos = coord2ScreenPos(lon, lat, zoomLevel, mapTileSize);
-    pos.posX = (int16_t)((gpsTileX - (int32_t)mapTlX) * mapTileSize + pos.posX);
-    pos.posY = (int16_t)((gpsTileY - (int32_t)mapTlY) * mapTileSize + pos.posY);
+
+    int32_t tileDx = gpsTileX - (int32_t)mapTlX;
+    int32_t tileDy = gpsTileY - (int32_t)mapTlY;
+    if (tilesGrid > 0)
+    {
+        if (tileDx < 0)
+            tileDx = 0;
+        else if (tileDx >= (int32_t)tilesGrid)
+            tileDx = (int32_t)tilesGrid - 1;
+        if (tileDy < 0)
+            tileDy = 0;
+        else if (tileDy >= (int32_t)tilesGrid)
+            tileDy = (int32_t)tilesGrid - 1;
+    }
+
+    pos.posX = (int16_t)(tileDx * mapTileSize + pos.posX);
+    pos.posY = (int16_t)(tileDy * mapTileSize + pos.posY);
     return pos;
 }
 
@@ -671,6 +708,15 @@ void Maps::initMap(uint16_t mapWidth, uint16_t mapHeight)
     uint8_t neededGrid = 3;
     while ((neededGrid * mapTileSize - maxScreenDim) / 2 < mapTileSize / 2)
         neededGrid++;
+    if (neededGrid > MAX_TILES_GRID)
+    {
+        ESP_LOGW(TAG, "MAP %ux%u needs grid %u, capped at %u",
+                 (unsigned)mapWidth,
+                 (unsigned)mapHeight,
+                 (unsigned)neededGrid,
+                 (unsigned)MAX_TILES_GRID);
+        neededGrid = MAX_TILES_GRID;
+    }
     Maps::tilesGrid = neededGrid;
     Maps::tileWidth = neededGrid * mapTileSize;
     Maps::tileHeight = neededGrid * mapTileSize;
@@ -2288,6 +2334,11 @@ void Maps::mapRenderTask(void* pvParameters)
                 triggerMapRedraw();
             }
         }
+        else if (mapSet.vectorMap && instance->isNavTiled())
+        {
+            instance->prefetchNextTile();
+            instance->prefetchTile();
+        }
         else if (mapSet.vectorMap && !instance->isNavTiled())
             instance->prefetchNextTile();
         else
@@ -2308,11 +2359,16 @@ void Maps::mapRenderTask(void* pvParameters)
  *          direction (GPS heading while following, drag velocity otherwise), so a tile
  *          crossing or a 90 degree turn does not stall on an SD read. Loaded tiles stay
  *          pinned for PREFETCH_PIN_FRAMES render cycles. On the other targets the single-tile
- *          heading prefetch is kept unchanged.
+ *          heading prefetch is kept unchanged. It stands down on the MVT backend, which
+ *          prefetches pool slots with prefetchTile().
  */
 void Maps::prefetchNextTile()
 {
     if (!mapSet.vectorMap)
+        return;
+    // The ring loads through the native pack cache; on the MVT backend the idle loop already
+    // prefetches pool slots with prefetchTile().
+    if (mvtBackend)
         return;
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -2397,7 +2453,7 @@ void Maps::prefetchNextTile()
     {
         const uint32_t targetX = centerTileX + ring[i].dx;
         const uint32_t targetY = centerTileY + ring[i].dy;
-        const uint32_t targetHash = (uint32_t(zoomLevel) << 28) | (uint32_t(targetX & 0x3FFF) << 14) | uint32_t(targetY & 0x3FFF);
+        const uint64_t targetHash = tilePoolKeyOf(targetX, targetY, zoomLevel);
 
         bool present = false;
         for (const auto& entry : vectorCache)
@@ -2451,7 +2507,7 @@ void Maps::prefetchNextTile()
     const uint32_t targetX = centerTileX + dirX[sector];
     const uint32_t targetY = centerTileY + dirY[sector];
 
-    const uint32_t targetHash = (uint32_t(zoomLevel) << 28) | (uint32_t(targetX & 0x3FFF) << 14) | uint32_t(targetY & 0x3FFF);
+    const uint64_t targetHash = tilePoolKeyOf(targetX, targetY, zoomLevel);
     if (targetHash == lastPrefetchHash)
         return;
 
@@ -2584,7 +2640,7 @@ int8_t Maps::tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     if (tilePoolBuf == nullptr)
         return -1;
 
-    const uint32_t key = tilePoolKeyOf(tileX, tileY, zoom);
+    const uint64_t key = tilePoolKeyOf(tileX, tileY, zoom);
     for (uint8_t i = 0; i < tilePoolSlots; i++)
     {
         if (tilePoolKey[i] != key)
@@ -2636,7 +2692,7 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
         }
     }
 
-    const uint32_t key = tilePoolKeyOf(tileX, tileY, zoom);
+    const uint64_t key = tilePoolKeyOf(tileX, tileY, zoom);
     tilePoolKey[slot] = key;
     tilePoolUse[slot] = ++tilePoolClock;
     tilePoolMissing[slot] = false;
@@ -3040,6 +3096,63 @@ bool Maps::tileReachesRotated(const ViewXform& view, int gx, int gy) const
  *
  * @param view Grid-to-window mapping used by the composition.
  */
+/**
+ * @brief Walks every resident tile label once, in priority then grid order.
+ *
+ * @details Per-slot cursors advance with the priority, so each label is read once per pass
+ *          instead of once per priority, in the same order as before.
+ *
+ * @param visit Called with each label and the grid column and row of its tile.
+ */
+template <typename VisitFn>
+void Maps::forEachTileLabel(VisitFn visit)
+{
+    uint16_t cursor[TILE_LABEL_SLOTS] = {};
+    const int32_t tlX = (int32_t)mapTlX;
+    const int32_t tlY = (int32_t)mapTlY;
+
+    for (uint8_t priority = 0; priority < 16; priority++)
+    {
+        for (int16_t gy = 0; gy < (int16_t)tilesGrid; gy++)
+        {
+            for (int16_t gx = 0; gx < (int16_t)tilesGrid; gx++)
+            {
+                const int8_t slot = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
+                if (slot < 0 || tilePoolMissing[slot])
+                    continue;
+
+                std::vector<TileLabel, PsramAllocator<TileLabel>>& labels = tileLabels[slot];
+                uint16_t& index = cursor[slot];
+                while (index < labels.size() && labels[index].priority < priority)
+                    index++;
+                for (; index < labels.size() && labels[index].priority == priority; index++)
+                    visit(labels[index], gx, gy);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Tells whether a label box overlaps one already placed in this pass.
+ *
+ * @param boxX Left edge of the label box.
+ * @param boxY Top edge of the label box.
+ * @param boxW Width of the label box.
+ * @param boxH Height of the label box.
+ * @return True when the box collides with a placed label.
+ */
+bool Maps::labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) const
+{
+    const int pad = 4;
+    for (const auto& placed : placedLabelsCache)
+    {
+        if (boxX - pad < placed.x + placed.w && boxX + boxW + pad > placed.x &&
+            boxY - pad < placed.y + placed.h && boxY + boxH + pad > placed.y)
+            return true;
+    }
+    return false;
+}
+
 void Maps::drawTileLabels(const ViewXform& view)
 {
     if (!isNavTiled())
@@ -3052,109 +3165,89 @@ void Maps::drawTileLabels(const ViewXform& view)
         return;
 
     placedLabelsCache.clear();
-    const int32_t tlX = (int32_t)mapTlX;
-    const int32_t tlY = (int32_t)mapTlY;
     const float angleDeg = view.rotate ?
                            atan2f(view.sinA, view.cosA) * 180.0f / (float)M_PI : 0.0f;
-    const int pad = 4;
 
-    for (uint8_t priority = 0; priority < 16; priority++)
+    forEachTileLabel([&](TileLabel& label, int16_t gx, int16_t gy)
     {
-        for (int16_t gy = 0; gy < (int16_t)tilesGrid; gy++)
+        int16_t vx = 0;
+        int16_t vy = 0;
+        const int16_t cx = (int16_t)(gx * mapTileSize + label.x);
+        const int16_t cy = (int16_t)(gy * mapTileSize + label.y);
+        viewPoint(&view, cx, cy, vx, vy);
+
+        const float scale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
+        mapSprite.setTextSize(scale);
+        int tw = label.textW;
+        int th = label.textH;
+        if (tw == 0)
         {
-            for (int16_t gx = 0; gx < (int16_t)tilesGrid; gx++)
+            tw = mapSprite.textWidth(label.text);
+            th = mapSprite.fontHeight();
+            if (tw > 0 && th > 0)
             {
-                const int8_t slot = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
-                if (slot < 0 || tilePoolMissing[slot])
-                    continue;
-
-                for (const TileLabel& label : tileLabels[slot])
-                {
-                    if (label.priority != priority)
-                        continue;
-
-                    int16_t vx = 0;
-                    int16_t vy = 0;
-                    const int16_t cx = (int16_t)(gx * mapTileSize + label.x);
-                    const int16_t cy = (int16_t)(gy * mapTileSize + label.y);
-                    viewPoint(&view, cx, cy, vx, vy);
-
-                    const float scale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
-                    mapSprite.setTextSize(scale);
-                    const int th = mapSprite.fontHeight();
-                    const int tw = mapSprite.textWidth(label.text);
-                    if (tw <= 0 || th <= 0)
-                        continue;
-
-                    const bool rotated = view.rotate && ensureLabelSprite() &&
-                                         tw <= LABEL_SPRITE_W && th <= LABEL_SPRITE_H;
-                    int16_t boxX = 0;
-                    int16_t boxY = 0;
-                    int16_t boxW = 0;
-                    int16_t boxH = 0;
-                    if (rotated)
-                    {
-                        const float c = fabsf(view.cosA);
-                        const float s = fabsf(view.sinA);
-                        boxW = (int16_t)(c * (float)tw + s * (float)th);
-                        boxH = (int16_t)(s * (float)tw + c * (float)th);
-                        boxX = (int16_t)(vx - boxW / 2);
-                        boxY = (int16_t)(vy - th / 2 - boxH / 2);
-                    }
-                    else
-                    {
-                        boxW = (int16_t)tw;
-                        boxH = (int16_t)th;
-                        boxX = (int16_t)(vx - tw / 2);
-                        boxY = (int16_t)(vy - th);
-                    }
-
-                    if (boxX + boxW < 0 || boxX >= (int16_t)mapScrWidth ||
-                        boxY + boxH < 0 || boxY >= (int16_t)mapScrHeight)
-                        continue;
-
-                    bool collides = false;
-                    for (const auto& placed : placedLabelsCache)
-                    {
-                        if (boxX - pad < placed.x + placed.w && boxX + boxW + pad > placed.x &&
-                            boxY - pad < placed.y + placed.h && boxY + boxH + pad > placed.y)
-                        {
-                            collides = true;
-                            break;
-                        }
-                    }
-                    if (collides)
-                        continue;
-
-                    if (rotated)
-                    {
-                        const uint16_t luma = (uint16_t)(((label.color >> 11) & 0x1F) * 77 +
-                                                         ((label.color >> 5) & 0x3F) * 150 +
-                                                         (label.color & 0x1F) * 29);
-                        const uint16_t labelKey = (luma > 6368) ? TFT_BLACK : TFT_WHITE;
-                        labelSprite.setBuffer(labelSpriteBuf, (int16_t)tw, (int16_t)th, 16);
-                        labelSprite.fillSprite(labelKey);
-                        labelSprite.setTextSize(scale);
-                        labelSprite.setTextColor(label.color, labelKey);
-                        labelSprite.setTextDatum(lgfx::top_left);
-                        labelSprite.drawString(label.text, 0, 0);
-                        labelSprite.setPivot(tw / 2, th);
-                        mapSprite.setPivot(vx, vy);
-                        labelSprite.pushRotated(&mapSprite, angleDeg, labelKey);
-                    }
-                    else
-                    {
-                        mapSprite.setTextColor(label.color);
-                        mapSprite.setTextDatum(lgfx::top_center);
-                        mapSprite.drawString(label.text, vx, (int16_t)(vy - th));
-                    }
-
-                    if (placedLabelsCache.size() < placedLabelsCache.capacity())
-                        placedLabelsCache.push_back({boxX, boxY, boxW, boxH});
-                }
+                label.textW = (uint16_t)tw;
+                label.textH = (uint16_t)th;
             }
         }
-    }
+        if (tw <= 0 || th <= 0)
+            return;
+
+        const bool rotated = view.rotate && ensureLabelSprite() &&
+                             tw <= LABEL_SPRITE_W && th <= LABEL_SPRITE_H;
+        int16_t boxX = 0;
+        int16_t boxY = 0;
+        int16_t boxW = 0;
+        int16_t boxH = 0;
+        if (rotated)
+        {
+            const float c = fabsf(view.cosA);
+            const float s = fabsf(view.sinA);
+            boxW = (int16_t)(c * (float)tw + s * (float)th);
+            boxH = (int16_t)(s * (float)tw + c * (float)th);
+            boxX = (int16_t)(vx - boxW / 2);
+            boxY = (int16_t)(vy - th / 2 - boxH / 2);
+        }
+        else
+        {
+            boxW = (int16_t)tw;
+            boxH = (int16_t)th;
+            boxX = (int16_t)(vx - tw / 2);
+            boxY = (int16_t)(vy - th);
+        }
+
+        if (boxX + boxW < 0 || boxX >= (int16_t)mapScrWidth ||
+            boxY + boxH < 0 || boxY >= (int16_t)mapScrHeight)
+            return;
+        if (labelCollides(boxX, boxY, boxW, boxH))
+            return;
+
+        if (rotated)
+        {
+            const uint16_t luma = (uint16_t)(((label.color >> 11) & 0x1F) * 77 +
+                                             ((label.color >> 5) & 0x3F) * 150 +
+                                             (label.color & 0x1F) * 29);
+            const uint16_t labelKey = (luma > 6368) ? TFT_BLACK : TFT_WHITE;
+            labelSprite.setBuffer(labelSpriteBuf, (int16_t)tw, (int16_t)th, 16);
+            labelSprite.fillSprite(labelKey);
+            labelSprite.setTextSize(scale);
+            labelSprite.setTextColor(label.color, labelKey);
+            labelSprite.setTextDatum(lgfx::top_left);
+            labelSprite.drawString(label.text, 0, 0);
+            labelSprite.setPivot(tw / 2, th);
+            mapSprite.setPivot(vx, vy);
+            labelSprite.pushRotated(&mapSprite, angleDeg, labelKey);
+        }
+        else
+        {
+            mapSprite.setTextColor(label.color);
+            mapSprite.setTextDatum(lgfx::top_center);
+            mapSprite.drawString(label.text, vx, (int16_t)(vy - th));
+        }
+
+        if (placedLabelsCache.size() < placedLabelsCache.capacity())
+            placedLabelsCache.push_back({boxX, boxY, boxW, boxH});
+    });
 
     mapSprite.setTextDatum(lgfx::top_left);
 }
@@ -3287,7 +3380,7 @@ void Maps::composeTileRotated(const ViewXform& view)
     if (dst == nullptr)
         return;
 
-    const uint16_t* cell[36] = {};
+    const uint16_t* cell[TILE_POOL_MAX_SLOTS] = {};
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -4339,72 +4432,52 @@ void Maps::draw3DTileLabels(const P3DView& view)
         return;
 
     placedLabelsCache.clear();
-    const int32_t tlX = (int32_t)mapTlX;
-    const int32_t tlY = (int32_t)mapTlY;
     const int16_t bandTop = view.clipTop;
-    const int pad = 4;
 
-    for (uint8_t priority = 0; priority < 16; priority++)
+    forEachTileLabel([&](TileLabel& label, int16_t gx, int16_t gy)
     {
-        for (int16_t gy = 0; gy < (int16_t)tilesGrid; gy++)
+        int16_t vx = 0;
+        int16_t vy = 0;
+        float anchorScale = 0.0f;
+        const float cx = (float)(gx * mapTileSize + label.x);
+        const float cy = (float)(gy * mapTileSize + label.y);
+        if (!project3DPoint(view, cx, cy, vx, vy, anchorScale))
+            return;
+
+        const float textScale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
+        mapSprite.setTextSize(textScale);
+        int tw = label.textW;
+        int th = label.textH;
+        if (tw == 0)
         {
-            for (int16_t gx = 0; gx < (int16_t)tilesGrid; gx++)
+            tw = mapSprite.textWidth(label.text);
+            th = mapSprite.fontHeight();
+            if (tw > 0 && th > 0)
             {
-                const int8_t slot = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel);
-                if (slot < 0 || tilePoolMissing[slot])
-                    continue;
-
-                for (const TileLabel& label : tileLabels[slot])
-                {
-                    if (label.priority != priority)
-                        continue;
-
-                    int16_t vx = 0;
-                    int16_t vy = 0;
-                    float anchorScale = 0.0f;
-                    const float cx = (float)(gx * mapTileSize + label.x);
-                    const float cy = (float)(gy * mapTileSize + label.y);
-                    if (!project3DPoint(view, cx, cy, vx, vy, anchorScale))
-                        continue;
-
-                    const float textScale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
-                    mapSprite.setTextSize(textScale);
-                    const int th = mapSprite.fontHeight();
-                    const int tw = mapSprite.textWidth(label.text);
-                    if (tw <= 0 || th <= 0)
-                        continue;
-
-                    const int16_t boxX = (int16_t)(vx - tw / 2);
-                    const int16_t boxY = (int16_t)(vy - th);
-                    if (boxY < bandTop || boxY >= (int16_t)mapScrHeight)
-                        continue;
-                    if (boxX + tw < 0 || boxX >= (int16_t)mapScrWidth)
-                        continue;
-
-                    bool collides = false;
-                    for (const auto& placed : placedLabelsCache)
-                    {
-                        if (boxX - pad < placed.x + placed.w && boxX + tw + pad > placed.x &&
-                            boxY - pad < placed.y + placed.h && boxY + th + pad > placed.y)
-                        {
-                            collides = true;
-                            break;
-                        }
-                    }
-                    if (collides)
-                        continue;
-
-                    mapSprite.setTextColor(label.color);
-                    mapSprite.setTextDatum(lgfx::top_center);
-                    mapSprite.drawString(label.text, vx, boxY);
-                    p3dLabels++;
-
-                    if (placedLabelsCache.size() < placedLabelsCache.capacity())
-                        placedLabelsCache.push_back({boxX, boxY, (int16_t)tw, (int16_t)th});
-                }
+                label.textW = (uint16_t)tw;
+                label.textH = (uint16_t)th;
             }
         }
-    }
+        if (tw <= 0 || th <= 0)
+            return;
+
+        const int16_t boxX = (int16_t)(vx - tw / 2);
+        const int16_t boxY = (int16_t)(vy - th);
+        if (boxY < bandTop || boxY >= (int16_t)mapScrHeight)
+            return;
+        if (boxX + tw < 0 || boxX >= (int16_t)mapScrWidth)
+            return;
+        if (labelCollides(boxX, boxY, (int16_t)tw, (int16_t)th))
+            return;
+
+        mapSprite.setTextColor(label.color);
+        mapSprite.setTextDatum(lgfx::top_center);
+        mapSprite.drawString(label.text, vx, boxY);
+        p3dLabels++;
+
+        if (placedLabelsCache.size() < placedLabelsCache.capacity())
+            placedLabelsCache.push_back({boxX, boxY, (int16_t)tw, (int16_t)th});
+    });
 
     mapSprite.setTextDatum(lgfx::top_left);
 }
@@ -4445,7 +4518,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
 
-    const uint8_t* cell[36] = {};
+    const uint8_t* cell[TILE_POOL_MAX_SLOTS] = {};
     const int64_t cellsMarkUs = esp_timer_get_time();
     if (src == nullptr)
     {
@@ -6525,9 +6598,9 @@ bool Maps::renderVectorViewport(float centerLat, float centerLon, uint8_t zoom)
  * @brief Looks up a vector tile in the LRU cache, loading it from storage on miss.
  *
  * @details On a cache hit, updates lastAccess and pins the entry. On a miss, opens
- *          the zoom-level pack, reads the tile into PSRAM, reuses a released buffer
- *          from bufferFreeList when one fits, evicts the LRU unpinned entry if the
- *          cache is full, and inserts the new entry.
+ *          the zoom-level pack, reads the tile into PSRAM, takes a buffer with
+ *          claimCacheBuffer() and inserts the new entry. Only the native pack backend
+ *          reaches this path: the MVT one reads each tile through loadMvtTile().
  *
  * @param tileX      Global X tile index.
  * @param tileY      Global Y tile index.
@@ -6537,7 +6610,7 @@ bool Maps::renderVectorViewport(float centerLat, float centerLon, uint8_t zoom)
  */
 uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize)
 {
-    uint32_t tileHash = (uint32_t(zoom) << 28) | (uint32_t(tileX & 0x3FFF) << 14) | uint32_t(tileY & 0x3FFF);
+    const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
     for (int i = 0; i < (int)vectorCache.size(); i++)
     {
         if (vectorCache[i].tileHash == tileHash)
@@ -6578,26 +6651,14 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         return nullptr;
 
     size_t capacity = 0;
-    uint8_t* data = acquireCacheBuffer(size, capacity);
+    const size_t bufferSize = cacheBufferClass(size);
+    uint8_t* data = claimCacheBuffer(bufferSize, capacity);
     if (!data)
     {
-        for (int i = (int)vectorCache.size() - 1; i >= 0; i--)
-        {
-            if (!vectorCache[i].isPinned)
-            {
-                bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].capacity});
-                vectorCache.erase(vectorCache.begin() + i);
-                cacheEvictions++;
-            }
-        }
-        data = acquireCacheBuffer(size, capacity);
-    }
-    if (!data)
-    {
-        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, size, MALLOC_CAP_SPIRAM));
+        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
         if (!data)
             return nullptr;
-        capacity = size;
+        capacity = bufferSize;
     }
 
     if (storage.seekAndReadDirect(VectMapReader::packFile, offset, data, size) != size)
@@ -6659,7 +6720,6 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     }
 
     const uint32_t rowY = (uint32_t)tileY;
-    const uint32_t zoomShift = (uint32_t)zoom << 28;
 
     struct CellSlot
     {
@@ -6672,7 +6732,7 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     for (int c = 0; c < (int)tilesGrid; c++)
     {
         const uint32_t x = (uint32_t)(tlX + c);
-        const uint32_t cellHash = zoomShift | ((x & 0x3FFFu) << 14) | (rowY & 0x3FFFu);
+        const uint64_t cellHash = tilePoolKeyOf(x, rowY, zoom);
         bool cached = false;
         for (int i = 0; i < (int)vectorCache.size(); i++)
         {
@@ -6707,27 +6767,15 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     for (int j = 0; j < cnt; j++)
     {
         const size_t tileSize = cells[j].size;
+        const size_t bufferSize = cacheBufferClass(tileSize);
         size_t capacity = 0;
-        uint8_t* tileBuf = acquireCacheBuffer(tileSize, capacity);
+        uint8_t* tileBuf = claimCacheBuffer(bufferSize, capacity);
         if (!tileBuf)
         {
-            for (int i = (int)vectorCache.size() - 1; i >= 0; i--)
-            {
-                if (!vectorCache[i].isPinned)
-                {
-                    bufferFreeList.push_back({vectorCache[i].data, vectorCache[i].capacity});
-                    vectorCache.erase(vectorCache.begin() + i);
-                    cacheEvictions++;
-                }
-            }
-            tileBuf = acquireCacheBuffer(tileSize, capacity);
-        }
-        if (!tileBuf)
-        {
-            tileBuf = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, tileSize, MALLOC_CAP_SPIRAM));
+            tileBuf = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
             if (!tileBuf)
                 continue;
-            capacity = tileSize;
+            capacity = bufferSize;
         }
 
         if (storage.seekAndReadDirect(VectMapReader::packFile, cells[j].offset, tileBuf, tileSize) != tileSize)
@@ -6736,7 +6784,7 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
             continue;
         }
 
-        const uint32_t cellHash = zoomShift | ((cells[j].x & 0x3FFFu) << 14) | (rowY & 0x3FFFu);
+        const uint64_t cellHash = tilePoolKeyOf(cells[j].x, rowY, zoom);
         if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
         {
             int lru = -1;
@@ -6781,6 +6829,39 @@ uint8_t* Maps::acquireCacheBuffer(size_t neededSize, size_t& outCapacity)
     uint8_t* data = bufferFreeList[best].data;
     outCapacity = bufferFreeList[best].capacity;
     bufferFreeList.erase(bufferFreeList.begin() + best);
+    return data;
+}
+
+/**
+ * @brief Takes a free buffer, evicting the least recently used tile until one fits.
+ *
+ * @details One unpinned entry is dropped per round, so a pan that needs one more tile keeps
+ *          the rest of the window cached.
+ *
+ * @param neededSize Bytes required by the tile.
+ * @param outCapacity Capacity of the returned buffer in bytes.
+ * @return Buffer pointer, or nullptr when no free buffer fits and nothing is evictable.
+ */
+uint8_t* Maps::claimCacheBuffer(size_t neededSize, size_t& outCapacity)
+{
+    uint8_t* data = acquireCacheBuffer(neededSize, outCapacity);
+    while (data == nullptr)
+    {
+        int lru = -1;
+        for (int i = 0; i < (int)vectorCache.size(); i++)
+        {
+            if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
+                lru = i;
+        }
+        if (lru == -1)
+            break;
+
+        bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
+        vectorCache.erase(vectorCache.begin() + lru);
+        cacheEvictions++;
+        data = acquireCacheBuffer(neededSize, outCapacity);
+    }
+
     return data;
 }
 

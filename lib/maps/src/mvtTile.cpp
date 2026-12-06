@@ -112,10 +112,10 @@ static constexpr uint16_t rgb565(uint8_t red, uint8_t green, uint8_t blue)
     return (uint16_t)(((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3));
 }
 
-/// Compiled style: the rules the firmware draws. Protomaps **basemap v4** layers
-/// and classes only, ordered so a specific class wins over its layer default.
-/// The layers that the v3 schema had and v4 does not — `natural` and
-/// `physical_line` — get no rule: the same ground and water arrive here as
+/// Compiled style: the rules the firmware draws. Protomaps basemap layers and
+/// classes only, ordered so a specific class wins over its layer default.
+/// The layers an older basemap carried and the current one does not — `natural`
+/// and `physical_line` — get no rule: the same ground and water arrive here as
 /// `landcover`, `landuse` and `water`, and a rule for a layer no tile carries
 /// never matches anything.
 ///

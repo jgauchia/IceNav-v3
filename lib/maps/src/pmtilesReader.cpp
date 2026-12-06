@@ -1,7 +1,7 @@
 /**
  * @file pmtilesReader.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
- * @brief  PMTiles v3 reader for the optional MVT base map backend
+ * @brief  PMTiles reader for the optional MVT base map
  * @version 0.3.3
  * @date 2026-11
  */
@@ -29,7 +29,7 @@ extern Storage storage;
 
 static const char* TAG = "PMTILES";
 
-/// Header size of the PMTiles v3 archive.
+/// Header size of the PMTiles archive.
 static constexpr size_t PMTILES_HEADER_SIZE = 127;
 /// Largest directory accepted, in entries. Protomaps leaves stay below 15k.
 static constexpr uint32_t PMTILES_MAX_ENTRIES = 60000;
@@ -64,6 +64,11 @@ size_t                   PmtilesReader::compressedCapacity  = 0;
 uint8_t*                 PmtilesReader::inflateBuffer       = nullptr;
 size_t                   PmtilesReader::inflateCapacity     = 0;
 const char*              PmtilesReader::errorText           = "";
+
+PmtilesReader::PackSlot  PmtilesReader::packSlots[PMTILES_PACK_SLOTS];
+uint8_t                  PmtilesReader::activeSlot          = 0;
+bool                     PmtilesReader::activeCached        = false;
+uint32_t                 PmtilesReader::slotUseCounter      = 0;
 
 /// Inflate state kept off the render task stack: miniz carries a 32 KB window
 /// inside the decompressor and the task stack is smaller than that.
@@ -314,10 +319,150 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
 }
 
 /**
+ * @brief Closes the active archive and zeroes its state, freeing its root directory.
+ *
+ * @details Only for a pack the active state still owns; once saveActiveSlot() ran, the slot
+ *          owns the handle and the entries.
+ */
+void PmtilesReader::closeActivePack()
+{
+    if (packFile)
+    {
+        storage.close(packFile);
+        packFile = nullptr;
+    }
+
+    opened = false;
+    zoomLevel = 0;
+    std::vector<Entry>().swap(rootEntries);
+    leafEntries.clear();
+    leafValid = false;
+    leafFirstId = 0;
+    rootOffset = 0;
+    rootLength = 0;
+    leafOffset = 0;
+    tileOffset = 0;
+    activeCached = false;
+    activeSlot = 0;
+}
+
+/**
+ * @brief Zeroes the active state without closing the handle nor freeing anything.
+ */
+void PmtilesReader::resetActiveState()
+{
+    packFile = nullptr;
+    opened = false;
+    zoomLevel = 0;
+    std::vector<Entry>().swap(rootEntries);
+    std::vector<Entry>().swap(leafEntries);
+    leafValid = false;
+    leafFirstId = 0;
+    rootOffset = 0;
+    rootLength = 0;
+    leafOffset = 0;
+    tileOffset = 0;
+    activeCached = false;
+    activeSlot = 0;
+}
+
+/**
+ * @brief Copies the active archive into its slot, when it is small enough to keep.
+ */
+void PmtilesReader::saveActiveSlot()
+{
+    if (!activeCached)
+        return;
+
+    PackSlot& slot = packSlots[activeSlot];
+    slot.file = packFile;
+    slot.zoom = zoomLevel;
+    slot.rootOffset = rootOffset;
+    slot.rootLength = rootLength;
+    slot.leafOffset = leafOffset;
+    slot.tileOffset = tileOffset;
+    slot.internalCompression = internalCompression;
+    slot.tileCompression = tileCompression;
+    slot.rootEntries = rootEntries;
+    slot.use = ++slotUseCounter;
+}
+
+/**
+ * @brief Makes the archive held by one slot the active pack.
+ *
+ * @param slot Slot index.
+ */
+void PmtilesReader::loadActiveSlot(uint8_t slot)
+{
+    PackSlot& cached = packSlots[slot];
+    packFile = cached.file;
+    zoomLevel = cached.zoom;
+    rootOffset = cached.rootOffset;
+    rootLength = cached.rootLength;
+    leafOffset = cached.leafOffset;
+    tileOffset = cached.tileOffset;
+    internalCompression = cached.internalCompression;
+    tileCompression = cached.tileCompression;
+    rootEntries = cached.rootEntries;
+    cached.use = ++slotUseCounter;
+    activeSlot = slot;
+    activeCached = true;
+    opened = true;
+    leafValid = false;
+    leafEntries.clear();
+    leafFirstId = 0;
+}
+
+/**
+ * @brief Closes the archive held by one slot and forgets it.
+ *
+ * @param slot Slot index.
+ */
+void PmtilesReader::clearSlot(uint8_t slot)
+{
+    PackSlot& cached = packSlots[slot];
+    if (cached.file)
+    {
+        storage.close(cached.file);
+        cached.file = nullptr;
+    }
+
+    std::vector<Entry>().swap(cached.rootEntries);
+    cached.zoom = 0;
+    cached.rootOffset = 0;
+    cached.rootLength = 0;
+    cached.leafOffset = 0;
+    cached.tileOffset = 0;
+    cached.internalCompression = 0;
+    cached.tileCompression = 0;
+    cached.use = 0;
+}
+
+/**
+ * @brief Picks the slot to evict: the least recently used of the two.
+ *
+ * @return Slot index.
+ */
+uint8_t PmtilesReader::evictSlot()
+{
+    uint8_t slot = 0;
+    for (uint8_t i = 1; i < PMTILES_PACK_SLOTS; i++)
+    {
+        if (packSlots[i].use < packSlots[slot].use)
+            slot = i;
+    }
+
+    return slot;
+}
+
+/**
  * @brief Open the archive of one zoom level, named like the native pack.
  *
+ * @details The archive of the previous zoom stays open in a second slot when its root
+ *          directory is small, so alternating between two zooms does not pay the SD open.
+ *
  * @param zoom Zoom level whose Z{zoom}.pmtiles is opened.
- * @return True when the archive exists, is PMTiles v3 and carries MVT tiles.
+ * @return True when the archive exists, carries MVT tiles and its header is valid.
  */
 bool PmtilesReader::openPack(uint8_t zoom)
 {
@@ -328,7 +473,28 @@ bool PmtilesReader::openPack(uint8_t zoom)
     if (opened && zoomLevel == zoom)
         return true;
 
-    closePack();
+    saveActiveSlot();
+
+    for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
+    {
+        if (packSlots[i].file == nullptr || packSlots[i].zoom != zoom)
+            continue;
+        if (!activeCached)
+            closeActivePack();
+        loadActiveSlot(i);
+        ESP_LOGI(TAG, "Reuse z%u: %u root entries", (unsigned)zoom, (unsigned)rootEntries.size());
+        return true;
+    }
+
+    uint8_t nextSlot = evictSlot();
+    if (activeCached && nextSlot == activeSlot)
+        nextSlot = (uint8_t)(activeSlot ^ 1u);
+    clearSlot(nextSlot);
+
+    if (activeCached)
+        resetActiveState();
+    else
+        closeActivePack();
 
     char path[64];
     snprintf(path, sizeof(path), pmtilesFolder, zoom);
@@ -346,13 +512,13 @@ bool PmtilesReader::openPack(uint8_t zoom)
     if (storage.readDirect(packFile, header, PMTILES_HEADER_SIZE) != PMTILES_HEADER_SIZE)
     {
         errorText = "short header";
-        closePack();
+        closeActivePack();
         return false;
     }
     if (memcmp(header, "PMTiles", 7) != 0 || header[7] != 3)
     {
-        errorText = "not PMTiles v3";
-        closePack();
+        errorText = "not a PMTiles archive";
+        closeActivePack();
         return false;
     }
 
@@ -375,31 +541,31 @@ bool PmtilesReader::openPack(uint8_t zoom)
     if (archiveType != PMTILES_TYPE_MVT && archiveType != PMTILES_TYPE_MLT)
     {
         errorText = "archive is not MVT";
-        closePack();
+        closeActivePack();
         return false;
     }
     if (tileCompression != PMTILES_COMP_GZIP && tileCompression != PMTILES_COMP_NONE)
     {
         errorText = "unsupported tile compression";
-        closePack();
+        closeActivePack();
         return false;
     }
     if (zoom < archiveMinZoom || zoom > archiveMaxZoom)
     {
         errorText = "zoom outside the archive";
-        closePack();
+        closeActivePack();
         return false;
     }
     if (leafOffset + tileOffset > PMTILES_MAX_ARCHIVE)
     {
         errorText = "archive beyond 2 GiB";
-        closePack();
+        closeActivePack();
         return false;
     }
 
     if (!readDirectory(rootOffset, rootLength, rootEntries))
     {
-        closePack();
+        closeActivePack();
         return false;
     }
 
@@ -408,31 +574,32 @@ bool PmtilesReader::openPack(uint8_t zoom)
     opened = true;
     ESP_LOGI(TAG, "Open %s: z%u-%u, %u root entries", path, (unsigned)archiveMinZoom,
              (unsigned)archiveMaxZoom, (unsigned)rootEntries.size());
+
+    if (rootEntries.size() <= PMTILES_ROOT_CACHE_MAX_ENTRIES)
+    {
+        activeSlot = nextSlot;
+        activeCached = true;
+        saveActiveSlot();
+    }
+
     return true;
 }
 
 /**
- * @brief Close the archive and release the directory state.
+ * @brief Close the active archive and every cached pack slot.
  */
 void PmtilesReader::closePack()
 {
-    if (packFile)
-    {
-        storage.close(packFile);
-        packFile = nullptr;
-    }
-    opened = false;
-    zoomLevel = 0;
-    rootEntries.clear();
-    leafEntries.clear();
-    rootEntries.shrink_to_fit();
-    leafEntries.shrink_to_fit();
-    leafValid = false;
-    leafFirstId = 0;
-    rootOffset = 0;
-    rootLength = 0;
-    leafOffset = 0;
-    tileOffset = 0;
+    for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
+        clearSlot(i);
+
+    if (activeCached)
+        resetActiveState();
+    else
+        closeActivePack();
+
+    activeCached = false;
+    activeSlot = 0;
 }
 
 /**

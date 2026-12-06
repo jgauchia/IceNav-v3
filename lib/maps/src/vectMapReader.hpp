@@ -10,6 +10,9 @@
  * has one bit per grid cell; a rank table (u32 per 64 bitmap bytes = 512 cells) gives the
  * compact-entry position in O(1). Each tile has a 6-byte header; features use an 8-byte
  * fixed header (1-byte palette color index) followed by varint coord_count and payload_size.
+ *
+ * Up to NAV_PACK_SLOTS packs stay open at once (the active zoom and the one used before it),
+ * so alternating between two zoom levels does not reopen the pack nor reload its palette.
  */
 
 #pragma once
@@ -21,6 +24,8 @@ static constexpr uint8_t NAV_PACK_HDR_SIZE           = 23;
 
 static constexpr uint8_t NAV_SPARSE_COUNT_SIZE       = 4;
 static constexpr uint8_t NAV_RANK_STRIDE_BYTES       = 64;
+
+static constexpr uint8_t NAV_PACK_SLOTS              = 2;
 
 static constexpr uint8_t NAV_TILE_HDR_FEAT_COUNT_OFF = 4;
 static constexpr uint8_t NAV_TILE_HDR_SIZE           = 6;
@@ -122,4 +127,34 @@ private:
 
     static uint16_t* colorPalette;
     static uint16_t  paletteCount;
+
+    /**
+     * @brief Everything one open pack needs to become the active pack again.
+     */
+    struct PackSlot
+    {
+        FILE*     file;
+        uint8_t   zoom;
+        uint32_t  tilesWide;
+        uint32_t  tilesHigh;
+        uint32_t  minX;
+        uint32_t  minY;
+        uint32_t  indexBase;
+        uint32_t  rankBase;
+        uint32_t  entriesBase;
+        uint32_t  bitmapBytes;
+        uint32_t  indexCount;
+        uint16_t* palette;
+        uint16_t  paletteCount;
+    };
+
+    static PackSlot packSlots[NAV_PACK_SLOTS];
+    static uint8_t  activeSlot;
+
+    static void closeActivePack();
+    static void resetActiveState();
+    static void saveActiveSlot();
+    static void loadActiveSlot(uint8_t slot);
+    static void clearSlot(uint8_t slot);
+    static bool parsePackHeader(uint8_t zoom);
 };

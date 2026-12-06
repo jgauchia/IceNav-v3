@@ -80,6 +80,8 @@ private:
         uint16_t color;
         uint8_t width;
         uint8_t priority;
+        uint16_t textW;
+        uint16_t textH;
         char text[128];
     };
 
@@ -193,6 +195,7 @@ public:
     static const uint32_t MAP_EVENT_DONE  = (1 << 1);
     static const uint32_t MAP_EVENT_ERROR = (1 << 2);
     static const uint32_t MAP_EVENT_FREE  = (1 << 3);
+    static constexpr uint8_t MAX_TILES_GRID = 5;
 
     Maps();
     MapTile getMapTile(float lon, float lat, uint8_t zoomLevel, int8_t offsetX, int8_t offsetY);
@@ -240,7 +243,7 @@ private:
     {
         uint8_t* data;
         size_t size;
-        uint32_t tileHash;
+        uint64_t tileHash;
         uint32_t lastAccess;
         bool isPinned;
         uint8_t pinLeft;
@@ -261,7 +264,7 @@ private:
     std::vector<NavDataCache, PsramAllocator<NavDataCache>> vectorCache;
     std::vector<NavFreeBuffer, PsramAllocator<NavFreeBuffer>> bufferFreeList;
     uint32_t cacheCounter = 0;
-    uint32_t lastPrefetchHash = 0;
+    uint64_t lastPrefetchHash = 0;
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     struct PrefetchRingKey
@@ -278,7 +281,7 @@ private:
     static const uint16_t MAX_POLYGON_POINTS = 8192;
     static const uint32_t MAX_FEATURE_POOL_SIZE = 49152;
     static const uint16_t MAX_PLACED_LABELS = 512;
-    static constexpr uint8_t TILE_LABEL_SLOTS = 25;
+    static constexpr uint8_t TILE_LABEL_SLOTS = MAX_TILES_GRID * MAX_TILES_GRID;
     static constexpr uint16_t LABEL_SPRITE_W = 512;
     static constexpr uint16_t LABEL_SPRITE_H = 64;
     static const uint16_t EDGE_POOL_RESERVE = 512;
@@ -370,6 +373,9 @@ private:
     void draw3DWaypoint(const P3DView& view);
     void draw3DTileLabels(const P3DView& view);
     void drawTileLabels(const ViewXform& view);
+    template <typename VisitFn>
+    void forEachTileLabel(VisitFn visit);
+    bool labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) const;
     bool ensureLabelSprite();
     uint8_t trackWidthPx() const;
     template <typename BeginFn, typename EndFn, typename SegmentFn>
@@ -446,6 +452,7 @@ private:
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
     bool tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
+    uint8_t* claimCacheBuffer(size_t neededSize, size_t& outCapacity);
     void prefetchNextTile();
     void decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW = 0, int16_t clipH = 0);
     static void drawThickLine(MapCanvas& map, int16_t x0, int16_t y0,
