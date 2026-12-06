@@ -11,10 +11,6 @@
 #include <cstring>
 
 #include "esp_heap_caps.h"
-
-#ifndef LOG_LOCAL_LEVEL
-#define LOG_LOCAL_LEVEL ESP_LOG_INFO
-#endif
 #include "esp_log.h"
 
 #include "pmtilesReader.hpp"
@@ -432,8 +428,6 @@ bool Maps::ensureMvtScratch()
             mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
         }
         if (!mvtTileBuffer)
-            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!mvtTileBuffer)
         {
             ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u, internal free %u, internal largest %u",
                      (unsigned)tileBytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -559,11 +553,6 @@ bool Maps::reserveMvtArenaBlock()
         }
     }
     if (!block)
-    {
-        bytes = blockBytes;
-        block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    }
-    if (!block)
         return false;
     mvtBlocks[mvtBlockCount] = block;
     mvtBlockBytes[mvtBlockCount] = bytes;
@@ -684,8 +673,6 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
 {
     if (!data || dataSize == 0)
         return;
-
-    esp_log_level_set(TAG, ESP_LOG_INFO);
 
     if (!ensureMvtBuffers())
         return;

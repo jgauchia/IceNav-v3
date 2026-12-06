@@ -12,12 +12,6 @@
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
-
-// This header comes before any Arduino include, so the project log level would
-// drop the open/close lines at compile time.
-#ifndef LOG_LOCAL_LEVEL
-#define LOG_LOCAL_LEVEL ESP_LOG_INFO
-#endif
 #include "esp_log.h"
 
 #include <lgfx/utility/lgfx_miniz.h>
@@ -475,10 +469,6 @@ uint8_t PmtilesReader::evictSlot()
  */
 bool PmtilesReader::openPack(uint8_t zoom)
 {
-    // The project boots with the global level at ERROR, so this tag has to raise
-    // itself or none of the open and reject lines would ever reach the console.
-    esp_log_level_set(TAG, ESP_LOG_INFO);
-
     if (opened && zoomLevel == zoom)
         return true;
 
