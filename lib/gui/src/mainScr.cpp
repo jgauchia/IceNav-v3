@@ -955,7 +955,7 @@ static void mapInertiaTimerCb(lv_timer_t * t)
         float dy = mapView.velocityY * dt;
         mapView.scrollMap((int16_t)dx, (int16_t)dy);
 
-        bool renderBusy = mapView.isRendering() || mapView.isScrollDeferred();
+        bool renderBusy = mapView.isRendering();
         float currentFriction = renderBusy ? MAP_INERTIA_FRICTION : mapView.friction;
         mapView.velocityX *= currentFriction;
         mapView.velocityY *= currentFriction;
@@ -974,8 +974,6 @@ static void mapInertiaTimerCb(lv_timer_t * t)
         inertiaTickCount = 0;
 #endif
         lv_timer_pause(t);
-        mapView.setInertia(false);
-        mapView.commitScroll();
         triggerMapRedraw();
         lv_subject_set_int(&subject_map_state, MAP_MODE_MANUAL);
     }
@@ -1014,7 +1012,6 @@ static void scrollMapEvent(lv_event_t *event)
                 isScrollingMap = true;
                 mapView.velocityX = 0;
                 mapView.velocityY = 0;
-                mapView.setInertia(false);
                 lv_subject_set_int(&subject_map_state, MAP_MODE_MANUAL);
                 if (mapInertiaTimer != NULL)
                     lv_timer_pause(mapInertiaTimer);
@@ -1059,7 +1056,6 @@ static void scrollMapEvent(lv_event_t *event)
                 if (abs(mapView.velocityX) > MAP_INERTIA_VEL_THRESH || abs(mapView.velocityY) > MAP_INERTIA_VEL_THRESH)
                 {
                     lv_subject_set_int(&subject_map_state, MAP_MODE_INERTIA);
-                    mapView.setInertia(true);
                     if (mapInertiaTimer != NULL)
                         lv_timer_resume(mapInertiaTimer);
                 }
@@ -1067,7 +1063,6 @@ static void scrollMapEvent(lv_event_t *event)
                 {
                     mapView.velocityX = 0;
                     mapView.velocityY = 0;
-                    mapView.commitScroll();
                     triggerMapRedraw();
                 }
                 break;
@@ -1095,7 +1090,6 @@ static void zoomEvent(lv_event_t *event)
 
     mapView.velocityX = 0;
     mapView.velocityY = 0;
-    mapView.setInertia(false);
     if (mapInertiaTimer != NULL)
         lv_timer_pause(mapInertiaTimer);
     mapView.updateMap();

@@ -366,34 +366,19 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
     if (zoom <= MVT_COMPRESSED_RESERVE_MAX_ZOOM)
         PmtilesReader::reserveTileBuffer(MVT_COMPRESSED_BYTES);
 
+    // A low zoom tile inflates past the floor a 3D pass can afford. The archive
+    // announces the size in the gzip trailer, so the scratch is grown before the
+    // tile is inflated and that tile is read only once.
+    const size_t inflatedBytes = PmtilesReader::inflatedSize(offset, length);
+    if (inflatedBytes > mvtTileBufferSize)
+    {
+        growMvtScratch(inflatedBytes);
+        if (!mvtTileBuffer)
+            return nullptr;
+    }
+
     if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
     {
-        // A low zoom tile inflates past the floor a 3D pass can afford: double the
-        // scratch and read the same tile again instead of leaving it out of the map.
-        const bool doesNotFit = strcmp(PmtilesReader::lastError(), "tile does not fit") == 0;
-        size_t target = mvtTileBufferSize * 2;
-        if (target > MVT_TILE_BYTES)
-            target = MVT_TILE_BYTES;
-        if (doesNotFit && target > mvtTileBufferSize)
-        {
-            const size_t previous = mvtTileBufferSize;
-            heap_caps_free(mvtTileBuffer);
-            mvtTileBuffer = nullptr;
-            mvtTileBufferSize = 0;
-            const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-            if (largest < target)
-                target = largest;
-            if (target > previous)
-            {
-                mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
-                if (mvtTileBuffer)
-                {
-                    mvtTileBufferSize = target;
-                    if (PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
-                        return mvtTileBuffer;
-                }
-            }
-        }
         ESP_LOGW(TAG, "z%u tile %u,%u: %s (scratch %u B)", (unsigned)zoom, (unsigned)tileX,
                  (unsigned)tileY, PmtilesReader::lastError(), (unsigned)mvtTileBufferSize);
         outSize = 0;
@@ -458,6 +443,52 @@ bool Maps::ensureMvtScratch()
     }
 
     return true;
+}
+
+/**
+ * @brief Grow the inflated-tile scratch to hold a tile of a known size.
+ *
+ * @details The size comes from the archive, so the buffer is sized before the
+ *          tile is inflated instead of inflating into a buffer known to be too
+ *          small and reading the same tile again. The request is clamped to the
+ *          scratch ceiling and to the largest free PSRAM block; when the new
+ *          block leaves no room, the previous size is taken back so the next
+ *          tile is not lost.
+ *
+ * @param bytes Inflated size of the tile about to be read.
+ */
+void Maps::growMvtScratch(size_t bytes)
+{
+    if (mvtTileBuffer && mvtTileBufferSize >= bytes)
+        return;
+
+    const size_t previous = mvtTileBufferSize;
+    size_t target = (bytes > MVT_TILE_BYTES) ? MVT_TILE_BYTES : bytes;
+    heap_caps_free(mvtTileBuffer);
+    mvtTileBuffer = nullptr;
+    mvtTileBufferSize = 0;
+
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (largest < target)
+        target = largest;
+    if (target > previous)
+    {
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
+        if (mvtTileBuffer)
+            mvtTileBufferSize = target;
+    }
+
+    if (!mvtTileBuffer)
+    {
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(previous, MALLOC_CAP_SPIRAM));
+        if (mvtTileBuffer)
+            mvtTileBufferSize = previous;
+    }
+
+    if (!mvtTileBuffer)
+        ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u",
+                 (unsigned)bytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 }
 
 /**
@@ -992,7 +1023,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     const uint16_t poolIndex = (uint16_t)featurePool.size();
                                     featurePool.push_back({payload, NavGeomType::Text, (uint16_t)payloadSize, 1,
                                                            screenX, screenY, rule.color, rule.width, false,
-                                                           0, 0, 0, 0, rule.priority, false});
+                                                           0, 0, 0, 0, rule.priority});
                                     layersText[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }
@@ -1109,7 +1140,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featurePool.push_back({payload, navType, payloadSize, sliceCount,
                                                            screenX, screenY, rule.color, rule.width, false,
                                                            (uint8_t)minPx, (uint8_t)minPy, (uint8_t)maxPx, (uint8_t)maxPy,
-                                                           rule.priority, false});
+                                                           rule.priority});
                                     layers[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }

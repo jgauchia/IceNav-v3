@@ -29,15 +29,26 @@ public:
         uint32_t runLength;
     };
 
+    /// Why the last call failed. Callers that retry on a buffer that was too small
+    /// read this instead of matching the message text.
+    enum class Failure : uint8_t
+    {
+        None,
+        TileDoesNotFit,
+        Other
+    };
+
     static bool openPack(uint8_t zoom);
     static void closePack();
     static bool isOpen();
     static bool findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length);
+    static size_t inflatedSize(uint64_t offset, uint32_t length);
     static bool readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize,
                          uint32_t* readUs = nullptr, uint32_t* inflateUs = nullptr);
     static bool reserveTileBuffer(size_t capacity);
     static uint64_t tileIdFromZxy(uint8_t zoom, uint32_t tileX, uint32_t tileY);
     static const char* lastError();
+    static Failure lastFailure();
     static void releaseBuffers();
 
 private:
@@ -101,4 +112,5 @@ private:
     static uint8_t* inflateBuffer;
     static size_t inflateCapacity;
     static const char* errorText;
+    static Failure failure;
 };

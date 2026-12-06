@@ -25,11 +25,6 @@
 #include "vectMapReader.hpp"
 #include "PsramAllocator.hpp"
 
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-#include "driver/ppa.h"
-#include "esp_cache.h"
-#endif
-
 inline constexpr int16_t statusBarHeight = 27;
 
 inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
@@ -89,15 +84,9 @@ private:
     tileBounds totalBounds;
     uint16_t wptPosX = 0xFFFF;
     uint16_t wptPosY = 0xFFFF;
-    MapCanvas mapTempSprite = MapCanvas(mapCanvasParent());
     MapCanvas mapSprite = MapCanvas(mapCanvasParent());
     MapCanvas tileDecodeSprite = MapCanvas(mapCanvasParent());
     MapCanvas labelSprite = MapCanvas(mapCanvasParent());
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    uint8_t* mapTempBufs[2] = { nullptr, nullptr };
-    uint8_t* mapDisplayBuf = nullptr;
-    volatile bool srmInFlight = false;
-#endif
     uint8_t* fontData = nullptr;
     uint8_t* labelSpriteBuf = nullptr;
     bool labelSpriteReady = false;
@@ -129,23 +118,20 @@ private:
     float tiltCos;
     float focalLength;
     bool scrolling = false;
-    bool inertia = false;
     bool use3DCache = false;
 
     bool skyPainted = false;
 
     bool isNavActive() const;
-    bool canvasBackendSelected() const;
     bool isNavTiled() const;
     void update3DCache();
     void apply3DPerspective(uint16_t heading);
     void preloadTiles(int8_t dirX, int8_t dirY);
-    void preloadVectorTiles(int8_t dirX, int8_t dirY, uint8_t stepCount = 1);
     bool renderVectorViewport(float centerLat, float centerLon, uint8_t zoom);
-    void renderVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, int16_t screenX, int16_t screenY, MapCanvas &map);
     uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs = nullptr, uint32_t* inflateUs = nullptr);
     bool ensureMvtBuffers();
     bool ensureMvtScratch();
+    void growMvtScratch(size_t bytes);
     bool ensureMvtArena();
     void releaseMvtBuffers();
     void releaseMvtMemory();
@@ -176,9 +162,6 @@ public:
     int16_t lastTileY = 0;
     uint16_t lastRenderedHeading;
     ScreenCoord lastRenderedArrowPos;
-    int16_t lastRenderedDisplayOffsetX;
-    int16_t lastRenderedDisplayOffsetY;
-    float lastRenderedManualHeading = 0.0f;
     int16_t offsetX = 0;
     int16_t offsetY = 0;
     int16_t displayOffsetX = 0;
@@ -211,8 +194,6 @@ public:
     void updateMap();
     void centerOnGps(float lat, float lon);
     void scrollMap(int16_t dx, int16_t dy);
-    void commitScroll();
-    void setInertia(bool active) { inertia = active; }
     void resetScrollState();
 
 private:
@@ -236,7 +217,6 @@ private:
         uint8_t x2;
         uint8_t y2;
         uint8_t priority;
-        bool ppaFilled;
     };
 
     struct NavDataCache
@@ -278,7 +258,9 @@ private:
     PrefetchRingKey lastPrefetchRingKey = {0, 0, 0, 0};
 #endif
 
-    static const uint16_t MAX_POLYGON_POINTS = 8192;
+    static const uint16_t MAX_POLYGON_POINTS = 10240;
+    // L12 (buildings) reached 28350 indexes in a z13 tile, past the pool quarter.
+    static const uint32_t MAX_LAYER_INDEXES = 32768;
     static const uint32_t MAX_FEATURE_POOL_SIZE = 49152;
     static const uint16_t MAX_PLACED_LABELS = 512;
     static constexpr uint8_t TILE_LABEL_SLOTS = MAX_TILES_GRID * MAX_TILES_GRID;
@@ -286,12 +268,6 @@ private:
     static constexpr uint16_t LABEL_SPRITE_H = 64;
     static const uint16_t EDGE_POOL_RESERVE = 512;
     static const uint8_t MVT_ARENA_BLOCK_COUNT = 6;
-
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    ppa_client_handle_t ppaFillClient = nullptr;
-    ppa_client_handle_t ppaBlendClient = nullptr;
-    ppa_client_handle_t ppaSrmClient = nullptr;
-#endif
 
     std::vector<int, PsramAllocator<int>> projBuf32X;
     std::vector<int, PsramAllocator<int>> projBuf32Y;
@@ -306,11 +282,7 @@ private:
 
     void renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing = false);
     void renderVectorPolygon(const FeatureRef& ref, MapCanvas& map);
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    uint32_t ppaFillPrio0Tiles();
-#endif
     void renderVectorPoint(const FeatureRef& ref, MapCanvas& map);
-    void renderVectorText(const FeatureRef& ref, MapCanvas& map, std::vector<LabelRect, PsramAllocator<LabelRect>>& placedLabels);
     void latLonToPixel(float lat, float lon, int16_t& px, int16_t& py);
     bool trackViewBounds(tileBounds& bounds);
 
@@ -382,14 +354,10 @@ private:
     void forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment);
     void drawTrack(MapCanvas& map, const ViewXform* view);
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
-#if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(EXTRA_LARGE_SCREEN)
-    bool composeCropStaged(int16_t viewOffsetX, int16_t viewOffsetY);
-#endif
 
 public:
     void redrawTrack();
     bool isRendering() const { return pendingTilesNotEmpty; }
-    bool isScrollDeferred() const { return vectorDeferred; }
     bool is3DActive() const { return use3DCache; }
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 
@@ -409,15 +377,7 @@ private:
         TileType type;
     };
 
-    struct VectorStep
-    {
-        int8_t dirX;
-        int8_t dirY;
-        std::vector<PendingTile> tiles;
-    };
-
     std::vector<PendingTile> pendingTiles;
-    std::vector<VectorStep> vectorSteps;
     SemaphoreHandle_t mapMutex;
     TaskHandle_t mapRenderTaskHandle;
     volatile bool mapGeneratePending = false;
@@ -444,11 +404,7 @@ private:
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;
     bool prefetchRotatedTile(const ViewXform& view);
     uint8_t tilePoolNeededSlots(bool wholeTurn = true) const;
-    void createMapCanvas();
     void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY, TileType type);
-    void queueVectorStep(uint32_t centerTileIdxX, uint32_t centerTileIdxY,
-                         int8_t dirX, int8_t dirY);
-    void scrollVectorSprite(int16_t shiftX, int16_t shiftY);
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
     bool tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
@@ -460,11 +416,7 @@ private:
 
     uint8_t vectorZoom;
     bool vectorNeedsRender;
-    bool vectorDeferred = false;
-    bool vectorPending = false;
-    bool vectorCapped = false;
     bool mvtBackend = false;
-    bool tilePoolReady = false;
     bool vectorBackendOpen = false;
     uint8_t* mvtBlocks[MVT_ARENA_BLOCK_COUNT] = { nullptr };
     size_t mvtBlockBytes[MVT_ARENA_BLOCK_COUNT] = { 0 };
@@ -475,13 +427,9 @@ private:
     size_t mvtArenaUsed = 0;
     uint8_t* mvtTileBuffer = nullptr;
     size_t mvtTileBufferSize = 0;
-    int8_t vectorDirX = 0;
-    int8_t vectorDirY = 0;
     float mapTlX;
     float mapTlY;
     volatile bool pendingTilesNotEmpty = false;
-    volatile bool gridRebuildInFlight = false;
-    bool vectorBandShifted = false;
 
     struct Edge
     {

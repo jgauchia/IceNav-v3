@@ -64,6 +64,7 @@ size_t                   PmtilesReader::compressedCapacity  = 0;
 uint8_t*                 PmtilesReader::inflateBuffer       = nullptr;
 size_t                   PmtilesReader::inflateCapacity     = 0;
 const char*              PmtilesReader::errorText           = "";
+PmtilesReader::Failure   PmtilesReader::failure             = PmtilesReader::Failure::None;
 
 PmtilesReader::PackSlot  PmtilesReader::packSlots[PMTILES_PACK_SLOTS];
 uint8_t                  PmtilesReader::activeSlot          = 0;
@@ -136,6 +137,7 @@ static bool readVarint(const uint8_t*& p, const uint8_t* end, uint64_t& value)
 bool PmtilesReader::gunzip(const uint8_t* src, size_t srcLength, uint8_t* dst, size_t dstCapacity, size_t& dstLength)
 {
     dstLength = 0;
+    failure = Failure::Other;
     if (srcLength < 18 || src[0] != 0x1F || src[1] != 0x8B || src[2] != 0x08)
     {
         errorText = "not a gzip member";
@@ -190,9 +192,16 @@ bool PmtilesReader::gunzip(const uint8_t* src, size_t srcLength, uint8_t* dst, s
                                                            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
     if (status != TINFL_STATUS_DONE)
     {
-        errorText = (status == TINFL_STATUS_HAS_MORE_OUTPUT) ? "tile does not fit" : "inflate failed";
+        if (status == TINFL_STATUS_HAS_MORE_OUTPUT)
+        {
+            failure = Failure::TileDoesNotFit;
+            errorText = "tile does not fit";
+        }
+        else
+            errorText = "inflate failed";
         return false;
     }
+    failure = Failure::None;
     dstLength = outLength;
     return true;
 }
@@ -245,7 +254,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
                 return false;
             if (gunzip(compressedBuffer, (size_t)length, inflateBuffer, inflateCapacity, dataLength))
                 break;
-            if (capacity >= PMTILES_DIR_BUFFER || strcmp(errorText, "tile does not fit") != 0)
+            if (capacity >= PMTILES_DIR_BUFFER || lastFailure() != Failure::TileDoesNotFit)
                 return false;
             capacity = (capacity * 2 > PMTILES_DIR_BUFFER) ? PMTILES_DIR_BUFFER : capacity * 2;
         }
@@ -623,6 +632,46 @@ const char* PmtilesReader::lastError()
 }
 
 /**
+ * @brief Return why the last call failed, for callers that retry on a full buffer.
+ *
+ * @return Failure code of the last call.
+ */
+PmtilesReader::Failure PmtilesReader::lastFailure()
+{
+    return failure;
+}
+
+/**
+ * @brief Report the inflated size announced by a tile, before inflating it.
+ *
+ * @details A gzip member ends with ISIZE, the uncompressed length modulo 2^32, so
+ *          the size is in the archive and the caller can size its buffer once
+ *          instead of inflating, failing and reading the same tile again.
+ *
+ * @param offset Absolute offset of the compressed tile.
+ * @param length Compressed length.
+ * @return Inflated size, or zero when it cannot be known without inflating.
+ */
+size_t PmtilesReader::inflatedSize(uint64_t offset, uint32_t length)
+{
+    if (!opened || length == 0)
+        return 0;
+    if (tileCompression != PMTILES_COMP_GZIP)
+        return length;
+    if (length < 18)
+        return 0;
+
+    uint8_t trailer[4];
+    if (storage.seekAndReadDirect(packFile, (long)(offset + length - 4), trailer, sizeof(trailer)) != sizeof(trailer))
+        return 0;
+    const size_t size = (size_t)trailer[0]
+                      | ((size_t)trailer[1] << 8)
+                      | ((size_t)trailer[2] << 16)
+                      | ((size_t)trailer[3] << 24);
+    return size;
+}
+
+/**
  * @brief Convert a slippy tile coordinate to its PMTiles tile id.
  *
  * @details Cumulative Hilbert curve: ids of all previous zooms plus the position
@@ -759,6 +808,7 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
                              uint32_t* readUs, uint32_t* inflateUs)
 {
     outSize = 0;
+    failure = Failure::Other;
     if (!opened || !out || length == 0)
         return false;
     if (!ensureCompressedBuffer(length))
@@ -777,6 +827,7 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
     {
         if (length > outCapacity)
         {
+            failure = Failure::TileDoesNotFit;
             errorText = "tile does not fit";
             return false;
         }
@@ -831,11 +882,11 @@ bool PmtilesReader::ensureCompressedBuffer(size_t bytes)
     uint8_t* resized = static_cast<uint8_t*>(allocPsramFirst(capacity));
     if (!resized)
     {
-        // The size is part of the reason: a low zoom tile asks for several
-        // hundred KB, which is what a pass short on PSRAM has to be told.
-        static char text[64];
-        snprintf(text, sizeof(text), "no memory for the compressed buffer (%u B)", (unsigned)capacity);
-        errorText = text;
+        // A low zoom tile asks for several hundred KB, so the size is worth a line
+        // of its own: the caller only echoes the reason.
+        ESP_LOGE(TAG, "no memory for the compressed buffer (%u B)", (unsigned)capacity);
+        failure = Failure::Other;
+        errorText = "no memory for the compressed buffer";
         return false;
     }
     if (compressedBuffer)
