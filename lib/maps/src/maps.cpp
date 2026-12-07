@@ -45,6 +45,8 @@ static uint32_t slotsReused = 0;
 static uint32_t tilesRendered = 0;
 static uint32_t fillPx = 0;
 static uint32_t linePx = 0;
+static uint32_t yieldUs = 0;
+static uint32_t stageUs = 0;
 
 static uint16_t mapFillColor = mapBackgroundColor;
 
@@ -99,6 +101,8 @@ static inline void resetPassCounters()
     tilesRendered = 0;
     fillPx = 0;
     linePx = 0;
+    yieldUs = 0;
+    stageUs = 0;
 }
 
 static const uint16_t PREFETCH_MIN_SPEED_KMH = 5;
@@ -960,22 +964,23 @@ void Maps::generateMap(uint8_t zoom)
 
     if (centerTileIdxX != Maps::oldMapTile.tilex || centerTileIdxY != Maps::oldMapTile.tiley || zoom != Maps::oldMapTile.zoom)
     {
-        Maps::oldMapTile.tilex = centerTileIdxX;
-        Maps::oldMapTile.tiley = centerTileIdxY;
-        Maps::oldMapTile.zoom = zoom;
-        const int8_t gridOffset = tilesGrid / 2;
-        const int32_t tlX = (int32_t)centerTileIdxX - gridOffset;
-        const int32_t tlY = (int32_t)centerTileIdxY - gridOffset;
-        mapTlX = (float)tlX;
-        mapTlY = (float)tlY;
-        vectorZoom = zoom;
-        Maps::isMapFound = true;
-        Maps::redrawMap = true;
         if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(200)) == pdTRUE)
         {
+            const int8_t gridOffset = tilesGrid / 2;
+            const int32_t tlX = (int32_t)centerTileIdxX - gridOffset;
+            const int32_t tlY = (int32_t)centerTileIdxY - gridOffset;
+            mapTlX = (float)tlX;
+            mapTlY = (float)tlY;
+            vectorZoom = zoom;
+            Maps::isMapFound = true;
+            Maps::redrawMap = true;
             pendingTiles.clear();
             pendingTilesNotEmpty = false;
             enqueueTileGrid(centerTileIdxX, centerTileIdxY, TILE_PNG);
+            // The view is committed only once its grid is queued, so a lost mutex retries.
+            Maps::oldMapTile.tilex = centerTileIdxX;
+            Maps::oldMapTile.tiley = centerTileIdxY;
+            Maps::oldMapTile.zoom = zoom;
             xSemaphoreGiveRecursive(mapMutex);
         }
     }
@@ -1067,7 +1072,19 @@ void Maps::mapRenderTask(void* pvParameters)
 
                 if (!mapSet.vectorMap)
                 {
+                    const uint32_t passYieldUs = yieldUs;
+                    const uint32_t passStageUs = stageUs;
+                    const uint32_t passTiles = tilesRendered;
                     instance->publishRasterFrame();
+                    const uint32_t passTotalUs = (uint32_t)(esp_timer_get_time() - passStartUs);
+                    ESP_LOGI(TAG,
+                             "PASS PNG z%u #%u | %.1fms | yld %.1fms | tpaint %.1fms | tiles %u",
+                             (unsigned)instance->zoomLevel,
+                             (unsigned)passCounter,
+                             passTotalUs / 1000.0,
+                             passYieldUs / 1000.0,
+                             passStageUs / 1000.0,
+                             (unsigned)passTiles);
                     xSemaphoreGiveRecursive(instance->mapMutex);
                     triggerMapRedraw();
                     continue;
@@ -1224,9 +1241,11 @@ bool Maps::drainPendingTiles()
     {
         if (!painted)
             return false;
+        const int64_t yieldStartUs = esp_timer_get_time();
         xSemaphoreGiveRecursive(mapMutex);
         vTaskDelay(1);
         bool shouldAbort = xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
+        yieldUs += (uint32_t)(esp_timer_get_time() - yieldStartUs);
         if (!shouldAbort && pendingTiles.size() >= (size_t)(tilesGrid * tilesGrid))
             shouldAbort = true;
         return shouldAbort;
@@ -1259,8 +1278,11 @@ bool Maps::drainPendingTiles()
         }
         else if (t.type == TILE_PNG)
         {
+            const bool resident = tilePoolFind(t.x, t.y, zoomLevel) >= 0;
+            const int64_t stageStartUs = esp_timer_get_time();
             stageTile(t.x, t.y, zoomLevel);
-            if (yieldTile(true))
+            stageUs += (uint32_t)(esp_timer_get_time() - stageStartUs);
+            if (yieldTile(!resident))
             {
                 aborted = true;
                 break;
@@ -3527,16 +3549,19 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
     pendingDy += dy;
     scrolling = true;
 
+    const int64_t panWaitStartUs = esp_timer_get_time();
 #if defined(EXTRA_LARGE_SCREEN)
-    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(200)) != pdTRUE)
-        return;
+    const TickType_t panTakeTicks = pdMS_TO_TICKS(200);
 #else
-    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(10)) != pdTRUE)
+    const TickType_t panTakeTicks = pdMS_TO_TICKS(10);
+#endif
+    if (xSemaphoreTakeRecursive(mapMutex, panTakeTicks) != pdTRUE)
     {
+        ESP_LOGW(TAG, "PAN starve | pending %d,%d | wait %.1fms",
+                 (int)pendingDx, (int)pendingDy,
+                 (esp_timer_get_time() - panWaitStartUs) / 1000.0);
         return;
     }
-#endif
-
     dx = pendingDx;
     dy = pendingDy;
     pendingDx = 0;
@@ -3623,8 +3648,14 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
         {
             const bool singleStep = (abs(deltaTileX) == 1 && deltaTileY == 0) ||
                                     (abs(deltaTileY) == 1 && deltaTileX == 0);
-            if (singleStep && pendingTiles.empty())
+            if (singleStep)
+            {
                 Maps::preloadTiles(deltaTileX, deltaTileY);
+                // The band is queued against the anchor just adopted, so the display keeps the
+                // exact offset: lagging until the strip is painted would snap back on publish.
+                lastTileX = tileX;
+                lastTileY = tileY;
+            }
             else
                 generateMap(zoomLevel);
         }
@@ -3668,12 +3699,9 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
 /**
  * @brief Incrementally scroll the PNG grid by one tile row or column.
  *
- * @details Decodes only the incoming edge tiles into the pool instead of re-reading the
- *          whole grid: the viewport is composed from the pool on every frame, so the tiles
- *          already resident cost nothing. Advances the grid anchor (mapTlX/mapTlY,
- *          oldMapTile) to the new top-left, recomputes totalBounds from the grid corners
- *          and repositions the waypoint; the track and the marker are painted by the
- *          composition, on top of the tiles.
+ * @details Queues the incoming edge tiles; the render task decodes them off the GUI thread and a
+ *          tile already queued is not queued twice. Then advances the anchor (mapTlX/mapTlY,
+ *          oldMapTile), recomputes totalBounds and repositions the waypoint.
  *
  * @param dirX X pan direction (-1, 0, +1).
  * @param dirY Y pan direction (-1, 0, +1).
@@ -3696,6 +3724,19 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
     const int16_t panSlack = (int16_t)mapTileSize;
     const int16_t crossSlack = (int16_t)(mapTileSize / 2);
 
+    auto queueBandTile = [&](int gx, int gy)
+    {
+        const uint32_t tx = (uint32_t)(tlX + gx);
+        const uint32_t ty = (uint32_t)(tlY + gy);
+        for (const PendingTile& queued : pendingTiles)
+        {
+            if (queued.type == TILE_PNG && queued.x == tx && queued.y == ty)
+                return;
+        }
+        pendingTiles.push_back({tx, ty, TILE_PNG});
+        pendingTilesNotEmpty = true;
+    };
+
     if (dirX != 0)
     {
         const int gx = (dirX > 0) ? (tilesGrid - 1) : 0;
@@ -3703,7 +3744,7 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
         {
             if (!tileOverlaps(gx, gy, panSlack, crossSlack))
                 continue;
-            stageTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
+            queueBandTile(gx, gy);
         }
     }
     else if (dirY != 0)
@@ -3713,7 +3754,7 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
         {
             if (!tileOverlaps(gx, gy, crossSlack, panSlack))
                 continue;
-            stageTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), Maps::zoomLevel);
+            queueBandTile(gx, gy);
         }
     }
 
@@ -4900,8 +4941,7 @@ void Maps::enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY, Til
         if (filterWindow && !tileInWindow(gx, gy))
             return;
         pendingTiles.push_back({(uint32_t)(centerTileIdxX - gridOffset + gx),
-                                (uint32_t)(centerTileIdxY - gridOffset + gy),
-                                (int16_t)(gx * 256), (int16_t)(gy * 256), type});
+                                (uint32_t)(centerTileIdxY - gridOffset + gy), type});
     };
     if (tilesGrid == 3)
     {

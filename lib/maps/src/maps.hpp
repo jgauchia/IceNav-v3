@@ -372,8 +372,6 @@ private:
     {
         uint32_t x;
         uint32_t y;
-        int16_t screenX;
-        int16_t screenY;
         TileType type;
     };
 
