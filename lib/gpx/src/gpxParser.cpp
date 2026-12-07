@@ -148,6 +148,21 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
 }
 
 /**
+ * @brief Duplicates the text of an XML element.
+ *
+ * @details Empty elements have no text node, so GetText() returns nullptr.
+ *
+ * @param element Element to read, may be nullptr.
+ * @return Heap copy of the text, or nullptr when there is none.
+ */
+static char* copyElementText(const tinyxml2::XMLElement* element)
+{
+    if (!element || !element->GetText())
+        return nullptr;
+    return strdup(element->GetText());
+}
+
+/**
  * @brief Retrieve waypoint details for a given name.
  *
  * @param name Waypoint name.
@@ -166,9 +181,12 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
     for (wpt = root->FirstChildElement(gpxWaypointTag); wpt != nullptr; wpt = wpt->NextSiblingElement(gpxWaypointTag))
     {
         tinyxml2::XMLElement* nameElement = wpt->FirstChildElement(gpxNameElem);
-        if (nameElement && strcmp(nameElement->GetText(), name) == 0)
+        if (!nameElement)
+            continue;
+        const char* text = nameElement->GetText() ? nameElement->GetText() : "";
+        if (strcmp(text, name) == 0)
         {
-            wp.name = strdup(nameElement->GetText());
+            wp.name = strdup(text);
             break;
         }
     }
@@ -180,21 +198,11 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
         element = wpt->FirstChildElement(gpxEleElem);
         if (element) 
             wp.ele = static_cast<float>(element->DoubleText());
-        element = wpt->FirstChildElement(gpxTimeElem);
-        if (element)
-            wp.time = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxDescElem);
-        if (element) 
-            wp.desc = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxSrcElem);
-        if (element) 
-            wp.src = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxSymElem);
-        if (element) 
-            wp.sym = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxTypeElem);
-        if (element) 
-            wp.type = strdup(element->GetText());
+        wp.time = copyElementText(wpt->FirstChildElement(gpxTimeElem));
+        wp.desc = copyElementText(wpt->FirstChildElement(gpxDescElem));
+        wp.src = copyElementText(wpt->FirstChildElement(gpxSrcElem));
+        wp.sym = copyElementText(wpt->FirstChildElement(gpxSymElem));
+        wp.type = copyElementText(wpt->FirstChildElement(gpxTypeElem));
         element = wpt->FirstChildElement(gpxSatElem);
         if (element) 
             wp.sat = static_cast<uint8_t>(element->UnsignedText());
