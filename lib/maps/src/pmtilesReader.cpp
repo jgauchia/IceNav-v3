@@ -271,6 +271,13 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
         return false;
     }
 
+    const size_t remaining = (size_t)(end - p);
+    if (count > remaining / 4)
+    {
+        errorText = "bad directory count";
+        return false;
+    }
+
     out.assign((size_t)count, Entry{0, 0, 0, 0});
 
     uint64_t id = 0;
@@ -777,7 +784,14 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
         return false;
     }
 
-    offset = tileOffset + entry->offset;
+    const uint64_t tileStart = tileOffset + entry->offset;
+    if (tileStart + entry->length > PMTILES_MAX_ARCHIVE)
+    {
+        errorText = "archive beyond 2 GiB";
+        return false;
+    }
+
+    offset = tileStart;
     length = entry->length;
     return true;
 }

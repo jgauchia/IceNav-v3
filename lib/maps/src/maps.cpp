@@ -1821,7 +1821,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         layersCasing[i].clear();
         layersText[i].clear();
     }
-    tileLabels[slot].clear();
     if (mvtBackend)
         resetMvtArena();
 
@@ -1842,7 +1841,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
     tilePoolMissing[slot] = false;
 
-    tileLabels[slot].clear();
     uint8_t labelDrops = 0;
     for (uint8_t priority = 0; priority < 16; priority++)
     {
