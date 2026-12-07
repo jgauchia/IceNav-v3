@@ -78,6 +78,7 @@ class GPXParser
 * @param trackData Vector of track points to index.
 */
 void buildTrackIndex(TrackVector& trackData);
+void releaseWaypoint(wayPoint& wp);
 
 /**
 * @brief Edit a tag, attribute, or element in the GPX file.
