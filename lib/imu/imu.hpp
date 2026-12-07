@@ -25,9 +25,6 @@ class MPU6050_Driver : public I2CDriverBase
         float accelScale;
         float gyroScale;
 
-        void getGyro(float &x, float &y, float &z);
-        float getTemp();
-
     public:
         void getAccel(float &x, float &y, float &z);
         MPU6050_Driver();

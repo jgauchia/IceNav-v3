@@ -133,10 +133,6 @@ void initTFT()
 
     tft.init();
 
-    #ifdef T4_S3
-    //   tft.enableFrameBuffer(false);
-    #endif
-
     #if defined(TDECK_ESP32S3)
         tft.setRotation(1);
     #elif defined(MAKERF_MA028IPST)

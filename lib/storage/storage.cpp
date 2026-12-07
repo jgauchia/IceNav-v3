@@ -655,27 +655,6 @@ bool Storage::rmdir(const char *path)
 	return res == 0;
 }
 
-/**
- * @brief Set the file position indicator
- *
- * @param file FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of fseek (0 on success, nonzero on error)
- */
-int Storage::seek(FILE *file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = fseek(file, offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
-}
-
 size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
 {
     if (!file || !buffer)
@@ -776,27 +755,6 @@ size_t Storage::readDirect(FILE* file, uint8_t* buffer, size_t size)
 size_t Storage::readDirect(FILE* file, char* buffer, size_t size)
 {
 	return readDirect(file, reinterpret_cast<uint8_t*>(buffer), size);
-}
-
-/**
- * @brief Set the file position using the VFS descriptor directly.
- *
- * @param file   FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of lseek (resulting offset on success, -1 on error)
- */
-int Storage::seekDirect(FILE* file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = (int)lseek(fileno(file), offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
 }
 
 /**

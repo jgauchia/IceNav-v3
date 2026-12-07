@@ -126,49 +126,6 @@ bool BME280_Driver::beginShared(int i2cPort, uint8_t addr)
 #endif
 
 /**
- * @brief Reads raw 20-bit temperature ADC value from registers 0xFA-0xFC.
- */
-int32_t BME280_Driver::readRawT()
-{
-    uint8_t buf[3];
-    readBytes(0xFA, buf, 3);
-    int32_t adc = buf[0];
-    adc <<= 8;
-    adc |= buf[1];
-    adc <<= 8;
-    adc |= buf[2];
-    return adc >> 4;
-}
-
-/**
- * @brief Reads raw 20-bit pressure ADC value from registers 0xF7-0xF9.
- */
-int32_t BME280_Driver::readRawP()
-{
-    uint8_t buf[3];
-    readBytes(0xF7, buf, 3);
-    int32_t adc = buf[0];
-    adc <<= 8;
-    adc |= buf[1];
-    adc <<= 8;
-    adc |= buf[2];
-    return adc >> 4;
-}
-
-/**
- * @brief Reads raw 16-bit humidity ADC value from registers 0xFD-0xFE.
- */
-int32_t BME280_Driver::readRawH()
-{
-    uint8_t buf[2];
-    readBytes(0xFD, buf, 2);
-    int32_t adc = buf[0];
-    adc <<= 8;
-    adc |= buf[1];
-    return adc;
-}
-
-/**
  * @brief Applies Bosch compensation formula to raw temperature ADC.
  *
  * @details Updates t_fine, which must be current before calling compensatePressure
@@ -243,44 +200,6 @@ float BME280_Driver::compensateHumidity(int32_t adc_H)
     v = std::min<int32_t>(v, 419430400);
 
     return (float)(v >> 12) / 1024.0f;
-}
-
-/**
- * @brief Reads temperature from sensor.
- *
- * @details Reads raw ADC and applies compensation formula. Updates t_fine.
- *
- * @return Temperature in degrees Celsius.
- */
-float BME280_Driver::readTemperature()
-{
-    return compensateTemperature(readRawT());
-}
-
-/**
- * @brief Reads atmospheric pressure from sensor.
- *
- * @details Reads temperature first to update t_fine, then reads and compensates pressure.
- *
- * @return Pressure in Pascals (Pa).
- */
-float BME280_Driver::readPressure()
-{
-    compensateTemperature(readRawT());
-    return compensatePressure(readRawP());
-}
-
-/**
- * @brief Reads relative humidity from sensor.
- *
- * @details Reads temperature first to update t_fine, then reads and compensates humidity.
- *
- * @return Relative humidity in percentage (%RH).
- */
-float BME280_Driver::readHumidity()
-{
-    compensateTemperature(readRawT());
-    return compensateHumidity(readRawH());
 }
 
 /**

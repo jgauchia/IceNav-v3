@@ -128,7 +128,6 @@ void loadPreferences()
     #endif
 
     battery.setBatteryLevels(cfg.getFloat(PKEYS::KVMAX_BATT, 4.2f), cfg.getFloat(PKEYS::KVMIN_BATT, 3.6f));
-    // printSettings();
 }
 
 /**
@@ -223,28 +222,4 @@ void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY)
 
     cfg.saveInt(widgetX, posX);
     cfg.saveInt(widgetY, posY);
-}
-
-/**
- * @brief Utility to show all settings
- *
- * @details Prints all configuration keys, indicating if their values are custom or default, and displays their current values.
- */
-void printSettings()
-{
-    ESP_LOGV(TAG, "%11s \t%s \t%s", "KEYNAME", "DEFINED", "VALUE");
-    ESP_LOGV(TAG, "%11s \t%s \t%s", "=======", "=======", "=====");
-
-    for (int i = 0; i < KCOUNT; i++)
-    {
-        if (i == PKEYS::KUSER)
-            continue;
-        String key = cfg.getKey((CONFKEYS)i);
-        bool isDefined = cfg.isKey(key);
-        String defined = isDefined ? "custom " : "default";
-        String value = "";
-        if (isDefined)
-            value = cfg.getValue(key);
-        ESP_LOGV(TAG, "%11s \t%s \t%s", key.c_str(), defined.c_str(), value.c_str());
-    }
 }

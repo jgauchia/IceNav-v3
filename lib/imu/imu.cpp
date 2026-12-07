@@ -157,37 +157,6 @@ void MPU6050_Driver::getAccel(float &x, float &y, float &z)
 }
 
 /**
- * @brief Reads gyroscope data.
- *
- * @details Reads raw 16-bit values from GYRO_XOUT, GYRO_YOUT, GYRO_ZOUT registers
- *          and converts to degrees per second using current scale factor.
- *
- * @param x Reference for X-axis angular velocity in °/s.
- * @param y Reference for Y-axis angular velocity in °/s.
- * @param z Reference for Z-axis angular velocity in °/s.
- */
-void MPU6050_Driver::getGyro(float &x, float &y, float &z)
-{
-    x = read16(0x43) / gyroScale;
-    y = read16(0x45) / gyroScale;
-    z = read16(0x47) / gyroScale;
-}
-
-/**
- * @brief Reads internal temperature sensor.
- *
- * @details Reads raw 16-bit value from TEMP_OUT register and applies
- *          conversion formula: Temperature = (raw / 340.0) + 36.53
- *
- * @return Temperature in degrees Celsius.
- */
-float MPU6050_Driver::getTemp()
-{
-    int16_t raw = read16(0x41);
-    return (raw / 340.0f) + 36.53f;
-}
-
-/**
  * @brief Reads all sensor data in a single I2C transaction.
  *
  * @details Performs burst read of 14 bytes starting from ACCEL_XOUT_H register,

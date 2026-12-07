@@ -29,7 +29,6 @@ public:
     bool write8(uint8_t addr, uint8_t reg, uint8_t value);
     size_t readBytes(uint8_t addr, uint8_t reg, uint8_t* buffer, size_t len);
     size_t readBytesRaw(uint8_t addr, uint8_t* buffer, size_t len);
-    bool writeBytes(uint8_t addr, uint8_t reg, const uint8_t* buffer, size_t len);
     bool isInitialized() const { return initialized; }
 
     bool lock(TickType_t timeout = pdMS_TO_TICKS(I2C_MUTEX_TIMEOUT_MS))
