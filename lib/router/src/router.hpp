@@ -7,6 +7,7 @@
  */
 
 #pragma once
+#include <mutex>
 #include "routeReader.hpp"
 #include "astar.hpp"
 #include "globalGpxDef.h"
@@ -27,6 +28,8 @@ public:
 
 private:
     RouteReader loader;
+    const char* loadedPath = "";  /**< Graph file currently held by the loader */
+    std::mutex routeLock; /**< Serialises route() across tasks */
 };
 
 extern Router router;

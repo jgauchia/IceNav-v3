@@ -9,7 +9,6 @@
 #include "routeReader.hpp"
 #include "storage.hpp"
 #include "esp_log.h"
-#include "settings.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -23,13 +22,14 @@ extern Storage storage;
  * Only the index is held in internal RAM. Cell node/edge data is loaded on-demand
  * into a PSRAM page cache (PAGE_CACHE_MAX entries, LRU eviction).
  *
+ * @param path ROUTE.bin file to open
  * @return true on success, false if file missing or format error
  */
-bool RouteReader::load()
+bool RouteReader::load(const char* path)
 {
     unload();
 
-    FILE* f = storage.open(routeBinPath(navSet.routeSpeed), "rb");
+    FILE* f = storage.open(path, "rb");
     if (!f)
         return false;
 

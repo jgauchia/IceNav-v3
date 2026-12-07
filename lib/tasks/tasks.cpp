@@ -544,7 +544,8 @@ extern Maps mapView;
  * @brief Applies the post-reroute UI state on the GUI thread.
  *
  * @details Scheduled with lv_async_call from navTask once a route calculation
- *          finishes: clears the rerouting flag, refreshes the navigation tile,
+ *          finishes: clears the rerouting flag, hides the climb panel until the
+ *          next position update, refreshes the navigation tile,
  *          reveals the turn-by-turn widget and refreshes the map tile. Running
  *          on the GUI thread guarantees the update is applied even when the GUI
  *          task is busy rendering a map frame, where a short mutex timeout from
@@ -555,6 +556,7 @@ extern Maps mapView;
 static void applyRerouteUiCb(void *userData)
 {
     lv_subject_set_int(&subject_rerouting, 0);
+    lv_subject_set_int(&subject_climb_active, 0);
     lv_obj_send_event(navTile, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
     lv_obj_send_event(mapTile, LV_EVENT_REFRESH, NULL);

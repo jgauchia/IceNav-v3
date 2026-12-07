@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "settings.hpp"
+#include <cstring>
 
 static const char* TAG_ROUTER = "ROUTER";
 
@@ -18,9 +19,11 @@ Router router;
 /**
  * @brief Compute an A* route from source to destination coordinates.
  *
- * Loads the graph index and preloads src↔dst bbox pages if not already loaded.
+ * Loads the graph of the active profile when needed and preloads src↔dst bbox pages.
  * Finds the nearest graph node to each coordinate, runs A*, and returns
  * the resulting TrackVector.
+ *
+ * @details Called from the GUI task and from navTask, so calls are serialised.
  *
  * @param src_lat   Source latitude in degrees
  * @param src_lon   Source longitude in degrees
@@ -33,12 +36,18 @@ RouterResult Router::route(float src_lat, float src_lon,
                            float dst_lat, float dst_lon,
                            TrackVector& out_track)
 {
+    // lock_guard also releases the lock when a std::bad_alloc unwinds
+    const std::lock_guard<std::mutex> lock(routeLock);
+
     int64_t t_start = esp_timer_get_time();
 
-    if (!loader.isLoaded())
+    const char* graphPath = routeBinPath(navSet.routeSpeed);
+    if (!loader.isLoaded() || strcmp(graphPath, loadedPath) != 0)
     {
-        if (!loader.load())
+        if (!loader.load(graphPath))
             return RouterResult::LOAD_ERROR;
+        loadedPath = graphPath;
+        ESP_LOGI(TAG_ROUTER, "graph loaded: %s", graphPath);
     }
 
     loader.preloadPoint(src_lat, src_lon);

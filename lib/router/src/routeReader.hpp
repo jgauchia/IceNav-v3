@@ -24,7 +24,7 @@ static constexpr uint32_t PAGE_CACHE_MAX = 48;
 class RouteReader
 {
 public:
-    bool     load();
+    bool     load(const char* path);
     void     unload();
     bool     isLoaded() const { return loaded; }
 
