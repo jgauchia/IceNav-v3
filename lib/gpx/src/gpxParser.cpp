@@ -389,17 +389,20 @@ bool GPXParser::loadTrackImpl(TrackVector& trackData)
             }
             if (latFound && lonFound)
             {
-                // Read child elements of <trkpt> until </trkpt>
-                while (fgets(line, sizeof(line), file))
+                // Child elements may share the line with the opening tag
+                const char* content = strstr(line, "<trkpt");
+                if (!content)
+                    content = line;
+                const char* tagEnd = strchr(content, '>');
+                const bool selfClosed = tagEnd && tagEnd > line && tagEnd[-1] == '/';
+                while (!selfClosed)
                 {
-                    if (strstr(line, "</trkpt>"))
-                        break;
-                    char* eleStart = strstr(line, "<ele>");
+                    const char* eleStart = strstr(content, "<ele>");
                     if (eleStart)
-                    {
-                        eleStart += 5;
-                        point.ele = strtof(eleStart, nullptr);
-                    }
+                        point.ele = strtof(eleStart + 5, nullptr);
+                    if (strstr(content, "</trkpt>") || !fgets(line, sizeof(line), file))
+                        break;
+                    content = line;
                 }
                 trackData.push_back(point);
             }
