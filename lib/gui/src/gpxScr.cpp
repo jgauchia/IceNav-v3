@@ -51,6 +51,8 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
             navCtx.trackData.clear();
             navCtx.trackData.shrink_to_fit();
             navCtx.trackIndex.clear();
+            navCtx.climbAnalyzer.clear();
+            lv_subject_set_int(&subject_climb_active, 0);
             navCtx.navState = NavState{};
             resetNavigationUI();
             mapView.redrawTrack();
@@ -94,6 +96,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
         gps.resetSimulation();
         resetNavigationUI();
         navCtx.climbAnalyzer.clear();
+        lv_subject_set_int(&subject_climb_active, 0);
         gpx.loadTrack(navCtx.trackData);
 
         size_t gpxStartIdx = 0;
