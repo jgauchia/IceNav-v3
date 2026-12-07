@@ -28,6 +28,7 @@ public:
 
 private:
     RouteReader loader;
+    const char* loadedPath = "";  /**< Graph file currently held by the loader */
     std::mutex routeLock; /**< Serialises route() across tasks */
 };
 
