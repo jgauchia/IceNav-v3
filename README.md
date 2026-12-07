@@ -110,7 +110,7 @@ To do this, simply include the following Build Flags in the required env in plat
 ```-DINVERT_BOOT_PIN``` (if the button signal is inverted, e.g. Waveshare P4 boards) <br>
 
 > [!IMPORTANT]
-> Currently, this project can run on any board with an ESP32S3 and at least a 320x480 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
+> Currently, this project can run on any board with an ESP32S3 or ESP32P4, PSRAM and at least a 320x240 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
 > Any help or contribution is always welcome
 
 
@@ -191,7 +191,7 @@ python3 tools/pmtiles-extract.py --bbox=0.15,40.52,3.34,42.87 --screen=800
 python3 tools/pmtiles-extract.py --pmtiles ~/bin/pmtiles --outdir pmtiles --run
 ```
 
-`--bbox` is `min_lon,min_lat,max_lon,max_lat` and `--screen` the largest screen dimension, which decides the grid (3×3 on a 320×480 S3, 5×5 on the 1024 px P4); `--zooms` takes `6-15` or `6,7,9-11`, `--center` moves the tile the map boots at, and without `--run` nothing is downloaded. The source is the daily build `build.protomaps.com/YYYYMMDD.pmtiles` with the previous two days as fallback, and `--date`, `--src` or the `PMTILES` environment variable pin one day, a mirror or a local file. The basemap builds stop at zoom 15.
+`--bbox` is `min_lon,min_lat,max_lon,max_lat` and `--screen` the largest screen dimension, which decides the grid (3×3 on a 320×480 S3, 5×5 on a 480×800 P4); `--zooms` takes `6-15` or `6,7,9-11`, `--center` moves the tile the map boots at, and without `--run` nothing is downloaded. The source is the daily build `build.protomaps.com/YYYYMMDD.pmtiles` with the previous two days as fallback, and `--date`, `--src` or the `PMTILES` environment variable pin one day, a mirror or a local file. The basemap builds stop at zoom 15.
 
 Copy the contents of the output folder to the SD card as `PMTILES` and choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset vectMap on` and `kset pmtiles on` from the CLI; both take effect on the next reboot. Decoding needs at least **8 MB of PSRAM**: the feature arena and the tile scratch of the densest zooms do not fit in less. Reference size for a region the size of Catalonia, zooms 6 to 15: 411.2 MB, the largest archive 192.3 MB.
 
@@ -243,14 +243,11 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 > After this, load the icons and assets with:
 > 
 > ```bash
-> pio run --target uploadfs
+> pio run -e environment --target uploadfs
 > ```
 
 > [!TIP]
 > Optional, firmware upgrade is possible from SD Card, please see [PR #259](https://github.com/jgauchia/IceNav-v3/pull/259) for detailed instructions
-
-> [!TIP]
-> Optional, for map debugging with specific coordinates, or when you are in indoors, you are able to set the defaults coordinates, on two ways:
 
 ### Via Docker
 
@@ -270,7 +267,7 @@ Then, for build the project or default firmware, you only needs to run the next 
 ./docker_build run -e TDECK_ESP32S3
 ```
 
-For build and upload to your device you should specific the port, for instance:
+For build and upload to your device you should specify the port, for instance:
 
 ```bash
 PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
@@ -278,10 +275,12 @@ PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
 
 After build and upload. If you want, you can remove the hidden directories `.platformio` and `.cache` for free space in your disk.
 
-## Using the builtin CLI
+## Default coordinates
+
+Optionally, for map debugging at a specific position, or when you are indoors, you can set the default coordinates in two ways.
 
 >
-> Using the next commands to set your default coordinates, for instance:
+> **Using the builtin CLI**, for instance:
 >
 > ```bash
 > klist
@@ -289,7 +288,7 @@ After build and upload. If you want, you can remove the hidden directories `.pla
 > kset defLON 13.4049
 > ```
 > 
-> **Using enviroment variables**:
+> **Using environment variables**:
 >
 > Export your coordinates before to build and upload, for instance:
 > 

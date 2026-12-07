@@ -27,7 +27,7 @@ IceNav-v3 uses [PlatformIO](https://platformio.org/) as its build system.
    ```
 6. Upload assets (icons, fonts) to the filesystem from the `data/` directory:
    ```
-   pio run --target uploadfs
+   pio run -e <environment> --target uploadfs
    ```
 
 ## How to add support for a new board
@@ -37,10 +37,11 @@ This is one of the most common types of contribution to the project. General ste
 1. Create a definition file in `boards/` with the board's specs (flash, PSRAM).
 2. Add a new `[env:BOARD_NAME]` environment in `platformio.ini` with the corresponding build flags.
 3. Adjust GPS, screen, and sensor pinout in `hal.hpp`.
-4. Select the correct screen build flag (see the supported drivers table in the README: `-DILI9488_XPT2046_SPI`, `-DILI9488_FT5x06_SPI`, `-DILI9488_NOTOUCH_8B`, `-DILI9488_FT5x06_16B`, `-DILI9341_XPT2046_SPI`, `-DILI9341_NOTOUCH_SPI`).
-5. If the board shares an SPI bus between screen and SD, add `-DSPI_SHARED`.
-6. If it has an accessible BOOT button (GPIO0), you can enable `-DPOWER_SAVE`.
-7. Test on real hardware before submitting the PR: screen, touch, GPS, and at least one sensor if the board includes one.
+4. Add the panel header in `lib/panel/` and its entry in `lib/panel/panelSelect.hpp`, or reuse a generic panel through its build flag (next step); without a panel the build stops.
+5. For a generic screen, select its build flag (see the supported drivers table in the README: `-DILI9488_XPT2046_SPI`, `-DILI9488_FT5x06_SPI`, `-DILI9488_NOTOUCH_8B`, `-DILI9488_FT5x06_16B`, `-DILI9341_XPT2046_SPI`, `-DILI9341_NOTOUCH_SPI`).
+6. If the board shares an SPI bus between screen and SD, add `-DSPI_SHARED`.
+7. If it has an accessible BOOT button (set `BOARD_BOOT_PIN` in `hal.hpp`), you can enable `-DPOWER_SAVE`.
+8. Test on real hardware before submitting the PR: screen, touch, GPS, and at least one sensor if the board includes one.
 
 Indicate the support status in the PR (`✔️ YES` or `🚧 TESTING`) based on the level of validation performed, following the boards table in the README.
 
@@ -58,9 +59,9 @@ The project has strict naming and formatting rules. Code that doesn't follow the
 
 ### Folder layout
 
-- `include/` — headers
-- `lib/` — internal project libraries
-- `src/` — implementation
+- `include/` — hardware pin definitions (`hal.hpp`)
+- `lib/` — internal project libraries, one folder per module with its headers and implementation
+- `src/` — entry point (`main.cpp`) and `hal.cpp`
 - `boards/` — per-board hardware definitions
 - `data/` — filesystem assets (fonts, icons, web utils)
 
@@ -81,7 +82,7 @@ Allowed types: `feat`, `fix`, `refactor`, `perf`, `chore`, `build`, `docs`, `tes
 
 ### User preferences
 
-If you add a new user preference (accessible via the `klist`/`kset` CLI commands), document its key, default value, and description following the format already used (see the `klist` table in the README).
+If you add a new user preference (accessible via the `klist`/`kset` CLI commands), document its key, default value, and description following the format already used (see the `klist` table in [docs/cli.md](docs/cli.md)).
 
 ## Pull Request process
 

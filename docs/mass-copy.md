@@ -5,7 +5,7 @@ A high-performance bash script optimized for copying millions of small map tiles
 ## Features
 
 - ✅ **Anti-fragmentation** - Sequential Z→X→Y write order for optimal SD card read performance.
-- ✅ **Fast Dir Creation** - Parallel directory pre-creation using `xargs`.
+- ✅ **Fast Dir Creation** - Directory pre-creation using `xargs`.
 - ✅ **Dual Modes** - `incremental` for fast development sync, `full` for production/defragmentation.
 - ✅ **Integrity Check** - Random sample verification after sync.
 - ✅ **Optimized Mounting** - Uses `noatime`, `nodiratime`, and `async` for maximum write speed.
