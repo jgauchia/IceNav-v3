@@ -44,8 +44,15 @@ static constexpr uint32_t EDGE_NONE = UINT32_MAX;
 // requires node < 2^32 and edge_in < 2^32, so the all-ones value is free.
 static constexpr uint64_t STATE_EMPTY = UINT64_MAX;
 
-// State key: (node << 32) | edge_in. Two states with the same node but different
-// incoming edge are distinct, which is required to enforce turn restrictions.
+/**
+ * @brief Builds the A* state key from a node and its incoming edge.
+ *
+ * @details The same node reached by another edge is a distinct state, as turn restrictions require.
+ *
+ * @param node Node index.
+ * @param edge_in Incoming edge index.
+ * @return (node << 32) | edge_in.
+ */
 static inline uint64_t stateKey(uint32_t node, uint32_t edge_in)
 {
     return ((uint64_t)node << 32) | edge_in;
@@ -57,11 +64,24 @@ struct AStarState
     uint32_t g;
     uint32_t node;
     uint32_t edge_in;   // global edge index we arrived on; EDGE_NONE at source
+
+    /**
+     * @brief Orders states by estimated total cost for the priority queue.
+     *
+     * @param o State to compare with.
+     * @return true when this state costs more.
+     */
     bool operator>(const AStarState& o) const { return f > o.f; }
 };
 
-// splitmix64 finalizer: distributes state keys (node << 32) | edge_in over the
-// power-of-two slot range (the raw low bits alone would cluster badly).
+/**
+ * @brief splitmix64 finalizer for state keys.
+ *
+ * @details The raw low bits alone would cluster badly in a power-of-two table.
+ *
+ * @param x State key.
+ * @return Mixed hash.
+ */
 static uint64_t mix64(uint64_t x)
 {
     x ^= x >> 33;
@@ -85,12 +105,22 @@ static uint64_t mix64(uint64_t x)
 class StateTable
 {
 public:
+    /**
+     * @brief Creates the table.
+     *
+     * @param initial_capacity Minimum number of slots.
+     */
     explicit StateTable(uint32_t initial_capacity)
     {
         rehash(initial_capacity);
     }
 
-    // Slot index for key, or UINT32_MAX when absent.
+    /**
+     * @brief Looks up the slot of a key.
+     *
+     * @param key State key.
+     * @return Slot index, or UINT32_MAX when absent.
+     */
     uint32_t findSlot(uint64_t key) const
     {
         uint32_t idx = (uint32_t)mix64(key) & mask;
@@ -103,26 +133,68 @@ public:
         return UINT32_MAX;
     }
 
+    /**
+     * @brief g cost stored in a slot.
+     *
+     * @param slot Slot index.
+     * @return Cost.
+     */
     uint32_t gAt(uint32_t slot) const        { return gs[slot]; }
+
+    /**
+     * @brief Parent key stored in a slot.
+     *
+     * @param slot Slot index.
+     * @return Parent state key.
+     */
     uint64_t parentAt(uint32_t slot) const   { return parents[slot]; }
+
+    /**
+     * @brief Expanded flag of a slot.
+     *
+     * @param slot Slot index.
+     * @return true when already expanded.
+     */
     bool     expandedAt(uint32_t slot) const { return expd[slot] != 0; }
+
+    /**
+     * @brief Marks a slot as expanded.
+     *
+     * @param slot Slot index.
+     */
     void     markExpandedAt(uint32_t slot)   { expd[slot] = 1; }
 
-    // g cost of key, or UINT32_MAX (INF) when absent.
+    /**
+     * @brief g cost of a key.
+     *
+     * @param key State key.
+     * @return Cost, or UINT32_MAX (INF) when absent.
+     */
     uint32_t getG(uint64_t key) const
     {
         uint32_t slot = findSlot(key);
         return (slot != UINT32_MAX) ? gs[slot] : UINT32_MAX;
     }
 
-    // Parent state key of key, or UINT64_MAX when absent.
+    /**
+     * @brief Parent state of a key.
+     *
+     * @param key State key.
+     * @return Parent state key, or UINT64_MAX when absent.
+     */
     uint64_t getPrev(uint64_t key) const
     {
         uint32_t slot = findSlot(key);
         return (slot != UINT32_MAX) ? parents[slot] : UINT64_MAX;
     }
 
-    // Insert key or, when already present, update its g cost and parent key.
+    /**
+     * @brief Inserts a key or updates its cost and parent.
+     *
+     * @param key State key.
+     * @param g g cost.
+     * @param parent Parent state key.
+     */
     void upsert(uint64_t key, uint32_t g, uint64_t parent)
     {
         if (count * 5 >= (mask + 1) * 3)
@@ -140,8 +212,11 @@ public:
     }
 
 private:
-    // Allocate a power-of-two table of at least new_capacity slots and rehash
-    // the occupied entries into it.
+    /**
+     * @brief Resizes to a power-of-two table and reinserts the entries.
+     *
+     * @param new_capacity Minimum number of slots.
+     */
     void rehash(uint32_t new_capacity)
     {
         uint32_t cap = 1;
@@ -201,7 +276,8 @@ private:
 static uint32_t heuristic(uint32_t node, float dst_lat, float dst_lon, float cos_dst_lat,
                           const RouteReader& graph, float maxSpeedMs)
 {
-    float alat, alon;
+    float alat;
+    float alon;
     if (!graph.getNodeCoords(node, alat, alon))
         return 0;
     float dlat  = dst_lat - alat;
@@ -233,7 +309,8 @@ TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst
 
     TrackVector result;
 
-    float dst_lat, dst_lon;
+    float dst_lat;
+    float dst_lon;
     if (!graph.getNodeCoords(dst_node, dst_lat, dst_lon))
         return result;
     float cos_dst_lat = cosf(dst_lat * 3.14159265f / 180.f);
@@ -301,7 +378,8 @@ TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst
                 prev_node = (uint32_t)(parent_key >> 32);
         }
 
-        float ulat, ulon;
+        float ulat;
+        float ulon;
         bool have_ulat = graph.getNodeCoords(u, ulat, ulon);
         // cos(lat) for the turn vectors — hoisted once per expanded node.
         const float cos_u_lat = have_ulat ? cosf(ulat * 3.14159265f / 180.f) : 0.f;
@@ -311,7 +389,8 @@ TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst
         // turn, so skip the coordinate fetches and angle computation entirely.
         bool want_penalty = (in_edge != EDGE_NONE && edge_count > 2 &&
                              prev_node != u && have_ulat);
-        float plat = 0.f, plon = 0.f;
+        float plat = 0.f;
+        float plon = 0.f;
         if (want_penalty && !graph.getNodeCoords(prev_node, plat, plon))
             want_penalty = false;
 
@@ -322,14 +401,13 @@ TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst
             uint32_t e_global = graph.edgeGlobalForNode(u, ei);
             if (in_edge != EDGE_NONE &&
                 graph.isTurnForbidden(u, in_edge, e_global))
-            {
                 continue;
-            }
 
             uint32_t add = 0;
             if (want_penalty)
             {
-                float alat, alon;
+                float alat;
+                float alon;
                 if (graph.getNodeCoords(e.dst_node, alat, alon))
                 {
                     // Sharp turn (>45 deg) iff the projected dot product of
@@ -367,7 +445,8 @@ TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst
     while (cur != UINT64_MAX)
     {
         uint32_t n = (uint32_t)(cur >> 32);
-        float nlat, nlon;
+        float nlat;
+        float nlon;
         if (!graph.getNodeCoords(n, nlat, nlon))
             break;
         wayPoint wp{};

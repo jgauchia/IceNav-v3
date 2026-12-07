@@ -346,6 +346,12 @@ void wcli_scshot(char *args, Stream *response)
  */
 extern const char *diagSnapshotMemory();
 
+/**
+ * @brief CLI command: print a memory snapshot and append it to DIAG.log when an SD card is mounted.
+ *
+ * @param args Command arguments (unused).
+ * @param response Output stream of the CLI.
+ */
 void wcli_mem(char *args, Stream *response)
 {
     response->print(diagSnapshotMemory());

@@ -51,6 +51,11 @@
 class SensorsP4 : public ISensors
 {
 public:
+    /**
+     * @brief Reports whether a compass is available.
+     *
+     * @return true when available.
+     */
     bool hasCompass() const override
     {
         #ifdef COMPASS_AUTO
@@ -60,6 +65,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reports whether an ambient sensor is available.
+     *
+     * @return true when available.
+     */
     bool hasAmbient() const override
     {
         #if defined(BME280)
@@ -71,6 +81,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reports whether battery monitoring is available.
+     *
+     * @return true when available.
+     */
     bool hasBattery() const override
     {
         #if defined(WAVESHARE_P4_35) || defined(BATT_ADC_UNIT)
@@ -80,6 +95,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Current compass heading.
+     *
+     * @return Heading in degrees, 0 without compass.
+     */
     int heading() override
     {
         #ifdef COMPASS_AUTO
@@ -89,6 +109,12 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reads the ambient sensor.
+     *
+     * @param data Output readings.
+     * @return true when the data is valid.
+     */
     bool readAmbient(AmbientData &data) override
     {
         #if defined(BME280)
@@ -138,6 +164,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reads the battery charge level.
+     *
+     * @return Value from the battery driver, 0 without monitoring.
+     */
     float batteryLevel() override
     {
         #ifdef WAVESHARE_P4_35
@@ -149,6 +180,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Last measured battery voltage.
+     *
+     * @return Voltage, 0 without monitoring.
+     */
     float batteryVoltage() override
     {
         #ifdef WAVESHARE_P4_35
@@ -160,6 +196,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reports whether the battery is charging.
+     *
+     * @return true when charging.
+     */
     bool isCharging() override
     {
         #ifdef WAVESHARE_P4_35

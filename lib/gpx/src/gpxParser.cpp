@@ -33,7 +33,15 @@ std::string formatFloat(float value, int precision)
  * @param filePath Path to the GPX file.
  */
 GPXParser::GPXParser(const char* filePath) : filePath(filePath) {}
+
+/**
+ * @brief Constructs a parser with no file path.
+ */
 GPXParser::GPXParser() : filePath("") {}
+
+/**
+ * @brief Destroys the parser.
+ */
 GPXParser::~GPXParser() {}
 
 /**
@@ -396,6 +404,12 @@ bool GPXParser::loadTrack(TrackVector& trackData)
     }
 }
 
+/**
+ * @brief Parses the track points of the GPX file line by line.
+ *
+ * @param trackData Vector to store points.
+ * @return true if successful.
+ */
 bool GPXParser::loadTrackImpl(TrackVector& trackData)
 {
     FILE* file = fopen(filePath.c_str(), "r");

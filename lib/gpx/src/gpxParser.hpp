@@ -108,7 +108,8 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         return false;
     }
     
-    std::ostringstream oldValueStream, newValueStream;
+    std::ostringstream oldValueStream;
+    std::ostringstream newValueStream;
     oldValueStream << oldValue;
     newValueStream << newValue;
     std::string oldValueStr = oldValueStream.str();

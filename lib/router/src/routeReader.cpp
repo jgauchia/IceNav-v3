@@ -402,7 +402,11 @@ uint32_t RouteReader::nearestNode(float lat, float lon) const
                 float dlat = cell_center_lat + n.lat_off * STEP_DEG - lat;
                 float dlon = (cell_center_lon + n.lon_off * STEP_DEG - lon) * cos_lat;
                 float d    = dlat * dlat + dlon * dlon;
-                if (d < best_d) { best_d = d; best_i = cell.node_offset + j; }
+                if (d < best_d)
+                {
+                    best_d = d;
+                    best_i = cell.node_offset + j;
+                }
             }
         }
 
@@ -423,7 +427,11 @@ uint32_t RouteReader::nearestNode(float lat, float lon) const
 bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) const
 {
     uint32_t ci = cellForNode(gi);
-    if (ci == UINT32_MAX) { count = 0; return true; }
+    if (ci == UINT32_MAX)
+    {
+        count = 0;
+        return true;
+    }
 
     const CellIndexEntry& cell  = cellIndex[ci];
     uint32_t local_idx          = gi - cell.node_offset;
@@ -455,10 +463,19 @@ bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) 
     }
 
     // Fallback: read from SD without page cache
-    if (!file) { count = 0; return false; }
+    if (!file)
+    {
+        count = 0;
+        return false;
+    }
 
-    RouteNode n, nxt;
-    if (!getNode(gi, n)) { count = 0; return false; }
+    RouteNode n;
+    RouteNode nxt;
+    if (!getNode(gi, n))
+    {
+        count = 0;
+        return false;
+    }
     rel_e_start = n.edge_offset;
 
     if (local_idx + 1 < cell.node_count)
@@ -495,7 +512,11 @@ bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) 
  */
 void RouteReader::unload()
 {
-    if (file) { storage.close(file); file = nullptr; }
+    if (file)
+    {
+        storage.close(file);
+        file = nullptr;
+    }
     cellIndex.clear();
     turnRestrictions.clear();
     cellEdgeBase.clear();

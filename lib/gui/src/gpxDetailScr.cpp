@@ -86,9 +86,7 @@ static void gpxDetailScreenEvent(lv_event_t *event)
     {
 #ifdef PANEL_BUS_DSI
         if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90)
-        {
             lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-        }
 #else
         if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_270)
         {
@@ -131,9 +129,7 @@ static void gpxDetailScreenEvent(lv_event_t *event)
     {
 #ifdef PANEL_BUS_DSI
         if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90)
-        {
             lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-        }
 #else
         if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_270)
         {
@@ -160,13 +156,9 @@ static void rotateScreen(lv_event_t *event)
     bool isRotated = (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90);
     ESP_LOGV(TAG, "%d", !isRotated);
     if (!isRotated)
-    {
         lvglSetDisplayRotation(LV_DISPLAY_ROTATION_90);
-    }
     else
-    {
         lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-    }
     lv_obj_set_width(gpxTagValue, lv_display_get_horizontal_resolution(display_drv) - 10);
     lv_obj_set_size(gpxDetailScreen, lv_display_get_horizontal_resolution(display_drv), lv_display_get_vertical_resolution(display_drv));
     lv_refr_now(display_drv);

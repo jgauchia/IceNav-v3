@@ -87,11 +87,22 @@ static uint8_t p3dCellZoom = 0;
 static bool p3dCellGap = false;
 static bool p3dCellValid = false;
 
+/**
+ * @brief Packs tile coordinates and zoom into a pool key.
+ *
+ * @param tileX Tile X index.
+ * @param tileY Tile Y index.
+ * @param zoom Zoom level.
+ * @return 64-bit key.
+ */
 static inline uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 {
     return (uint64_t(zoom + 1) << 58) | (uint64_t(tileX & 0x1FFFFFFF) << 29) | uint64_t(tileY & 0x1FFFFFFF);
 }
 
+/**
+ * @brief Clears the instrumentation counters of a render pass.
+ */
 static inline void resetPassCounters()
 {
     totalUs = 0;
@@ -144,7 +155,8 @@ Maps::Maps() : vectorZoom(0),
                lastRenderedHeading(0xFFFF),
                lastRenderedArrowPos({-32768, -32768}),
                mapTilt(60.0f),
-               focalLength(300.0f){
+               focalLength(300.0f)
+{
     static_assert(Maps::MAX_FEATURE_POOL_SIZE <= 65535U,
         "featurePool index stored as uint16_t — pool size must not exceed 65535");
     }
@@ -474,22 +486,16 @@ void Maps::initMap(uint16_t mapWidth, uint16_t mapHeight)
 void Maps::loadMapFont()
 {
     if (Maps::fontData)
-    {
         return;
-    }
     FILE* fontFile = std::fopen("/spiffs/font/font.vlw", "rb");
     if (!fontFile)
-    {
         return;
-    }
     std::fseek(fontFile, 0, SEEK_END);
     long fileSize = std::ftell(fontFile);
     std::fseek(fontFile, 0, SEEK_SET);
     uint8_t* buffer = nullptr;
     if (fileSize > 0)
-    {
         buffer = static_cast<uint8_t*>(heap_caps_malloc(static_cast<size_t>(fileSize), MALLOC_CAP_SPIRAM));
-    }
     if (!buffer)
     {
         std::fclose(fontFile);
@@ -2153,6 +2159,11 @@ bool Maps::labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH)
     return false;
 }
 
+/**
+ * @brief Draws the labels of the visible tiles over the map, skipping overlaps.
+ *
+ * @param view View transform applied to the label positions.
+ */
 void Maps::drawTileLabels(const ViewXform& view)
 {
     if (!isNavTiled())
@@ -2744,6 +2755,9 @@ bool Maps::isNavTiled() const
     return mapSet.vectorMap && vectorBackendOpen;
 }
 
+/**
+ * @brief Decides whether the 3D view applies and schedules a sky repaint when it starts.
+ */
 void Maps::update3DCache()
 {
     const bool was3D = use3DCache;
@@ -3798,6 +3812,12 @@ static int16_t getLODThreshold(uint8_t zoom)
     return (zoom <= 12) ? 3 : (zoom <= 14) ? 2 : 1;
 }
 
+/**
+ * @brief Minimum polygon area drawn at a zoom level.
+ *
+ * @param zoom Zoom level.
+ * @return Area threshold, 0 to draw everything.
+ */
 static uint32_t getPolygonAreaCullThreshold(uint8_t zoom)
 {
     if (zoom <= 12)
@@ -4619,9 +4639,7 @@ void Maps::renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing
     }
     
     if (ref.coordCount * 2 > decodedCoords.capacity())
-    {
         return;
-    }
     int16_t* coords = decodedCoords.data();
     uint8_t* p = ref.ptr;
     int32_t curX = 0;
@@ -4714,9 +4732,7 @@ void Maps::renderVectorPolygon(const FeatureRef& ref, MapCanvas& map)
         return;
 
     if (ref.coordCount * 2 > decodedCoords.capacity())
-    {
         return;
-    }
     const int16_t surfaceW = (int16_t)map.width();
     const int16_t surfaceH = (int16_t)map.height();
     int16_t* coords = decodedCoords.data();
@@ -4781,9 +4797,7 @@ void Maps::renderVectorPolygon(const FeatureRef& ref, MapCanvas& map)
     }
 
     if (ref.coordCount > projBuf32X.capacity())
-    {
         return;
-    }
     int minPx = INT_MAX;
     int maxPx = INT_MIN;
     int minPy = INT_MAX;
@@ -5098,17 +5112,11 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
     if (tlX < 0 || tlY < 0)
-    {
         return false;
-    }
     if ((int32_t)tileX < tlX || (int32_t)tileX >= tlX + (int32_t)tilesGrid)
-    {
         return false;
-    }
     if ((int32_t)tileY < tlY || (int32_t)tileY >= tlY + (int32_t)tilesGrid)
-    {
         return false;
-    }
 
     const uint32_t rowY = (uint32_t)tileY;
 
@@ -5151,9 +5159,7 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     }
 
     if (cnt == 0)
-    {
         return false;
-    }
 
     for (int j = 0; j < cnt; j++)
     {

@@ -133,6 +133,13 @@ static bool bindDsiPanelBuffers()
     return true;
 }
 
+/**
+ * @brief Binds the LVGL draw buffers that match the rotation.
+ *
+ * @details Without rotation the panel framebuffers are used; otherwise two PSRAM buffers.
+ *
+ * @param rotation Display rotation.
+ */
 static void bindBuffersForRotation(lv_display_rotation_t rotation)
 {
     if (rotation == LV_DISPLAY_ROTATION_0)
@@ -199,7 +206,8 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
     static unsigned long lastTime = 0;
     
     // Variables for drag detection
-    static int16_t startX = -1, startY = -1;
+    static int16_t startX = -1;
+    static int16_t startY = -1;
     static bool isDrag = false;
     static float lastRotRedrawHeading = 0.0f;
     const int DRAG_THRESHOLD = 30; // Increased threshold to 30px

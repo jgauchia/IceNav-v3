@@ -27,6 +27,9 @@ static const char *CONN_HOSTNAME = "icenav";
 class ConnectivityS3 : public IConnectivity
 {
 public:
+    /**
+     * @brief Starts mDNS once WiFi is connected.
+     */
     void begin() override
     {
         if (WiFi.status() != WL_CONNECTED)
@@ -38,6 +41,11 @@ public:
             ESP_LOGI(CONN_TAG, "mDNS initialized");
     }
 
+    /**
+     * @brief Reports the WiFi link state.
+     *
+     * @return true when connected.
+     */
     bool isConnected() override
     {
         return WiFi.status() == WL_CONNECTED;

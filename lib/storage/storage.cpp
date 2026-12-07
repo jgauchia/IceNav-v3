@@ -34,6 +34,12 @@ Storage storage;
  */
 namespace 
 {
+	/**
+	 * @brief Formats a byte count with its unit.
+	 *
+	 * @param size Size in bytes.
+	 * @return Text with two decimals and unit.
+	 */
 	std::string formatSize(uint64_t size)
 	{
 		static const char *suffixes[] = {"B","KB","MB","GB","TB"};
@@ -655,6 +661,17 @@ bool Storage::rmdir(const char *path)
 	return res == 0;
 }
 
+/**
+ * @brief Reads a block from a file offset under the SD mutex.
+ *
+ * @details Buffers outside internal RAM are filled through the DMA bounce buffer.
+ *
+ * @param file Open file.
+ * @param offset Offset in bytes.
+ * @param buffer Destination buffer.
+ * @param size Bytes to read.
+ * @return Bytes read.
+ */
 size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
 {
     if (!file || !buffer)

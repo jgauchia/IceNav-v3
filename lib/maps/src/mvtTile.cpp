@@ -106,6 +106,14 @@ struct MvtStyleRule
     MvtKind kind;
 };
 
+/**
+ * @brief Packs an RGB888 color into RGB565.
+ *
+ * @param red Red component.
+ * @param green Green component.
+ * @param blue Blue component.
+ * @return RGB565 color.
+ */
 static constexpr uint16_t rgb565(uint8_t red, uint8_t green, uint8_t blue)
 {
     return (uint16_t)(((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3));

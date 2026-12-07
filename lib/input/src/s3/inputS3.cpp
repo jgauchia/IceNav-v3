@@ -25,6 +25,13 @@
 class InputS3 : public IInput
 {
 public:
+    /**
+     * @brief Reads the current touch points.
+     *
+     * @param points Output array.
+     * @param max Capacity of the array.
+     * @return Number of points reported by the panel.
+     */
     int readTouch(TouchPoint *points, uint8_t max) override
     {
         lgfx::touch_point_t raw[MAX_RAW_POINTS];

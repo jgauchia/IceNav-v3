@@ -275,7 +275,10 @@ void GpxLogger::writeTrkpt(float lat, float lon, int16_t alt, float speedKmh, co
     // snprintf replaces dtostrf(), which takes no destination size (a long value
     // used to run past these buffers) and pads with leading spaces that then had
     // to be trimmed back off. Same buffers, same output, bounded writes.
-    char latBuf[14], lonBuf[14], altBuf[12], spdBuf[10];
+    char latBuf[14];
+    char lonBuf[14];
+    char altBuf[12];
+    char spdBuf[10];
     snprintf(latBuf, sizeof(latBuf), "%.6f", lat);
     snprintf(lonBuf, sizeof(lonBuf), "%.6f", lon);
     snprintf(altBuf, sizeof(altBuf), "%.1f", (float)alt);

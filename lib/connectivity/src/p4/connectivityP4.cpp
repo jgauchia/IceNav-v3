@@ -32,11 +32,17 @@ static const char *CONN_HOSTNAME = "icenav";
 class ConnectivityP4 : public IConnectivity
 {
 public:
+    /**
+     * @brief Assigns the SDIO pins that link the P4 with the C6 radio.
+     */
     void setPins() override
     {
         WiFi.setPins(C6_SDIO_CLK, C6_SDIO_CMD, C6_SDIO_D0, C6_SDIO_D1, C6_SDIO_D2, C6_SDIO_D3, C6_SDIO_RST);
     }
 
+    /**
+     * @brief Starts mDNS once WiFi is connected.
+     */
     void begin() override
     {
         if (WiFi.status() != WL_CONNECTED)
@@ -48,6 +54,11 @@ public:
             ESP_LOGI(CONN_TAG, "mDNS initialized");
     }
 
+    /**
+     * @brief Reports the WiFi link state.
+     *
+     * @return true when connected.
+     */
     bool isConnected() override
     {
         return WiFi.status() == WL_CONNECTED;
