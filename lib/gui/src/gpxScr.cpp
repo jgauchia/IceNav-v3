@@ -48,6 +48,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
 
         if (loadWpt.lat != 0 && loadWpt.lon != 0)
         {
+            xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
             isTrackLoaded = false;
             navCtx.trackData.clear();
             navCtx.trackData.shrink_to_fit();
@@ -56,6 +57,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
             lv_subject_set_int(&subject_climb_active, 0);
             navCtx.navState = NavState{};
             resetNavigationUI();
+            xSemaphoreGive(navCtx.routeMutex);
             mapView.redrawTrack();
 
             lv_obj_remove_flag(navTile, LV_OBJ_FLAG_HIDDEN);
@@ -89,6 +91,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
 
     if (gpxTrack)
     {
+        xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
         isTrackLoaded = false;
         navCtx.wptNavActive.store(false);
         navCtx.trackData.clear();
@@ -171,6 +174,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
             navCtx.trkNavActive.store(false);
         }
         isTrackLoaded = !navCtx.trackData.empty();
+        xSemaphoreGive(navCtx.routeMutex);
         if (isTrackLoaded && mapSet.vectorMap)
             lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);

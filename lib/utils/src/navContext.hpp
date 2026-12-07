@@ -19,8 +19,8 @@
  * @brief Shared navigation state aggregate
  *
  * @details Groups the loaded track, its spatial index, detected turn points, climb profile,
- *          navigation progress and A* routing request state. routeMutex protects trackData
- *          and its derived members while the router task swaps in a new route.
+ *          navigation progress and A* routing request state. Writing trackData or its derived
+ *          members takes lvgl_mutex and routeMutex; reading takes either. Order: lvgl, map, route.
  */
 struct NavContext
 {
@@ -35,7 +35,7 @@ struct NavContext
     std::atomic<bool> wptNavActive {false};     /**< Waypoint navigation active: auto-reroute on deviation applies only to routed waypoint destinations */
     std::atomic<bool> trkNavActive {false};     /**< GPX track navigation active: a sustained deviation triggers an automatic rejoin to the nearest track point */
     int trackGpxStart = 0;                  /**< Index of the first GPX track point inside trackData (earlier points belong to the approach route) */
-    SemaphoreHandle_t routeMutex = nullptr; /**< Mutex protecting trackData during route updates */
+    SemaphoreHandle_t routeMutex = nullptr; /**< Track data lock for readers and writers */
 };
 
 extern NavContext navCtx;

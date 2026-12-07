@@ -653,8 +653,12 @@ uint8_t Maps::trackWidthPx() const
 template <typename BeginFn, typename EndFn, typename SegmentFn>
 void Maps::forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment)
 {
+    xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
     if (navCtx.trackData.size() < 2)
+    {
+        xSemaphoreGive(navCtx.routeMutex);
         return;
+    }
 
     tileBounds viewBounds;
     const bool haveBounds = trackViewBounds(viewBounds);
@@ -705,6 +709,7 @@ void Maps::forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment)
     }
 
     end();
+    xSemaphoreGive(navCtx.routeMutex);
 }
 
 /**
