@@ -254,7 +254,7 @@ void gpxListEvent(lv_event_t *event)
         if (row != 0)
         {
             const char *sel = lv_table_get_cell_value(obj, row, col);
-            const char *gpxName = (strlen(sel) > 6) ? sel + 6 : sel;
+            const char *gpxName = (strlen(sel) >= 6) ? sel + 6 : sel;
             const char *gpxFile = lv_table_get_cell_value(obj, row, col + 1);
 
             if (gpxWaypoint)

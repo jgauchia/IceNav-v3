@@ -135,7 +135,7 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         else if (element)
         {
             tinyxml2::XMLElement* childElement = tagElement->FirstChildElement(element);
-            if (childElement && childElement->GetText() && oldValueStr == childElement->GetText())
+            if (childElement && oldValueStr == (childElement->GetText() ? childElement->GetText() : ""))
             {
                 childElement->SetText(newValueStr.c_str());
                 result = doc.SaveFile(filePath.c_str());
