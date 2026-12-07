@@ -37,6 +37,27 @@ GPXParser::GPXParser() : filePath("") {}
 GPXParser::~GPXParser() {}
 
 /**
+ * @brief Decodes the XML entities and CDATA of a raw element text.
+ *
+ * @details The list is built line by line, while waypoints are searched with
+ *          tinyxml2, so both must see the same name.
+ *
+ * @param raw Text found between the opening and closing tags.
+ * @return Decoded text, or the raw text when it is not valid XML.
+ */
+static std::string decodeXmlText(const std::string& raw)
+{
+    if (raw.find('&') == std::string::npos && raw.find("<![CDATA[") == std::string::npos)
+        return raw;
+    tinyxml2::XMLDocument doc;
+    const std::string wrapped = "<t>" + raw + "</t>";
+    if (doc.Parse(wrapped.c_str()) != tinyxml2::XML_SUCCESS)
+        return raw;
+    const char* text = doc.RootElement()->GetText();
+    return text ? text : "";
+}
+
+/**
  * @brief Retrieve tag elements value list from all GPX files in a folder.
  *
  * @param tag XML tag (e.g., "wpt").
@@ -72,6 +93,7 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                     std::string startTag = "<" + std::string(tag);
                     std::string searchElement = "<" + std::string(element) + ">";
                     std::string endElement = "</" + std::string(element) + ">";
+                    std::string emptyElement = "<" + std::string(element) + "/>";
                     bool inTargetTag = false;
 
                     while (fgets(line, sizeof(line), file))
@@ -84,6 +106,12 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                                 inTargetTag = true;
                         }
 
+                        if (inTargetTag && strstr(line, emptyElement.c_str()))
+                        {
+                            elementValue.push_back("");
+                            inTargetTag = false;
+                        }
+
                         if (inTargetTag)
                         {
                             char* s = strstr(line, searchElement.c_str());
@@ -93,7 +121,7 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                                 char* e = strstr(s, endElement.c_str());
                                 if (e)
                                 {
-                                    elementValue.push_back(std::string(s, e - s));
+                                    elementValue.push_back(decodeXmlText(std::string(s, e - s)));
                                     inTargetTag = false; // Reset for next tag occurrence
                                 }
                             }
@@ -133,7 +161,10 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
     for (tinyxml2::XMLElement* Tag = root->FirstChildElement(tag); Tag != nullptr; Tag = Tag->NextSiblingElement(tag))
     {
         tinyxml2::XMLElement* nameElement = Tag->FirstChildElement(gpxNameElem);
-        if (nameElement && nameElement->GetText() && strcmp(nameElement->GetText(), name) == 0)
+        if (!nameElement)
+            continue;
+        const char* text = nameElement->GetText() ? nameElement->GetText() : "";
+        if (strcmp(text, name) == 0)
         {
             root->DeleteChild(Tag);
             if (doc.SaveFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
