@@ -58,14 +58,6 @@ bool RouteReader::load(const char* path)
     // Data block starts immediately after header + index.
     dataBaseOffset = sizeof(RouteFileHeader) + hdr.cell_count * sizeof(CellIndexEntry);
 
-    nodeCount = 0;
-    for (const auto& c : cellIndex)
-    {
-        uint32_t end = c.node_offset + c.node_count;
-        if (end > nodeCount)
-            nodeCount = end;
-    }
-
     // Global edge base per cell (cumulative edge_count) — used to map a cell-local
     // edge to its global index for turn restrictions.
     cellEdgeBase.assign(hdr.cell_count, 0);
@@ -224,18 +216,16 @@ RouteReader::PageData* RouteReader::fetchPage(uint32_t cellIdx) const
     size_t nodeBytes = c.node_count * sizeof(RouteNode);
     size_t edgeBytes = c.edge_count * sizeof(RouteEdge);
     size_t needed    = nodeBytes + edgeBytes;
-    size_t avail     = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
 
     if (pageCache.size() >= PAGE_CACHE_MAX)
         evictLRU();
 
-    // Re-check PSRAM after potential eviction
-    avail = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    // Checked after the potential eviction
+    size_t avail = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     if (needed + (64 * 1024) > avail)
         return nullptr;
 
     PageData page;
-    page.cellIdx  = cellIdx;
     page.lruStamp = ++lruClock;
 
     try
@@ -523,6 +513,5 @@ void RouteReader::unload()
     pageCache.clear();
     lruClock          = 0;
     dataBaseOffset    = 0;
-    nodeCount        = 0;
     loaded            = false;
 }

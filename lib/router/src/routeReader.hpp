@@ -44,7 +44,6 @@ private:
     {
         std::vector<RouteNode, PsramAllocator<RouteNode>> nodes;
         std::vector<RouteEdge, PsramAllocator<RouteEdge>> edges;
-        uint32_t cellIdx;       // index into cellIndex
         uint32_t lruStamp;      // incremented on each access
     };
 
@@ -60,7 +59,6 @@ private:
 
     mutable FILE*   file               = nullptr;
     uint32_t        dataBaseOffset     = 0;  // byte offset in file where cell data blocks start
-    uint32_t        nodeCount         = 0;
     bool            loaded             = false;
 
     // Returns cell index for the global node gi, or UINT32_MAX if not found.
