@@ -22,6 +22,8 @@ Router router;
  * Finds the nearest graph node to each coordinate, runs A*, and returns
  * the resulting TrackVector.
  *
+ * @details Called from the GUI task and from navTask, so calls are serialised.
+ *
  * @param src_lat   Source latitude in degrees
  * @param src_lon   Source longitude in degrees
  * @param dst_lat   Destination latitude in degrees
@@ -33,6 +35,9 @@ RouterResult Router::route(float src_lat, float src_lon,
                            float dst_lat, float dst_lon,
                            TrackVector& out_track)
 {
+    // lock_guard also releases the lock when a std::bad_alloc unwinds
+    const std::lock_guard<std::mutex> lock(routeLock);
+
     int64_t t_start = esp_timer_get_time();
 
     if (!loader.isLoaded())
