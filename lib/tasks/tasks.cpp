@@ -490,7 +490,7 @@ void sensorTask(void *pvParameters)
 /**
  * @brief Initialize sensor processing task
  *
- * @details Creates and starts the sensor task on core 0 with 3KB stack and priority 1.
+ * @details Creates and starts the sensor task on core 0 with 4KB stack and priority 1.
  */
 void initSensorTask()
 {
@@ -529,7 +529,7 @@ void guiTask(void *pvParameters)
 /**
  * @brief Initialize GUI management task
  *
- * @details Creates and starts the GUI task on core 1 with 9.5KB stack and priority 3.
+ * @details Creates and starts the GUI task on core 1 with 12KB stack and priority 3.
  *          This ensures that UI updates and touch events are processed with the
  *          highest application priority.
  */
@@ -877,7 +877,7 @@ void navTask(void *pvParameters)
 /**
  * @brief Initialize navigation task
  *
- * @details Creates and starts the nav task on core 1 with 3KB stack and priority 1.
+ * @details Creates and starts the nav task on core 1 with 6KB stack and priority 2.
  */
 void initNavTask()
 {

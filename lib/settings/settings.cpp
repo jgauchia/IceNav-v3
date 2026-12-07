@@ -211,8 +211,6 @@ void saveGPSUpdateRate(uint16_t gpsUpdateRate)
  */
 void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY)
 {
-    const char *strX = "X";
-    const char *strY = "Y";
     char widgetX[30];
     char widgetY[30];
     snprintf(widgetX, sizeof(widgetX), "%sX", widget);

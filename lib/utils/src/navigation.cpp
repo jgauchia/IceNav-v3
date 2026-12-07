@@ -211,10 +211,6 @@ int findNextValidTurn(const TrackVector& track, const std::vector<TurnPoint>& tu
 }
 
 /**
- * @brief Updates turn-by-turn navigation status and on-screen instructions.
-
-
-/**
  * @brief Calculates the closest point on a line segment to a given point.
  *
  * @details Projects the user coordinates onto the segment formed by two track points (A and B).
