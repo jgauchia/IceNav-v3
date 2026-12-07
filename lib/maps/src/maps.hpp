@@ -348,6 +348,7 @@ private:
     template <typename VisitFn>
     void forEachTileLabel(VisitFn visit);
     bool labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) const;
+    bool measureTileLabel(TileLabel& label, int& tw, int& th);
     bool ensureLabelSprite();
     uint8_t trackWidthPx() const;
     template <typename BeginFn, typename EndFn, typename SegmentFn>
@@ -384,6 +385,7 @@ private:
     bool renderWorkPending() const;
     void restartRenderPass(bool zoomChanged);
     bool drainPendingTiles();
+    void updateRasterBounds(int32_t tlX, int32_t tlY);
     void publishRasterFrame();
     void prepareVectorFrame();
     void closeVectorPass(int64_t passStartUs);
@@ -404,6 +406,7 @@ private:
     bool stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     void composeTileViewport();
     void composeTileRotated(const ViewXform& view);
+    uint16_t resolveMapHeading(uint16_t gpsHeading);
     bool buildViewXform(ViewXform& view);
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;
     bool prefetchRotatedTile(const ViewXform& view);
@@ -413,6 +416,10 @@ private:
     bool tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
     uint8_t* claimCacheBuffer(size_t neededSize, size_t& outCapacity);
+    bool evictCacheEntry();
+    uint8_t* allocCacheBuffer(size_t tileSize, size_t& outCapacity);
+    void storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity);
+    bool resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY);
     void prefetchNextTile();
     void decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW = 0, int16_t clipH = 0);
     static void drawThickLine(MapCanvas& map, int16_t x0, int16_t y0,

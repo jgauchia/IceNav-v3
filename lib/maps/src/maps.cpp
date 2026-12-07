@@ -1304,14 +1304,13 @@ bool Maps::drainPendingTiles()
 }
 
 /**
- * @brief Publishes the bounds and the destination of the raster pass.
+ * @brief Sets the geographic bounds of the raster grid and places the destination on it.
  *
- * @details Closes the pass too; the caller still owns the mutex.
+ * @param tlX Tile column of the top-left corner.
+ * @param tlY Tile row of the top-left corner.
  */
-void Maps::publishRasterFrame()
+void Maps::updateRasterBounds(int32_t tlX, int32_t tlY)
 {
-    const int32_t tlX = (int32_t)mapTlX;
-    const int32_t tlY = (int32_t)mapTlY;
     totalBounds = getTileBounds((uint32_t)tlX, (uint32_t)tlY, zoomLevel);
     const tileBounds brBounds = getTileBounds((uint32_t)(tlX + tilesGrid - 1),
                                               (uint32_t)(tlY + tilesGrid - 1), zoomLevel);
@@ -1331,6 +1330,18 @@ void Maps::publishRasterFrame()
         wptPosX = -1;
         wptPosY = -1;
     }
+}
+
+/**
+ * @brief Publishes the bounds and the destination of the raster pass.
+ *
+ * @details Closes the pass too; the caller still owns the mutex.
+ */
+void Maps::publishRasterFrame()
+{
+    const int32_t tlX = (int32_t)mapTlX;
+    const int32_t tlY = (int32_t)mapTlY;
+    updateRasterBounds(tlX, tlY);
 
     displayOffsetX = offsetX;
     displayOffsetY = offsetY;
@@ -1398,6 +1409,40 @@ void Maps::closeVectorPass(int64_t passStartUs)
 }
 
 /**
+ * @brief Gets the movement direction and the tile it starts from, for the prefetch.
+ *
+ * @param dirTileX    Direction along the tile columns.
+ * @param dirTileY    Direction along the tile rows.
+ * @param centerTileX Column of the centre tile.
+ * @param centerTileY Row of the centre tile.
+ * @return False when neither the GPS nor the drag moves fast enough.
+ */
+bool Maps::resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY)
+{
+    if (followGps)
+    {
+        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
+        if (gpsSnap.speed < PREFETCH_MIN_SPEED_KMH)
+            return false;
+        const float rad = gpsSnap.heading * (float)M_PI / 180.0f;
+        dirTileX = sinf(rad);
+        dirTileY = -cosf(rad);
+        centerTileX = lon2tilex(gpsSnap.longitude, zoomLevel);
+        centerTileY = lat2tiley(gpsSnap.latitude, zoomLevel);
+    }
+    else
+    {
+        if (fabsf(velocityX) < PREFETCH_MIN_DRAG_VELOCITY && fabsf(velocityY) < PREFETCH_MIN_DRAG_VELOCITY)
+            return false;
+        dirTileX = velocityX;
+        dirTileY = velocityY;
+        centerTileX = currentMapTile.tilex;
+        centerTileY = currentMapTile.tiley;
+    }
+    return true;
+}
+
+/**
  * @brief Predictively preloads vector tiles while the render task is idle.
  *
  * @details Runs only when the pending queue is empty (no active render). On ESP32-P4 it
@@ -1427,26 +1472,8 @@ void Maps::prefetchNextTile()
     uint32_t centerTileX;
     uint32_t centerTileY;
 
-    if (Maps::followGps)
-    {
-        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-        if (gpsSnap.speed < PREFETCH_MIN_SPEED_KMH)
-            return;
-        const float rad = gpsSnap.heading * (float)M_PI / 180.0f;
-        dirTileX = sinf(rad);
-        dirTileY = -cosf(rad);
-        centerTileX = lon2tilex(gpsSnap.longitude, zoomLevel);
-        centerTileY = lat2tiley(gpsSnap.latitude, zoomLevel);
-    }
-    else
-    {
-        if (fabsf(velocityX) < PREFETCH_MIN_DRAG_VELOCITY && fabsf(velocityY) < PREFETCH_MIN_DRAG_VELOCITY)
-            return;
-        dirTileX = velocityX;
-        dirTileY = velocityY;
-        centerTileX = currentMapTile.tilex;
-        centerTileY = currentMapTile.tiley;
-    }
+    if (!resolveMoveDirection(dirTileX, dirTileY, centerTileX, centerTileY))
+        return;
 
     uint8_t dirSector = 0;
     const float absDirX = fabsf(dirTileX);
@@ -1982,6 +2009,31 @@ bool Maps::stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 }
 
 /**
+ * @brief Picks the heading that rotates the map.
+ *
+ * @param gpsHeading Course over ground from the GPS.
+ * @return Compass heading when its compensation is enabled, otherwise the GPS one.
+ */
+uint16_t Maps::resolveMapHeading(uint16_t gpsHeading)
+{
+    uint16_t mapHeading = 0;
+    #ifdef ENABLE_COMPASS
+    {
+        int sensorHeading = 0;
+        if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, pdMS_TO_TICKS(5)) == pdTRUE)
+        {
+            sensorHeading = globalSensorData.heading;
+            xSemaphoreGive(sensorMutex);
+        }
+        mapHeading = mapSet.mapRotationComp ? (uint16_t)sensorHeading : gpsHeading;
+    }
+    #else
+        mapHeading = gpsHeading;
+    #endif
+    return mapHeading;
+}
+
+/**
  * @brief Builds the grid-to-window mapping the tile composition paints with.
  *
  * @details One builder for the paint and for the prefetch: if they disagree on which tiles
@@ -2006,20 +2058,7 @@ bool Maps::buildViewXform(ViewXform& view)
     if (followGps)
     {
         const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-        uint16_t mapHeading = 0;
-        #ifdef ENABLE_COMPASS
-        {
-            int sensorHeading = 0;
-            if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, pdMS_TO_TICKS(5)) == pdTRUE)
-            {
-                sensorHeading = globalSensorData.heading;
-                xSemaphoreGive(sensorMutex);
-            }
-            mapHeading = mapSet.mapRotationComp ? (uint16_t)sensorHeading : gpsSnap.heading;
-        }
-        #else
-            mapHeading = gpsSnap.heading;
-        #endif
+        uint16_t mapHeading = resolveMapHeading(gpsSnap.heading);
         navArrowPosition = gpsGridPosition(gpsSnap.longitude, gpsSnap.latitude);
         view.pivX = (float)navArrowPosition.posX;
         view.pivY = (float)navArrowPosition.posY;
@@ -2160,6 +2199,31 @@ bool Maps::labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH)
 }
 
 /**
+ * @brief Measures a tile label, keeping the size in the label for later passes.
+ *
+ * @param label Label to measure; the sprite text size must already be set.
+ * @param tw    Text width in pixels.
+ * @param th    Text height in pixels.
+ * @return True when the label has a drawable size.
+ */
+bool Maps::measureTileLabel(TileLabel& label, int& tw, int& th)
+{
+    tw = label.textW;
+    th = label.textH;
+    if (tw == 0)
+    {
+        tw = mapSprite.textWidth(label.text);
+        th = mapSprite.fontHeight();
+        if (tw > 0 && th > 0)
+        {
+            label.textW = (uint16_t)tw;
+            label.textH = (uint16_t)th;
+        }
+    }
+    return tw > 0 && th > 0;
+}
+
+/**
  * @brief Draws the labels of the visible tiles over the map, skipping overlaps.
  *
  * @param view View transform applied to the label positions.
@@ -2189,19 +2253,9 @@ void Maps::drawTileLabels(const ViewXform& view)
 
         const float scale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
         mapSprite.setTextSize(scale);
-        int tw = label.textW;
-        int th = label.textH;
-        if (tw == 0)
-        {
-            tw = mapSprite.textWidth(label.text);
-            th = mapSprite.fontHeight();
-            if (tw > 0 && th > 0)
-            {
-                label.textW = (uint16_t)tw;
-                label.textH = (uint16_t)th;
-            }
-        }
-        if (tw <= 0 || th <= 0)
+        int tw = 0;
+        int th = 0;
+        if (!measureTileLabel(label, tw, th))
             return;
 
         const bool rotated = view.rotate && ensureLabelSprite() &&
@@ -2553,26 +2607,8 @@ void Maps::prefetchTile()
     uint32_t centerTileX;
     uint32_t centerTileY;
 
-    if (Maps::followGps)
-    {
-        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-        if (gpsSnap.speed < PREFETCH_MIN_SPEED_KMH)
-            return;
-        const float rad = gpsSnap.heading * (float)M_PI / 180.0f;
-        dirTileX = sinf(rad);
-        dirTileY = -cosf(rad);
-        centerTileX = lon2tilex(gpsSnap.longitude, zoomLevel);
-        centerTileY = lat2tiley(gpsSnap.latitude, zoomLevel);
-    }
-    else
-    {
-        if (fabsf(velocityX) < PREFETCH_MIN_DRAG_VELOCITY && fabsf(velocityY) < PREFETCH_MIN_DRAG_VELOCITY)
-            return;
-        dirTileX = velocityX;
-        dirTileY = velocityY;
-        centerTileX = currentMapTile.tilex;
-        centerTileY = currentMapTile.tiley;
-    }
+    if (!resolveMoveDirection(dirTileX, dirTileY, centerTileX, centerTileY))
+        return;
 
     const int32_t radius = (int32_t)tilesGrid / 2 + 1;
     const int32_t stepX = (dirTileX > 0.0f) ? radius : ((dirTileX < 0.0f) ? -radius : 0);
@@ -2616,20 +2652,7 @@ void Maps::composeMap()
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
 
-    uint16_t mapHeading = 0;
-    #ifdef ENABLE_COMPASS
-    {
-        int sensorHeading = 0;
-        if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, pdMS_TO_TICKS(5)) == pdTRUE)
-        {
-            sensorHeading = globalSensorData.heading;
-            xSemaphoreGive(sensorMutex);
-        }
-        mapHeading = mapSet.mapRotationComp ? (uint16_t)sensorHeading : gpsSnap.heading;
-    }
-    #else
-        mapHeading = gpsSnap.heading;
-    #endif
+    uint16_t mapHeading = resolveMapHeading(gpsSnap.heading);
 
     Maps::navArrowPosition = Maps::gpsGridPosition(gpsSnap.longitude, gpsSnap.latitude);
     apply3DPerspective(mapHeading);
@@ -2671,20 +2694,7 @@ void Maps::displayMap()
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
 
-    uint16_t mapHeading = 0;
-    #ifdef ENABLE_COMPASS
-    {
-        int sensorHeading = 0;
-        if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, pdMS_TO_TICKS(5)) == pdTRUE)
-        {
-            sensorHeading = globalSensorData.heading;
-            xSemaphoreGive(sensorMutex);
-        }
-        mapHeading = mapSet.mapRotationComp ? (uint16_t)sensorHeading : gpsSnap.heading;
-    }
-    #else
-        mapHeading = gpsSnap.heading;
-    #endif
+    uint16_t mapHeading = resolveMapHeading(gpsSnap.heading);
 
     const float lat = gpsSnap.latitude;
     const float lon = gpsSnap.longitude;
@@ -3280,19 +3290,9 @@ void Maps::draw3DTileLabels(const P3DView& view)
 
         const float textScale = (label.width == 0) ? 1.0f : (label.width == 1) ? 1.2f : 1.5f;
         mapSprite.setTextSize(textScale);
-        int tw = label.textW;
-        int th = label.textH;
-        if (tw == 0)
-        {
-            tw = mapSprite.textWidth(label.text);
-            th = mapSprite.fontHeight();
-            if (tw > 0 && th > 0)
-            {
-                label.textW = (uint16_t)tw;
-                label.textH = (uint16_t)th;
-            }
-        }
-        if (tw <= 0 || th <= 0)
+        int tw = 0;
+        int th = 0;
+        if (!measureTileLabel(label, tw, th))
             return;
 
         const int16_t boxX = (int16_t)(vx - tw / 2);
@@ -3775,24 +3775,7 @@ void Maps::preloadTiles(int8_t dirX, int8_t dirY)
         }
     }
 
-    Maps::totalBounds = getTileBounds((uint32_t)tlX, (uint32_t)tlY, Maps::zoomLevel);
-    const tileBounds brBounds = getTileBounds((uint32_t)(tlX + tilesGrid - 1), (uint32_t)(tlY + tilesGrid - 1), Maps::zoomLevel);
-    if (brBounds.lat_min < totalBounds.lat_min)
-        totalBounds.lat_min = brBounds.lat_min;
-    if (brBounds.lat_max > totalBounds.lat_max)
-        totalBounds.lat_max = brBounds.lat_max;
-    if (brBounds.lon_min < totalBounds.lon_min)
-        totalBounds.lon_min = brBounds.lon_min;
-    if (brBounds.lon_max > totalBounds.lon_max)
-        totalBounds.lon_max = brBounds.lon_max;
-
-    if (Maps::isMapFound && Maps::isCoordInBounds(Maps::destLat, Maps::destLon, Maps::totalBounds))
-        Maps::coords2map(Maps::destLat, Maps::destLon, Maps::totalBounds, &wptPosX, &wptPosY);
-    else
-    {
-        Maps::wptPosX = -1;
-        Maps::wptPosY = -1;
-    }
+    updateRasterBounds(tlX, tlY);
 
     redrawMap = true;
     xEventGroupSetBits(mapEventGroup, MAP_EVENT_DONE);
@@ -5008,7 +4991,7 @@ bool Maps::renderVectorViewport(float centerLat, float centerLon, uint8_t zoom)
  *
  * @details On a cache hit, updates lastAccess and pins the entry. On a miss, opens
  *          the zoom-level pack, reads the tile into PSRAM, takes a buffer with
- *          claimCacheBuffer() and inserts the new entry. Only the native pack backend
+ *          allocCacheBuffer() and inserts the new entry. Only the native pack backend
  *          reaches this path: the MVT one reads each tile through loadMvtTile().
  *
  * @param tileX      Global X tile index.
@@ -5058,15 +5041,9 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         return nullptr;
 
     size_t capacity = 0;
-    const size_t bufferSize = cacheBufferClass(size);
-    uint8_t* data = claimCacheBuffer(bufferSize, capacity);
+    uint8_t* data = allocCacheBuffer(size, capacity);
     if (!data)
-    {
-        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
-        if (!data)
-            return nullptr;
-        capacity = bufferSize;
-    }
+        return nullptr;
 
     if (storage.seekAndReadDirect(VectMapReader::packFile, offset, data, size) != size)
     {
@@ -5074,22 +5051,7 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         return nullptr;
     }
 
-    if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
-    {
-        int lru = -1;
-        for (int i = 0; i < (int)vectorCache.size(); i++)
-        {
-            if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
-                lru = i;
-        }
-        if (lru != -1)
-        {
-            bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
-            vectorCache.erase(vectorCache.begin() + lru);
-        }
-    }
-
-    vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0, capacity});
+    storeCacheEntry(data, size, tileHash, capacity);
     outDataSize = size;
     return data;
 }
@@ -5164,16 +5126,10 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     for (int j = 0; j < cnt; j++)
     {
         const size_t tileSize = cells[j].size;
-        const size_t bufferSize = cacheBufferClass(tileSize);
         size_t capacity = 0;
-        uint8_t* tileBuf = claimCacheBuffer(bufferSize, capacity);
+        uint8_t* tileBuf = allocCacheBuffer(tileSize, capacity);
         if (!tileBuf)
-        {
-            tileBuf = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
-            if (!tileBuf)
-                continue;
-            capacity = bufferSize;
-        }
+            continue;
 
         if (storage.seekAndReadDirect(VectMapReader::packFile, cells[j].offset, tileBuf, tileSize) != tileSize)
         {
@@ -5182,21 +5138,7 @@ bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
         }
 
         const uint64_t cellHash = tilePoolKeyOf(cells[j].x, rowY, zoom);
-        if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
-        {
-            int lru = -1;
-            for (int i = 0; i < (int)vectorCache.size(); i++)
-            {
-                if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
-                    lru = i;
-            }
-            if (lru != -1)
-            {
-                bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
-                vectorCache.erase(vectorCache.begin() + lru);
-            }
-        }
-        vectorCache.push_back({tileBuf, tileSize, cellHash, ++cacheCounter, true, 0, capacity});
+        storeCacheEntry(tileBuf, tileSize, cellHash, capacity);
     }
 
     return true;
@@ -5240,23 +5182,66 @@ uint8_t* Maps::acquireCacheBuffer(size_t neededSize, size_t& outCapacity)
 uint8_t* Maps::claimCacheBuffer(size_t neededSize, size_t& outCapacity)
 {
     uint8_t* data = acquireCacheBuffer(neededSize, outCapacity);
-    while (data == nullptr)
-    {
-        int lru = -1;
-        for (int i = 0; i < (int)vectorCache.size(); i++)
-        {
-            if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
-                lru = i;
-        }
-        if (lru == -1)
-            break;
-
-        bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
-        vectorCache.erase(vectorCache.begin() + lru);
+    while (data == nullptr && evictCacheEntry())
         data = acquireCacheBuffer(neededSize, outCapacity);
-    }
 
     return data;
+}
+
+/**
+ * @brief Drops the least recently used unpinned tile and returns its buffer to the free list.
+ *
+ * @return False when every entry is pinned.
+ */
+bool Maps::evictCacheEntry()
+{
+    int lru = -1;
+    for (int i = 0; i < (int)vectorCache.size(); i++)
+    {
+        if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
+            lru = i;
+    }
+    if (lru == -1)
+        return false;
+
+    bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
+    vectorCache.erase(vectorCache.begin() + lru);
+    return true;
+}
+
+/**
+ * @brief Gets a tile buffer from the free list or, failing that, from PSRAM.
+ *
+ * @param tileSize    Bytes of the tile.
+ * @param outCapacity Capacity of the returned buffer in bytes.
+ * @return Buffer pointer, or nullptr when PSRAM is exhausted.
+ */
+uint8_t* Maps::allocCacheBuffer(size_t tileSize, size_t& outCapacity)
+{
+    const size_t bufferSize = cacheBufferClass(tileSize);
+    uint8_t* data = claimCacheBuffer(bufferSize, outCapacity);
+    if (!data)
+    {
+        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
+        if (data)
+            outCapacity = bufferSize;
+    }
+    return data;
+}
+
+/**
+ * @brief Adds a pinned tile to the vector cache, evicting one first when it is full.
+ *
+ * @param data     Tile buffer.
+ * @param size     Bytes of the tile.
+ * @param tileHash Key of the tile.
+ * @param capacity Capacity of the buffer in bytes.
+ */
+void Maps::storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity)
+{
+    if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
+        evictCacheEntry();
+    vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0, capacity});
 }
 
 /**
