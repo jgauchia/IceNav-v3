@@ -59,13 +59,13 @@ static_assert(sizeof(RouteNode) == 8, "RouteNode size mismatch");
 
 // Rebuild absolute degrees from cell SW corner (lat_e4/lon_e4) + node offset.
 // Matches the generator's quantization: offset 0 = cell centre, 1 step ≈ 0.085 m.
-static inline float nodeLatDeg(int32_t cell_lat_e4, int16_t lat_off)
+static inline float nodeLatDeg(int32_t cellLatE4, int16_t latOff)
 {
-    return (cell_lat_e4 + 250) / 10000.0f + lat_off * (0.05f / 65536.0f);
+    return (cellLatE4 + 250) / 10000.0f + latOff * (0.05f / 65536.0f);
 }
-static inline float nodeLonDeg(int32_t cell_lon_e4, int16_t lon_off)
+static inline float nodeLonDeg(int32_t cellLonE4, int16_t lonOff)
 {
-    return (cell_lon_e4 + 250) / 10000.0f + lon_off * (0.05f / 65536.0f);
+    return (cellLonE4 + 250) / 10000.0f + lonOff * (0.05f / 65536.0f);
 }
 
 struct RouteEdge

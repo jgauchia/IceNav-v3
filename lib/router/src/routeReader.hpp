@@ -29,23 +29,23 @@ public:
     bool     isLoaded() const { return loaded; }
 
     uint32_t nearestNode(float lat, float lon) const;
-    bool     getNode(uint32_t gi, RouteNode& out_node) const;
+    bool     getNode(uint32_t gi, RouteNode& outNode) const;
     bool     getNodeCoords(uint32_t gi, float& lat, float& lon) const;
     bool     getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) const;
     void     preloadPoint(float lat, float lon) const;
 
     // Turn restrictions (global edge index space).
-    uint32_t edgeGlobalOffset(uint32_t cell_idx, uint32_t rel_edge) const;
-    uint32_t edgeGlobalForNode(uint32_t gi, uint32_t rel_edge) const;
-    bool     isTurnForbidden(uint32_t via_node, uint32_t in_edge, uint32_t out_edge) const;
+    uint32_t edgeGlobalOffset(uint32_t cellIdx, uint32_t relEdge) const;
+    uint32_t edgeGlobalForNode(uint32_t gi, uint32_t relEdge) const;
+    bool     isTurnForbidden(uint32_t viaNode, uint32_t inEdge, uint32_t outEdge) const;
 
 private:
     struct PageData
     {
         std::vector<RouteNode, PsramAllocator<RouteNode>> nodes;
         std::vector<RouteEdge, PsramAllocator<RouteEdge>> edges;
-        uint32_t cell_idx;      // index into cellIndex
-        uint32_t lru_stamp;     // incremented on each access
+        uint32_t cellIdx;       // index into cellIndex
+        uint32_t lruStamp;      // incremented on each access
     };
 
     using PageMap = std::unordered_map<uint32_t, PageData,
@@ -56,18 +56,18 @@ private:
     std::vector<TurnRestriction> turnRestrictions;
     std::vector<uint32_t>       cellEdgeBase;   // global edge index base per cell
     mutable PageMap             pageCache;
-    mutable uint32_t            lru_clock = 0;
+    mutable uint32_t            lruClock = 0;
 
     mutable FILE*   file               = nullptr;
-    uint32_t        data_base_offset   = 0;   // byte offset in file where cell data blocks start
+    uint32_t        dataBaseOffset     = 0;  // byte offset in file where cell data blocks start
     uint32_t        nodeCount         = 0;
     bool            loaded             = false;
 
     // Returns cell index for the global node gi, or UINT32_MAX if not found.
     uint32_t cellForNode(uint32_t gi) const;
 
-    // Ensures the page for cell_idx is loaded in pageCache. Returns pointer or nullptr.
-    PageData* fetchPage(uint32_t cell_idx) const;
+    // Ensures the page for cellIdx is loaded in pageCache. Returns pointer or nullptr.
+    PageData* fetchPage(uint32_t cellIdx) const;
 
     // Evict the least-recently-used page.
     void evictLRU() const;
