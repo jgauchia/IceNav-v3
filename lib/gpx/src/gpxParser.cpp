@@ -194,6 +194,23 @@ static char* copyElementText(const tinyxml2::XMLElement* element)
 }
 
 /**
+ * @brief Frees the strings of a waypoint filled by getWaypointInfo().
+ *
+ * @details Not for waypoints whose strings point to memory owned elsewhere.
+ *
+ * @param wp Waypoint to release, its string pointers are left null.
+ */
+void releaseWaypoint(wayPoint& wp)
+{
+    char** strings[] = {&wp.time, &wp.name, &wp.desc, &wp.src, &wp.sym, &wp.type};
+    for (char** text : strings)
+    {
+        free(*text);
+        *text = nullptr;
+    }
+}
+
+/**
  * @brief Retrieve waypoint details for a given name.
  *
  * @param name Waypoint name.

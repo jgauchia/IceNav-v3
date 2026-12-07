@@ -41,6 +41,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
     showMsg(LV_SYMBOL_DOWNLOAD, " Loading data...", false);
     if (gpxWaypoint)
     {
+        releaseWaypoint(loadWpt);
         loadWpt = gpx.getWaypointInfo(gpxName);
         LV_IMG_DECLARE(navup);
         lv_image_set_src(arrowNav, &navup);
@@ -194,6 +195,7 @@ static void handleGpxEdit(GPXParser &gpx, const char *gpxName)
 
     if (gpxWaypoint)
     {
+        releaseWaypoint(loadWpt);
         loadWpt = gpx.getWaypointInfo(gpxName);
         lv_textarea_set_text(gpxTagValue, loadWpt.name);
         lv_label_set_text_static(gpxTag, LV_SYMBOL_LEFT " Waypoint Name:");
@@ -205,6 +207,7 @@ static void handleGpxEdit(GPXParser &gpx, const char *gpxName)
 
     if (gpxTrack)
     {
+        releaseWaypoint(loadWpt);
         loadWpt.name = strdup(gpxName);
         lv_textarea_set_text(gpxTagValue, loadWpt.name);
         lv_label_set_text_static(gpxTag, LV_SYMBOL_LEFT " Track Name:");

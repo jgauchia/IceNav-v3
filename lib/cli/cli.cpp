@@ -388,7 +388,7 @@ void wcli_klist(char *args, Stream *response)
         String value = "";
         if (isDefined) 
             value = cfg.getValue(key);
-        response->printf("%11s \t%s \t%s \r\n", key, defined.c_str(), value.c_str());
+        response->printf("%11s \t%s \t%s \r\n", key.c_str(), defined.c_str(), value.c_str());
     }
 }
 
@@ -404,7 +404,7 @@ void wcli_kset(char *args, Stream *response)
     String key = operands.first();
     String v = operands.second();
     if (cfg.saveAuto(key,v))
-        response->printf("saved key %s\t: %s\r\n", key, v);
+        response->printf("saved key %s\t: %s\r\n", key.c_str(), v.c_str());
 }
 
 /**
