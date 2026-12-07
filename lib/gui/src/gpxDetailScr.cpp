@@ -28,6 +28,67 @@ lv_obj_t *labelLonValue;
 static bool isScreenRotated = false;
 
 /**
+ * @brief Restores the portrait orientation if the screen was rotated.
+ */
+static void restoreRotation()
+{
+#ifdef PANEL_BUS_DSI
+    if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90)
+        lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
+#else
+    if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_270)
+    {
+        display().setRotation(0);
+        lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
+    }
+#endif
+}
+
+/**
+ * @brief Leaves the GPX detail screen and goes back to the main screen.
+ */
+static void returnToMain()
+{
+    isMainScreen = true;
+    mapView.redrawMap = true;
+    gpxAction = WPT_NONE;
+    lv_refr_now(display_drv);
+    loadMainScreen();
+}
+
+/**
+ * @brief Adds or renames the GPX tag with the typed name and returns to the main screen.
+ */
+static void saveGpxName()
+{
+    createWptFile();
+    GPXParser gpx;
+    switch (gpxAction)
+    {
+        case WPT_ADD:
+            addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
+            if (strcmp(addWpt.name,"") != 0)
+            {
+                gpx.filePath = wptFile;
+                gpx.addWaypoint(addWpt);
+            }
+            break;
+        case GPX_EDIT:
+            char *newName = (char *)lv_textarea_get_text(gpxTagValue);
+            if (strcmp(loadWpt.name, newName) != 0)
+            {
+                gpx.filePath = gpxFileFolder;
+                if (gpxWaypoint)
+                    gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName);
+                if (gpxTrack)
+                    gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName);
+            }
+            break;
+    }
+    returnToMain();
+}
+
+/**
  * @brief GPX Detail Screen event handler. Handles key and ready/cancel events for adding or editing GPX waypoints.
  *
  * @param event LVGL event pointer.
@@ -40,108 +101,22 @@ static void gpxDetailScreenEvent(lv_event_t *event)
         if (code == LV_EVENT_KEY)
         {
             if (lv_indev_get_key(lv_indev_active()) == 13) // Enter Key
-            {    
-                createWptFile();
-                GPXParser gpx;
-                switch (gpxAction)
-                {
-                    case WPT_ADD:
-                        addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
-                        if (strcmp(addWpt.name,"") != 0)
-                        {
-                            gpx.filePath = wptFile;
-                            gpx.addWaypoint(addWpt);
-                        }
-                        break;
-                    case GPX_EDIT:
-                        char *newName = (char *)lv_textarea_get_text(gpxTagValue);
-                        if (strcmp(loadWpt.name, newName) != 0)
-                        {
-                            gpx.filePath = gpxFileFolder;
-                            if (gpxWaypoint)
-                                gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                            if (gpxTrack)
-                                gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                        }
-                    break;
-                }
-                isMainScreen = true;
-                mapView.redrawMap = true;
-                gpxAction = WPT_NONE;
-                lv_refr_now(display_drv);
-                loadMainScreen();
-            }
+                saveGpxName();
             if (lv_indev_get_key(lv_indev_active()) == 35) // # Key (ESCAPE)
-            { 
-                isMainScreen = true;
-                mapView.redrawMap = true;
-                gpxAction = WPT_NONE;
-                lv_refr_now(display_drv);
-                loadMainScreen();
-            }
+                returnToMain();
         }
     #endif
 
     if (code == LV_EVENT_READY)
     {
-#ifdef PANEL_BUS_DSI
-        if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90)
-            lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-#else
-        if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_270)
-        {
-            display().setRotation(0);
-            lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-        }
-#endif
-        createWptFile();
-        GPXParser gpx;
-        switch (gpxAction)
-        {
-            case WPT_ADD:
-                addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
-                if (strcmp(addWpt.name,"") != 0)
-                {
-                    gpx.filePath = wptFile;
-                    gpx.addWaypoint(addWpt);
-                }
-                break;
-            case GPX_EDIT:
-                char *newName = (char *)lv_textarea_get_text(gpxTagValue);
-                if (strcmp(loadWpt.name, newName) != 0)
-                {
-                    gpx.filePath = gpxFileFolder;
-                    if (gpxWaypoint)
-                        gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                    if (gpxTrack)
-                        gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                }
-            break;
-        }
-        isMainScreen = true;
-        mapView.redrawMap = true;
-        gpxAction = WPT_NONE;
-        lv_refr_now(display_drv);
-        loadMainScreen();
+        restoreRotation();
+        saveGpxName();
     }
 
     if (code == LV_EVENT_CANCEL)
     {
-#ifdef PANEL_BUS_DSI
-        if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_90)
-            lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-#else
-        if (lv_display_get_rotation(display_drv) == LV_DISPLAY_ROTATION_270)
-        {
-            display().setRotation(0);
-            lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-        }
-#endif
-        isMainScreen = true;
-        mapView.redrawMap = true;
-        gpxAction = WPT_NONE;
-        lv_refr_now(display_drv);
-        loadMainScreen();
+        restoreRotation();
+        returnToMain();
     }
 }
 
@@ -189,37 +164,7 @@ static void gpxTagNameEvent(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
     if (code == LV_EVENT_CLICKED)
-    {
-        createWptFile();
-        GPXParser gpx;
-        switch (gpxAction)
-        {
-            case WPT_ADD:
-                addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
-                if (strcmp(addWpt.name,"") != 0)
-                {
-                    gpx.filePath = wptFile;
-                    gpx.addWaypoint(addWpt);
-                }
-                break;
-            case GPX_EDIT:
-                char *newName = (char *)lv_textarea_get_text(gpxTagValue);
-                if (strcmp(loadWpt.name, newName) != 0)
-                {
-                    gpx.filePath = gpxFileFolder;
-                    if (gpxWaypoint)
-                        gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                    if (gpxTrack)
-                        gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName);
-                }
-            break;
-        }
-        isMainScreen = true;
-        mapView.redrawMap = true;
-        gpxAction = WPT_NONE;
-        lv_refr_now(display_drv);
-        loadMainScreen();
-    }
+        saveGpxName();
 }
 
 /**
