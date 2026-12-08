@@ -2,7 +2,7 @@
 """Build the per-zoom PMTiles extracts the firmware reads from the SD card.
 
 Each file holds one zoom level, named Z{zoom}.pmtiles, and the firmware opens
-the one that matches the map zoom. The map draws a 3x3 grid of 256 px tiles,
+the one that matches the map zoom. The map draws a grid of at least 3x3 256 px tiles,
 so an extract smaller than that grid, or one that does not contain the tile
 under the position, leaves part of the screen with nothing to paint: at z6 the
 region covers 1x2 tiles and at z8 exactly 3x3, which is why the top row of the

@@ -149,11 +149,9 @@ log "Verification: Source $TOTAL_FILES | Destination $DEST_FILES"
 
 # STEP 9: Sample integrity check
 log "Verifying random samples..."
-SAMPLE_COUNT=0
 SAMPLE_ERRORS=0
 
-shuf -n 10 "$FILELIST" | while read -r file; do
-    SAMPLE_COUNT=$((SAMPLE_COUNT + 1))
+while read -r file; do
     if [[ -f "$DESTINATION/$SOURCE_NAME/$file" ]]; then
         if cmp -s "$SOURCE/$file" "$DESTINATION/$SOURCE_NAME/$file"; then
             echo -e "  ${GREEN}✓${NC} $file"
@@ -165,7 +163,8 @@ shuf -n 10 "$FILELIST" | while read -r file; do
         echo -e "  ${RED}✗${NC} $file (Missing at destination)"
         SAMPLE_ERRORS=$((SAMPLE_ERRORS + 1))
     fi
-done
+done < <(shuf -n 10 "$FILELIST")
+[[ $SAMPLE_ERRORS -gt 0 ]] && error "$SAMPLE_ERRORS sample(s) failed verification"
 
 # STEP 10: Finalizing
 log "Finalizing..."
