@@ -16,7 +16,6 @@
 static const char *waypointIconFile = "/gfx/wpt.bin";      /**< Waypoint icon file path. */
 static const char *trackIconFile = "/gfx/track.bin";       /**< Track icon file path. */
 static const char *settingsIconFile = "/gfx/settings.bin"; /**< Settings icon file path. */
-static const char *saveIconFile = "/gfx/save.bin";         /**< Save icon file path. */
 static const char *loadIconFile = "/gfx/load.bin";         /**< Load icon file path. */
 static const char *editIconFile = "/gfx/edit.bin";         /**< Edit icon file path. */
 static const char *deleteIconFile = "/gfx/delete.bin";     /**< Delete icon file path. */
