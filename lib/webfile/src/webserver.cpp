@@ -562,10 +562,6 @@ static esp_err_t fileHandler(httpd_req_t *req)
 
     if (strcmp(fileAction, "download") == 0)
     {
-        fseek(file, 0, SEEK_END);
-        size_t fileSize = ftell(file);
-        fseek(file, 0, SEEK_SET);
-
         httpd_resp_set_type(req, "application/octet-stream");
 
         size_t lastSlash = path.rfind('/');
