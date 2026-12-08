@@ -109,7 +109,7 @@ static void cacheDirectoryContent(const std::string& dir)
         struct dirent* ep;
         while ((ep = readdir(dp)))
         {
-            FileEntry entry;
+            FileEntry entry{};
             entry.name = std::string(ep->d_name);
             entry.isDirectory = (ep->d_type == DT_DIR);
 
