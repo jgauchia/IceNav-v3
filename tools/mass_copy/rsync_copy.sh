@@ -123,7 +123,8 @@ log "Files to sync: $TOTAL_FILES"
 
 # STEP 5: Pre-create directory structure
 log "Pre-creating directory structure..."
-echo "$FILELIST_CONTENT" | cut -d'/' -f1-2 | sort -u | xargs -I{} mkdir -p "$DESTINATION/$SOURCE_NAME/{}"
+mkdir -p "$DESTINATION/$SOURCE_NAME"
+echo "$FILELIST_CONTENT" | sed -n 's|/[^/]*$||p' | sort -u | xargs -I{} mkdir -p "$DESTINATION/$SOURCE_NAME/{}"
 
 # STEP 6: Transfer with Rsync
 log "Starting transfer..."
