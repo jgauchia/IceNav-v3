@@ -12,15 +12,16 @@
 #include <cstdio>
 #include <vector>
 
-// PMTiles reader: resolves (z, x, y) to a byte range inside a single archive
-// on the SD card. Directories are small and are decompressed in memory; tile
-// bodies stay compressed and are inflated by the caller.
-//
-// Up to PMTILES_PACK_SLOTS archives stay open at once (the active zoom and the one used
-// before it), so alternating between two zoom levels does not pay the SD open again.
+/**
+ * @brief PMTiles reader: resolves (z, x, y) to a byte range inside a single archive on the SD card.
+ *
+ * @details Directories are decompressed in memory; tile bodies stay compressed and are inflated by the caller.
+ *          Up to PMTILES_PACK_SLOTS archives stay open at once, so alternating two zooms does not reopen them.
+ */
 class PmtilesReader
 {
 public:
+    /** @brief Directory entry: first tile id, byte range and run length. */
     struct Entry
     {
         uint64_t tileId;

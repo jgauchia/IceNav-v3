@@ -17,15 +17,17 @@
 static constexpr uint32_t MAX_EDGES_PER_NODE = 64;
 
 // Maximum number of pages (subcells) to keep in PSRAM cache simultaneously.
-// Each page holds nodes + edges for one 0.1°×0.1° cell.
+// Each page holds nodes + edges for one 0.05°×0.05° cell.
 // At ~1 MB free PSRAM and ~10-20 KB/page average, 48 pages ≈ 500–960 KB.
 static constexpr uint32_t PAGE_CACHE_MAX = 48;
 
+/** @brief Paged reader of ROUTE.bin with an LRU cache of cells in PSRAM. */
 class RouteReader
 {
 public:
     bool     load(const char* path);
     void     unload();
+    /** @brief True once a graph file has been loaded. */
     bool     isLoaded() const { return loaded; }
 
     uint32_t nearestNode(float lat, float lon) const;
@@ -40,6 +42,7 @@ public:
     bool     isTurnForbidden(uint32_t viaNode, uint32_t inEdge, uint32_t outEdge) const;
 
 private:
+    /** @brief Nodes and edges of one cached cell. */
     struct PageData
     {
         std::vector<RouteNode, PsramAllocator<RouteNode>> nodes;

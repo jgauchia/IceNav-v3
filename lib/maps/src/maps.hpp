@@ -36,6 +36,7 @@ inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
 class Maps
 {
 private:
+    /** @brief Tile identified by column, row, zoom and file path. */
     struct MapTile
     {
         char file[255];
@@ -46,6 +47,7 @@ private:
         float lon;
     };
 
+    /** @brief Geographic bounds in degrees. */
     struct tileBounds
     {
         float lat_min;
@@ -54,12 +56,14 @@ private:
         float lon_max;
     };
 
+    /** @brief Position in pixels. */
     struct ScreenCoord
     {
         int16_t posX;
         int16_t posY;
     };
 
+    /** @brief Screen box taken by a drawn label, for collision tests. */
     struct LabelRect
     {
         int16_t x;
@@ -68,6 +72,7 @@ private:
         int16_t h;
     };
 
+    /** @brief Label anchored in a tile; textW is 0 until the text is measured. */
     struct TileLabel
     {
         int16_t x;
@@ -190,6 +195,7 @@ public:
     void composeMap();
     void displayMap();
     void setWaypoint(float wptLat, float wptLon);
+    /** @brief Whether a destination waypoint is set. */
     bool getHasWaypoint() const { return hasWaypoint; }
     void updateMap();
     void centerOnGps(float lat, float lon);
@@ -201,6 +207,7 @@ private:
     void reserveVectorPools();
     void loadMapFont();
 
+    /** @brief Decoded vector feature queued for drawing. */
     struct FeatureRef
     {
         uint8_t* ptr;
@@ -219,6 +226,7 @@ private:
         uint8_t priority;
     };
 
+    /** @brief Vector tile kept in the PSRAM cache. */
     struct NavDataCache
     {
         uint8_t* data;
@@ -230,6 +238,7 @@ private:
         size_t capacity;
     };
 
+    /** @brief Released tile buffer kept for reuse. */
     struct NavFreeBuffer
     {
         uint8_t* data;
@@ -247,6 +256,7 @@ private:
     uint64_t lastPrefetchHash = 0;
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
+    /** @brief Zoom, centre tile and direction of the last prefetch. */
     struct PrefetchRingKey
     {
         uint32_t zoom;
@@ -358,17 +368,22 @@ private:
 
 public:
     void redrawTrack();
+    /** @brief Whether tiles are still waiting to be rendered. */
     bool isRendering() const { return pendingTilesNotEmpty; }
+    /** @brief Whether the pseudo-3D view is in use. */
     bool is3DActive() const { return use3DCache; }
+    /** @brief Handle of the map render task. */
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 
 private:
+    /** @brief Backend of a queued tile. */
     enum TileType
     {
         TILE_NAV,
         TILE_PNG
     };
 
+    /** @brief Tile waiting to be rendered. */
     struct PendingTile
     {
         uint32_t x;
@@ -442,6 +457,7 @@ private:
     float mapTlY;
     volatile bool pendingTilesNotEmpty = false;
 
+    /** @brief Polygon edge of the scanline filler. */
     struct Edge
     {
         int yMax;

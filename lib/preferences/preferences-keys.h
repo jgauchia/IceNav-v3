@@ -1,3 +1,11 @@
+/**
+ * @file preferences-keys.h
+ * @author Jordi Gauchía (jgauchia@jgauchia.com)
+ * @brief  Keys and types of the stored preferences
+ * @version 0.3.3
+ * @date 2026-12
+ */
+
 #define CONFIG_KEYS_LIST                 \
   X(KCOMP_X, "Compass_X", INT)           \
   X(KCOMP_Y, "Compass_Y", INT)           \

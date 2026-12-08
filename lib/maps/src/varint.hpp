@@ -10,6 +10,14 @@
 
 #include <cstdint>
 
+/**
+ * @brief Read an unsigned LEB128 varint from a memory buffer.
+ *
+ * @param p     Cursor, advanced past the varint.
+ * @param end   End of the buffer.
+ * @param value Output value.
+ * @return True when a complete varint was read.
+ */
 inline bool readVarint(const uint8_t*& p, const uint8_t* end, uint64_t& value)
 {
     uint64_t result = 0;
