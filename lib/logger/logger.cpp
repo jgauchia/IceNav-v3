@@ -45,7 +45,7 @@ static float loggerDist(float lat1, float lon1, float lat2, float lon2)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * @brief Initialise the logger: create TRACKS directory and internal mutex.
+ * @brief Initialise the logger: create the track folder and internal mutex.
  */
 void GpxLogger::init()
 {

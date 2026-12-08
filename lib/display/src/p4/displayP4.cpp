@@ -256,6 +256,7 @@ IDisplay &display()
 /**
  * @brief Returns the global LovyanGFX device map canvases attach to.
  *
+ * @details Lets the map renderer create canvases without referencing the board display object.
  */
 LovyanGFX *mapCanvasParent()
 {
