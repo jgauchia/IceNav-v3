@@ -452,8 +452,8 @@ void sensorTask(void *pvParameters)
                 float gy = 0.0f;
                 float gz = 0.0f;
                 float imuTemp = 0.0f;
-                mpu.readAll(ax, ay, az, gx, gy, gz, imuTemp);
-                if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+                if (mpu.readAll(ax, ay, az, gx, gy, gz, imuTemp) &&
+                    sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
                 {
                     globalSensorData.accelX = ax;
                     globalSensorData.accelY = ay;

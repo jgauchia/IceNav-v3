@@ -12,6 +12,7 @@
 #include "astar.hpp"
 #include "globalGpxDef.h"
 
+/** @brief Outcome of a route request. */
 enum class RouterResult
 {
     OK,
@@ -19,6 +20,7 @@ enum class RouterResult
     LOAD_ERROR,
 };
 
+/** @brief Computes A* routes, loading the graph of the active profile; route() is serialised. */
 class Router
 {
 public:

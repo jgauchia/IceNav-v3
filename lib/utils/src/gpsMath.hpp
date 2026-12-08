@@ -20,7 +20,6 @@
 #endif
 
 #define EARTH_RADIUS 6378137.0f          /**< Earth radius in meters */
-#define METER_PER_PIXELS 156543.03f      /**< Meters per pixel at zoom level 0 (latitude 0) */
 #define LUT_SIZE 65536                      /**< Number of entries in the lookup tables */
 static const float LUT_RES = (TWO_PI / (float)LUT_SIZE); /**< Angular resolution (radians per LUT step) */
 

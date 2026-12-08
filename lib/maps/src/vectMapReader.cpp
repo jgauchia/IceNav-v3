@@ -469,6 +469,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
             blkSlot = idxBlkFresh;
             idxBlkFresh = (idxBlkFresh + 1) % IDX_CACHE_BLKS;
             block = idxBlkMem + blkSlot * NAV_RANK_STRIDE_BYTES;
+            idxBlkTag[blkSlot] = UINT32_MAX;
         }
     }
 
@@ -500,6 +501,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
         {
             const uint8_t slot = idxRankFresh;
             idxRankFresh = (idxRankFresh + 1) % IDX_CACHE_BLKS;
+            idxRankTag[slot] = UINT32_MAX;
             const bool ok = storage.seekAndReadDirect(packFile, rankBase + blockIdx * sizeof(uint32_t), (uint8_t*)&idxRankMem[slot], sizeof(uint32_t)) == sizeof(uint32_t);
             if (!ok)
                 return false;

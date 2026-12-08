@@ -119,10 +119,10 @@ public:
         uint32_t w = area.x2 - area.x1 + 1;
         uint32_t h = area.y2 - area.y1 + 1;
         tft.waitDMA();
-        if (_captureBuffer != nullptr)
+        if (captureBuffer != nullptr)
         {
             for (uint32_t y = 0; y < h; ++y)
-                memcpy(_captureBuffer + (area.y1 + y) * _captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
+                memcpy(captureBuffer + (area.y1 + y) * captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
         }
         #ifdef T4_S3
             tft.setAddrWindow(area.x1, area.y1, w, h);
@@ -164,8 +164,8 @@ public:
     bool beginCapture(uint16_t *buffer, uint16_t width, uint16_t height) override
     {
         (void)height;
-        _captureBuffer = buffer;
-        _captureWidth = width;
+        captureBuffer = buffer;
+        captureWidth = width;
         return true;
     }
 
@@ -174,13 +174,13 @@ public:
      */
     void endCapture() override
     {
-        _captureBuffer = nullptr;
-        _captureWidth = 0;
+        captureBuffer = nullptr;
+        captureWidth = 0;
     }
 
 private:
-    uint16_t *_captureBuffer = nullptr;
-    uint16_t _captureWidth = 0;
+    uint16_t *captureBuffer = nullptr;
+    uint16_t captureWidth = 0;
 };
 
 /**

@@ -113,7 +113,11 @@ public:
             float t = 0.0f;
             float p = 0.0f;
             float h = 0.0f;
-            bme.readAll(t, p, h);
+            if (!bme.readAll(t, p, h))
+            {
+                data = {};
+                return false;
+            }
             data.temperature = t;
             data.pressure    = p;
             data.humidity    = h;

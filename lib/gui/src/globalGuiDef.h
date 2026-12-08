@@ -61,7 +61,6 @@ extern Storage storage;
     inline constexpr float scale                      = 1.5f;                    /**< UI scale for large screens */
     inline constexpr float scaleBut                   = 1.5f;                    /**< Button scale for large screens */
     inline constexpr float scaleSatInfo               = 1.0f;                    /**< Satellite info scale for T4_S3 */
-    inline constexpr float imgAlign                   = 1.2f;                    /**< Image alignment scale for large screens */
 #elif defined(EXTRA_LARGE_SCREEN)
     inline constexpr const lv_font_t *fontDefault     = &lv_font_montserrat_18;  /**< Default font for extra large screens */
     inline constexpr const lv_font_t *fontSmall       = &lv_font_montserrat_14;  /**< Small font for extra large screens */

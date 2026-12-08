@@ -323,7 +323,8 @@ void DPS310_Driver::compensate(float &temp, float &pres)
 {
     uint8_t buf[6];
     // Registers 0x00..0x05 hold pressure B2/B1/B0 and temperature B2/B1/B0
-    readBytes(DPS310_REG_PRS_B2, buf, 6);
+    if (!readBytes(DPS310_REG_PRS_B2, buf, 6))
+        return;
 
     int32_t rawP = signExtend(((uint32_t)buf[0] << 16) | ((uint32_t)buf[1] << 8) | buf[2], 24);
     int32_t rawT = signExtend(((uint32_t)buf[3] << 16) | ((uint32_t)buf[4] << 8) | buf[5], 24);

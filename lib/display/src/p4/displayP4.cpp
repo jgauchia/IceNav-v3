@@ -158,12 +158,12 @@ public:
                     }
                     esp_lcd_panel_draw_bitmap(static_cast<PANEL_TYPE *>(tft.getPanel())->panelHandle(), 0, 0, tft.width(), tft.height(), rotBuf);
                     tft.waitDisplay();
-                    if (_captureBuffer != nullptr)
-                        memcpy(_captureBuffer, rotBuf, _captureWidth * _captureHeight * sizeof(uint16_t));
+                    if (captureBuffer != nullptr)
+                        memcpy(captureBuffer, rotBuf, captureWidth * captureHeight * sizeof(uint16_t));
                     return;
                 }
             }
-            if (_captureBuffer != nullptr)
+            if (captureBuffer != nullptr)
                 captureArea(area, pixels);
             esp_lcd_panel_draw_bitmap(static_cast<PANEL_TYPE *>(tft.getPanel())->panelHandle(), 0, 0, tft.width(), tft.height(), pixels);
             auto panel = static_cast<PANEL_TYPE *>(tft.getPanel());
@@ -174,7 +174,7 @@ public:
             uint32_t h = area.y2 - area.y1 + 1;
             tft.waitDMA();
             tft.waitDisplay();
-            if (_captureBuffer != nullptr)
+            if (captureBuffer != nullptr)
                 captureArea(area, pixels);
             tft.setSwapBytes(true);
             tft.setAddrWindow(area.x1, area.y1, w, h);
@@ -205,9 +205,9 @@ public:
      */
     bool beginCapture(uint16_t *buffer, uint16_t width, uint16_t height) override
     {
-        _captureBuffer = buffer;
-        _captureWidth = width;
-        _captureHeight = height;
+        captureBuffer = buffer;
+        captureWidth = width;
+        captureHeight = height;
         return true;
     }
 
@@ -216,9 +216,9 @@ public:
      */
     void endCapture() override
     {
-        _captureBuffer = nullptr;
-        _captureWidth = 0;
-        _captureHeight = 0;
+        captureBuffer = nullptr;
+        captureWidth = 0;
+        captureHeight = 0;
     }
 
 private:
@@ -233,12 +233,12 @@ private:
         uint32_t w = area.x2 - area.x1 + 1;
         uint32_t h = area.y2 - area.y1 + 1;
         for (uint32_t y = 0; y < h; ++y)
-            memcpy(_captureBuffer + (area.y1 + y) * _captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
+            memcpy(captureBuffer + (area.y1 + y) * captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
     }
 
-    uint16_t *_captureBuffer = nullptr;
-    uint16_t _captureWidth = 0;
-    uint16_t _captureHeight = 0;
+    uint16_t *captureBuffer = nullptr;
+    uint16_t captureWidth = 0;
+    uint16_t captureHeight = 0;
     uint16_t *rotBuf = nullptr;
     uint32_t rotBufSize = 0;
 };
