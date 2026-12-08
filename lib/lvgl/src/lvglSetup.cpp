@@ -732,14 +732,6 @@ void loadMainScreen()
     isSearchingSat = false;
     gpxAction = WPT_NONE;
 
-    if (lv_display_get_rotation(display_drv) != LV_DISPLAY_ROTATION_0)
-    {
-#ifndef PANEL_BUS_DSI
-        display().setRotation(0);
-#endif
-        lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-    }
-
     lv_obj_remove_flag(menuBtn,LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(optionsScrim, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(optionsPanel, TFT_HEIGHT);

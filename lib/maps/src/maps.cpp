@@ -2129,19 +2129,6 @@ bool Maps::tileReachesRotated(const ViewXform& view, int gx, int gy) const
 }
 
 /**
- * @brief Draws the vector map labels over the composed viewport.
- *
- * @details Each label keeps its tile-local anchor and style. The pass walks the resident
- *          tiles in priority order and maps every anchor through the same ViewXform as the
- *          tiles, so a label is no longer clipped by a tile joint. Collision stays global
- *          in viewport coordinates. With a rotated view the label is rasterised in a small
- *          PSRAM scratch and rotated around its anchor; if the scratch does not fit, it is
- *          drawn upright instead. The scratch is keyed with a neutral colour, so the
- *          antialiased glyph edges do not pick up a coloured fringe.
- *
- * @param view Grid-to-window mapping used by the composition.
- */
-/**
  * @brief Walks every resident tile label once, in priority then grid order.
  *
  * @details Per-slot cursors advance with the priority, so each label is read once per pass
@@ -2225,6 +2212,9 @@ bool Maps::measureTileLabel(TileLabel& label, int& tw, int& th)
 
 /**
  * @brief Draws the labels of the visible tiles over the map, skipping overlaps.
+ *
+ * @details A rotated label that does not fit the scratch sprite is drawn upright. The sprite
+ *          is keyed with a neutral colour to avoid a coloured fringe on the glyph edges.
  *
  * @param view View transform applied to the label positions.
  */
