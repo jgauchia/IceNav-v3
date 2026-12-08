@@ -58,7 +58,7 @@ class BME280_Driver : public I2CDriverBase
             bool beginShared(int i2cPort, uint8_t addr = BME_ADDRESS);
         #endif
         float readAltitude(float pressure);
-        void readAll(float &temp, float &pres, float &humi);
+        bool readAll(float &temp, float &pres, float &humi);
 };
 
 extern BME280_Driver bme;

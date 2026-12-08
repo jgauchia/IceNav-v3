@@ -212,11 +212,13 @@ float BME280_Driver::compensateHumidity(int32_t adc_H)
  * @param temp Reference to store temperature (°C).
  * @param pres Reference to store pressure (Pa).
  * @param humi Reference to store humidity (%RH).
+ * @return False when the read failed; the references are left untouched.
  */
-void BME280_Driver::readAll(float &temp, float &pres, float &humi)
+bool BME280_Driver::readAll(float &temp, float &pres, float &humi)
 {
     uint8_t buffer[8];
-    readBytes(0xF7, buffer, 8);
+    if (!readBytes(0xF7, buffer, 8))
+        return false;
 
     int32_t adc_P = buffer[0];
     adc_P <<= 8;
@@ -239,6 +241,7 @@ void BME280_Driver::readAll(float &temp, float &pres, float &humi)
     temp = compensateTemperature(adc_T);
     pres = compensatePressure(adc_P);
     humi = compensateHumidity(adc_H);
+    return true;
 }
 
 /**
