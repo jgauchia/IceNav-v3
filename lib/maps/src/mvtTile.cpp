@@ -734,17 +734,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             extent = (uint32_t)scalar;
                     }
                     else if (layerWire == 1)
-                    {
                         scan += 8;
-                    }
                     else if (layerWire == 5)
-                    {
                         scan += 4;
-                    }
                     else
-                    {
                         break;
-                    }
                 }
 
                 MvtStyleRule defaultRule = {};
@@ -814,17 +808,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         geomType = (uint32_t)scalar;
                                 }
                                 else if (featureWire == 1)
-                                {
                                     walk += 8;
-                                }
                                 else if (featureWire == 5)
-                                {
                                     walk += 4;
-                                }
                                 else
-                                {
                                     break;
-                                }
                             }
 
                             MvtStyleRule rule = defaultRule;
@@ -989,9 +977,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featuresAdded++;
                                 }
                                 else
-                                {
                                     poolDropped++;
-                                }
                                 featureCursor += length2;
                                 continue;
                             }
@@ -1106,9 +1092,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featuresAdded++;
                                 }
                                 else
-                                {
                                     poolDropped++;
-                                }
                                 return true;
                             };
 
@@ -1327,17 +1311,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             break;
                     }
                     else if (layerWire == 1)
-                    {
                         featureCursor += 8;
-                    }
                     else if (layerWire == 5)
-                    {
                         featureCursor += 4;
-                    }
                     else
-                    {
                         break;
-                    }
                 }
             }
             fieldCursor += length;
@@ -1349,17 +1327,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                 break;
         }
         else if (wire == 1)
-        {
             fieldCursor += 8;
-        }
         else if (wire == 5)
-        {
             fieldCursor += 4;
-        }
         else
-        {
             break;
-        }
     }
 
     if (arenaExhausted)
