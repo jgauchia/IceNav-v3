@@ -17,8 +17,8 @@ coverage.
 
 The side of that block follows the board, not a constant: Maps::initMap()
 grows its grid one tile at a time until the largest screen dimension fits with
-half a tile of scroll margin on each side, so a 320x480 S3 asks for a 3x3 grid
-and a 1024 px P4 for a 5x5 one. Pass --screen with the largest side in pixels
+half a tile of scroll margin on each side, so a 320x480 screen asks for a 3x3 grid
+and a 480x800 one for a 5x5 one. Pass --screen with the largest side in pixels
 and the script derives it with the same formula, or set --grid to skip the
 derivation.
 
