@@ -207,13 +207,9 @@ bool DPS310_Driver::init()
         }
     }
     if (testTemp < -40.0f || testTemp > 85.0f)
-    {
         printf("DPS310 WARNING: implausible temperature on both elements (%.1f °C), keeping coefficient source\n", testTemp);
-    }
     else
-    {
         printf("DPS310 temperature element: %s, first reading %.1f °C\n", tempExt ? "MEMS (external)" : "ASIC (internal)", testTemp);
-    }
 
     write8(DPS310_REG_MEAS_CFG, DPS310_MEAS_CFG_CONT_BOTH);
 

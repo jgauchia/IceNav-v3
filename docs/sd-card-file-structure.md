@@ -2,6 +2,17 @@
 
 IceNav reads all of its data — map tiles, vector maps, routes, tracks and waypoints — from the SD card. The [`SD Card File Structure`](../SD%20Card%20File%20Structure) folder in this repository is a reference example of that layout, handy as a template when preparing a card.
 
+## SD Card root files
+
+Besides the folders below, these files live in the root of the card:
+
+| File | Description |
+|---------|-------------|
+| `DIAG.log` | Written by the device: reset reason of each boot, crash summaries and the snapshots of the `mem` command |
+| `COREDUMP.elf` | Written by the device: core dump of the last crash, see [Crash diagnostics](../README.md#crash-diagnostics) |
+| `screenshot.png` | Written by the `scshot` command, see the [CLI documentation](cli.md) |
+| `firmware.bin` | Added manually: firmware installed from **Settings → Device → Firmware Upgrade** |
+
 ## SD Renderized Map Tile File structure
 
 Using [Maperitive](http://maperitive.net/) select your zone and generate your tiles. For that enter to `MAP-> Set Geometry bounds` draw or expand the square of your zone and run the command `generate-tiles minzoom=6 maxzoom=17`, It could takes long time, maybe 1 hour or more depending your area.
@@ -57,6 +68,8 @@ The extracts are generated with the [tools/pmtiles-extract.py](../tools/pmtiles-
 ## SD A* Route File structure
 
 A* Route files for IceNav can be generated using the **route_generator** utility, which is available on GitHub at [jgauchia/Tile-Generator](https://github.com/jgauchia/Tile-Generator). This program allows you to generate the A* route files required for IceNav navigation. Please refer to the Tile-Generator repository for detailed instructions and usage examples on generating and preparing your own route files.
+
+The folder in use follows the routing profile, selected from **Settings → Device → Routing Profile** (stored in the `routeSpeed` preference).
 
 On SD Card route files should be stored, in these folders structure:
 

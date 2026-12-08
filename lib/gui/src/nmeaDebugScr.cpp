@@ -34,6 +34,12 @@ static uint32_t prevOk    = 0;
 static uint32_t prevCycle = 0;
 static uint32_t prevMs    = 0;
 
+/**
+ * @brief Name of an NMEA sentence type.
+ *
+ * @param id NMEAGPS message identifier.
+ * @return Sentence name, or "???" when not handled.
+ */
 static const char * msgName(uint8_t id)
 {
     switch ((NMEAGPS::nmea_msg_t)id)
@@ -51,12 +57,20 @@ static const char * msgName(uint8_t id)
     }
 }
 
+/**
+ * @brief Refreshes the NMEA debug labels while that tile is active.
+ *
+ * @param observer Observer (unused).
+ * @param subject Subject that triggered the update.
+ */
 static void nmeaDebugObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
     if (activeTile != DEBUG_NMEA)
         return;
 
-    uint32_t ok, err, cycles;
+    uint32_t ok;
+    uint32_t err;
+    uint32_t cycles;
     uint8_t  lastMsg;
 
     portENTER_CRITICAL(&nmeaDebugMux);

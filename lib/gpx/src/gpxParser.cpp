@@ -33,7 +33,15 @@ std::string formatFloat(float value, int precision)
  * @param filePath Path to the GPX file.
  */
 GPXParser::GPXParser(const char* filePath) : filePath(filePath) {}
+
+/**
+ * @brief Constructs a parser with no file path.
+ */
 GPXParser::GPXParser() : filePath("") {}
+
+/**
+ * @brief Destroys the parser.
+ */
 GPXParser::~GPXParser() {}
 
 /**
@@ -343,6 +351,9 @@ static void updateBounds(TrackSegment& seg, const wayPoint& point)
 /**
 * @brief Rebuilds the spatial segment index of a track vector into navCtx.trackIndex.
 *
+* @details Used by the global search of findClosestTrackPoint. Call it again whenever the
+*          point vector is rebuilt, since every point index shifts.
+*
 * @param trackData Vector of track points to index.
 */
 void buildTrackIndex(TrackVector& trackData)
@@ -396,6 +407,12 @@ bool GPXParser::loadTrack(TrackVector& trackData)
     }
 }
 
+/**
+ * @brief Parses the track points of the GPX file line by line.
+ *
+ * @param trackData Vector to store points.
+ * @return true if successful.
+ */
 bool GPXParser::loadTrackImpl(TrackVector& trackData)
 {
     FILE* file = fopen(filePath.c_str(), "r");

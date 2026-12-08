@@ -18,6 +18,7 @@
 
 #include "mapVars.h"
 #include "storage.hpp"
+#include "varint.hpp"
 
 extern Storage storage;
 
@@ -81,35 +82,6 @@ static void* allocPsramFirst(size_t bytes)
     if (!p)
         p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return p;
-}
-
-/**
- * @brief Read an unsigned LEB128 varint from a memory buffer.
- *
- * @details Directory fields are 32-bit in practice for a regional archive: the
- *          largest value is a byte offset below 2 GiB.
- *
- * @param p     Cursor, advanced past the varint.
- * @param end   End of the buffer.
- * @param value Output value.
- * @return True when a complete varint was read.
- */
-static bool readVarint(const uint8_t*& p, const uint8_t* end, uint64_t& value)
-{
-    uint64_t result = 0;
-    int shift = 0;
-    while (p < end && shift < 64)
-    {
-        const uint8_t byte = *p++;
-        result |= (uint64_t)(byte & 0x7F) << shift;
-        if ((byte & 0x80) == 0)
-        {
-            value = result;
-            return true;
-        }
-        shift += 7;
-    }
-    return false;
 }
 
 /**

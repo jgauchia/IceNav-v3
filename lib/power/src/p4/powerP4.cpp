@@ -39,6 +39,11 @@ static const char *TAG = "POWER";
 RTC_DATA_ATTR time_t rtcSavedTime = 0;
 RTC_DATA_ATTR bool   rtcTimeValid = false;
 
+/**
+ * @brief Reads the boot button level, honoring INVERT_BOOT_PIN.
+ *
+ * @return 0 when pressed.
+ */
 static inline uint8_t getBootPin()
 {
     #ifdef INVERT_BOOT_PIN
@@ -61,6 +66,9 @@ static inline uint8_t getBootPin()
 class PowerP4 : public IPower
 {
 public:
+    /**
+     * @brief Enters light sleep and restores the display and tasks on wake.
+     */
     void suspend() override
     {
         int brightness = tft.getBrightness();
@@ -92,6 +100,9 @@ public:
         ESP_LOGV(TAG, "Exited sleep mode");
     }
 
+    /**
+     * @brief Powers off the peripherals and enters deep sleep.
+     */
     void shutdown() override
     {
         powerOffPeripherals();

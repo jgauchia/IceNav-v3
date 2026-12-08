@@ -31,36 +31,69 @@
 class DisplayP4 : public IDisplay
 {
 public:
+    /**
+     * @brief Initializes the panel.
+     */
     void init() override
     {
         initTFT();
     }
 
+    /**
+     * @brief Display width in the current rotation.
+     *
+     * @return Width in pixels.
+     */
     uint16_t width() const override
     {
         return tft.width();
     }
 
+    /**
+     * @brief Display height in the current rotation.
+     *
+     * @return Height in pixels.
+     */
     uint16_t height() const override
     {
         return tft.height();
     }
 
+    /**
+     * @brief Sets the backlight level.
+     *
+     * @param value Brightness value.
+     */
     void setBrightness(uint8_t value) override
     {
         tft.setBrightness(value);
     }
 
+    /**
+     * @brief Sets the panel rotation.
+     *
+     * @param rotation Rotation index.
+     */
     void setRotation(uint8_t rotation) override
     {
         tft.setRotation(rotation);
     }
 
+    /**
+     * @brief Fills the whole screen with one color.
+     *
+     * @param color Fill color.
+     */
     void clear(uint32_t color) override
     {
         tft.fillScreen(color);
     }
 
+    /**
+     * @brief Wakes the display and restores the backlight.
+     *
+     * @param brightness Brightness to restore.
+     */
     void sleepOn(uint8_t brightness) override
     {
         #ifdef PANEL_BUS_DSI
@@ -71,6 +104,9 @@ public:
         tftOn(brightness);
     }
 
+    /**
+     * @brief Turns the display off before sleeping.
+     */
     void sleepOff() override
     {
         tftOff();
@@ -82,6 +118,12 @@ public:
         #endif
     }
 
+    /**
+     * @brief Sends a rendered area to the panel and copies it to the capture buffer when one is set.
+     *
+     * @param area Area to update.
+     * @param pixels Pixel data of the area.
+     */
     void flush(const DisplayArea &area, uint16_t *pixels) override
     {
         #ifdef PANEL_BUS_DSI
@@ -141,6 +183,9 @@ public:
         #endif
     }
 
+    /**
+     * @brief Blocks until the pending transfer finishes.
+     */
     void waitFlushDone() override
     {
         #ifdef PANEL_BUS_DSI
@@ -150,6 +195,14 @@ public:
         #endif
     }
 
+    /**
+     * @brief Starts copying every flushed area into a buffer.
+     *
+     * @param buffer Destination buffer.
+     * @param width Buffer width in pixels.
+     * @param height Buffer height in pixels.
+     * @return Always true.
+     */
     bool beginCapture(uint16_t *buffer, uint16_t width, uint16_t height) override
     {
         _captureBuffer = buffer;
@@ -158,6 +211,9 @@ public:
         return true;
     }
 
+    /**
+     * @brief Stops the screen capture.
+     */
     void endCapture() override
     {
         _captureBuffer = nullptr;
@@ -166,6 +222,12 @@ public:
     }
 
 private:
+    /**
+     * @brief Copies a flushed area into the capture buffer.
+     *
+     * @param area Area being flushed.
+     * @param pixels Pixel data of the area.
+     */
     void captureArea(const DisplayArea &area, uint16_t *pixels)
     {
         uint32_t w = area.x2 - area.x1 + 1;
@@ -194,6 +256,7 @@ IDisplay &display()
 /**
  * @brief Returns the global LovyanGFX device map canvases attach to.
  *
+ * @details Lets the map renderer create canvases without referencing the board display object.
  */
 LovyanGFX *mapCanvasParent()
 {

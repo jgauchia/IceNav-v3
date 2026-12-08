@@ -1268,12 +1268,18 @@ static void showLoggerSummary()
     snprintf(vbuf, sizeof(vbuf), "%02u:%02u", s.movingTimeSec / 60, s.movingTimeSec % 60);
     addRow("Moving time:", vbuf);
 
-    { char tmp[24]; snprintf(tmp, sizeof(tmp), "%.1f", s.maxSpeedKmh);
-      snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp); }
+    {
+        char tmp[24];
+        snprintf(tmp, sizeof(tmp), "%.1f", s.maxSpeedKmh);
+        snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp);
+    }
     addRow("Max speed:", vbuf);
 
-    { char tmp[24]; snprintf(tmp, sizeof(tmp), "%.1f", s.avgSpeedKmh);
-      snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp); }
+    {
+        char tmp[24];
+        snprintf(tmp, sizeof(tmp), "%.1f", s.avgSpeedKmh);
+        snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp);
+    }
     addRow("Avg speed:", vbuf);
 
     snprintf(vbuf, sizeof(vbuf), "+%dm / -%dm", (int)s.gainPos, (int)s.gainNeg);

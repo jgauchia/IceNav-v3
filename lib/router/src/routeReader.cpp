@@ -56,24 +56,16 @@ bool RouteReader::load(const char* path)
     }
 
     // Data block starts immediately after header + index.
-    data_base_offset = sizeof(RouteFileHeader) + hdr.cell_count * sizeof(CellIndexEntry);
-
-    nodeCount = 0;
-    for (const auto& c : cellIndex)
-    {
-        uint32_t end = c.node_offset + c.node_count;
-        if (end > nodeCount)
-            nodeCount = end;
-    }
+    dataBaseOffset = sizeof(RouteFileHeader) + hdr.cell_count * sizeof(CellIndexEntry);
 
     // Global edge base per cell (cumulative edge_count) — used to map a cell-local
     // edge to its global index for turn restrictions.
     cellEdgeBase.assign(hdr.cell_count, 0);
-    uint32_t edge_acc = 0;
+    uint32_t edgeAcc = 0;
     for (uint32_t i = 0; i < hdr.cell_count; ++i)
     {
-        cellEdgeBase[i] = edge_acc;
-        edge_acc += cellIndex[i].edge_count;
+        cellEdgeBase[i] = edgeAcc;
+        edgeAcc += cellIndex[i].edge_count;
     }
 
     // Read the turn-restriction table appended after the data block.
@@ -81,16 +73,16 @@ bool RouteReader::load(const char* path)
     if (hdr.turn_count > 0)
     {
         turnRestrictions.resize(hdr.turn_count);
-        size_t table_bytes = hdr.turn_count * sizeof(TurnRestriction);
+        size_t tableBytes = hdr.turn_count * sizeof(TurnRestriction);
         // Data block size = sum over cells of (nodes*sizeof + edges*sizeof);
-        // seek and read exactly at data_base + total_data_size.
-        uint32_t total_data = 0;
+        // seek and read exactly at dataBaseOffset + totalData.
+        uint32_t totalData = 0;
         for (uint32_t i = 0; i < hdr.cell_count; ++i)
-            total_data += cellIndex[i].node_count * sizeof(RouteNode)
-                        + cellIndex[i].edge_count * sizeof(RouteEdge);
-        if (storage.seekAndReadDirect(f, data_base_offset + total_data,
+            totalData += cellIndex[i].node_count * sizeof(RouteNode)
+                       + cellIndex[i].edge_count * sizeof(RouteEdge);
+        if (storage.seekAndReadDirect(f, dataBaseOffset + totalData,
                                 reinterpret_cast<uint8_t*>(turnRestrictions.data()),
-                                table_bytes) != table_bytes)
+                                tableBytes) != tableBytes)
         {
             ESP_LOGE("ROUTEREADER", "Partial read of turn restriction table");
             turnRestrictions.clear();
@@ -112,11 +104,11 @@ bool RouteReader::load(const char* path)
 /**
  * @brief Absolute global edge index for a cell-local edge offset.
  */
-uint32_t RouteReader::edgeGlobalOffset(uint32_t cell_idx, uint32_t rel_edge) const
+uint32_t RouteReader::edgeGlobalOffset(uint32_t cellIdx, uint32_t relEdge) const
 {
-    if (cell_idx >= (uint32_t)cellEdgeBase.size())
+    if (cellIdx >= (uint32_t)cellEdgeBase.size())
         return UINT32_MAX;
-    return cellEdgeBase[cell_idx] + rel_edge;
+    return cellEdgeBase[cellIdx] + relEdge;
 }
 
 /**
@@ -124,28 +116,28 @@ uint32_t RouteReader::edgeGlobalOffset(uint32_t cell_idx, uint32_t rel_edge) con
  *
  * Resolves the owning cell of global node gi, then adds the local edge offset.
  */
-uint32_t RouteReader::edgeGlobalForNode(uint32_t gi, uint32_t rel_edge) const
+uint32_t RouteReader::edgeGlobalForNode(uint32_t gi, uint32_t relEdge) const
 {
     uint32_t ci = cellForNode(gi);
     if (ci == UINT32_MAX)
         return UINT32_MAX;
-    return edgeGlobalOffset(ci, rel_edge);
+    return edgeGlobalOffset(ci, relEdge);
 }
 
 /**
- * @brief Check whether the turn (in_edge -> out_edge) through via_node is forbidden.
+ * @brief Check whether the turn (inEdge -> outEdge) through viaNode is forbidden.
  *
  * The table is sorted by via_node at load time; only the small range of entries
- * sharing via_node is scanned (typically 1-2 entries per intersection).
+ * sharing viaNode is scanned (typically 1-2 entries per intersection).
  */
-bool RouteReader::isTurnForbidden(uint32_t via_node, uint32_t in_edge, uint32_t out_edge) const
+bool RouteReader::isTurnForbidden(uint32_t viaNode, uint32_t inEdge, uint32_t outEdge) const
 {
-    auto it = std::lower_bound(turnRestrictions.begin(), turnRestrictions.end(), via_node,
+    auto it = std::lower_bound(turnRestrictions.begin(), turnRestrictions.end(), viaNode,
                                [](const TurnRestriction& tr, uint32_t v)
                                { return tr.via_node < v; });
-    for (; it != turnRestrictions.end() && it->via_node == via_node; ++it)
+    for (; it != turnRestrictions.end() && it->via_node == viaNode; ++it)
     {
-        if (it->in_edge == in_edge && it->out_edge == out_edge)
+        if (it->in_edge == inEdge && it->out_edge == outEdge)
             return true;
     }
     return false;
@@ -185,18 +177,18 @@ void RouteReader::evictLRU() const
     if (pageCache.empty())
         return;
 
-    uint32_t oldest_key   = 0;
-    uint32_t oldest_stamp = UINT32_MAX;
+    uint32_t oldestKey   = 0;
+    uint32_t oldestStamp = UINT32_MAX;
 
     for (const auto& kv : pageCache)
     {
-        if (kv.second.lru_stamp < oldest_stamp)
+        if (kv.second.lruStamp < oldestStamp)
         {
-            oldest_stamp = kv.second.lru_stamp;
-            oldest_key   = kv.first;
+            oldestStamp = kv.second.lruStamp;
+            oldestKey   = kv.first;
         }
     }
-    pageCache.erase(oldest_key);
+    pageCache.erase(oldestKey);
 }
 
 /**
@@ -205,38 +197,36 @@ void RouteReader::evictLRU() const
  * Evicts the LRU page if the cache is full. Returns nullptr if the load fails
  * or there is insufficient PSRAM.
  *
- * @param cell_idx Index into cellIndex
+ * @param cellIdx Index into cellIndex
  * @return Pointer to the loaded PageData, or nullptr on failure
  */
-RouteReader::PageData* RouteReader::fetchPage(uint32_t cell_idx) const
+RouteReader::PageData* RouteReader::fetchPage(uint32_t cellIdx) const
 {
-    auto it = pageCache.find(cell_idx);
+    auto it = pageCache.find(cellIdx);
     if (it != pageCache.end())
     {
-        it->second.lru_stamp = ++lru_clock;
+        it->second.lruStamp = ++lruClock;
         return &it->second;
     }
 
     if (!file)
         return nullptr;
 
-    const CellIndexEntry& c = cellIndex[cell_idx];
-    size_t node_bytes = c.node_count * sizeof(RouteNode);
-    size_t edge_bytes = c.edge_count * sizeof(RouteEdge);
-    size_t needed     = node_bytes + edge_bytes;
-    size_t avail      = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    const CellIndexEntry& c = cellIndex[cellIdx];
+    size_t nodeBytes = c.node_count * sizeof(RouteNode);
+    size_t edgeBytes = c.edge_count * sizeof(RouteEdge);
+    size_t needed    = nodeBytes + edgeBytes;
 
     if (pageCache.size() >= PAGE_CACHE_MAX)
         evictLRU();
 
-    // Re-check PSRAM after potential eviction
-    avail = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    // Checked after the potential eviction
+    size_t avail = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     if (needed + (64 * 1024) > avail)
         return nullptr;
 
     PageData page;
-    page.cell_idx  = cell_idx;
-    page.lru_stamp = ++lru_clock;
+    page.lruStamp = ++lruClock;
 
     try
     {
@@ -248,26 +238,26 @@ RouteReader::PageData* RouteReader::fetchPage(uint32_t cell_idx) const
         return nullptr;
     }
 
-    uint32_t file_offset = data_base_offset + c.data_offset;
+    uint32_t fileOffset = dataBaseOffset + c.data_offset;
     size_t nodeRead = 0;
     size_t edgeRead = 0;
     if (c.node_count > 0)
-        nodeRead = storage.seekAndReadDirect(file, file_offset,
-                            reinterpret_cast<uint8_t*>(page.nodes.data()), node_bytes);
+        nodeRead = storage.seekAndReadDirect(file, fileOffset,
+                            reinterpret_cast<uint8_t*>(page.nodes.data()), nodeBytes);
 
     if (c.edge_count > 0)
-        edgeRead = storage.seekAndReadDirect(file, file_offset + node_bytes,
-                            reinterpret_cast<uint8_t*>(page.edges.data()), edge_bytes);
+        edgeRead = storage.seekAndReadDirect(file, fileOffset + nodeBytes,
+                            reinterpret_cast<uint8_t*>(page.edges.data()), edgeBytes);
 
-    if (nodeRead != node_bytes || edgeRead != edge_bytes)
+    if (nodeRead != nodeBytes || edgeRead != edgeBytes)
     {
         ESP_LOGE("ROUTEREADER", "Partial read of cell %u (nodes %u/%u, edges %u/%u)",
-                 (unsigned)cell_idx, (unsigned)nodeRead, (unsigned)node_bytes,
-                 (unsigned)edgeRead, (unsigned)edge_bytes);
+                 (unsigned)cellIdx, (unsigned)nodeRead, (unsigned)nodeBytes,
+                 (unsigned)edgeRead, (unsigned)edgeBytes);
         return nullptr;
     }
 
-    auto res = pageCache.emplace(cell_idx, std::move(page));
+    auto res = pageCache.emplace(cellIdx, std::move(page));
     if (!res.second)
         return nullptr;
     return &res.first->second;
@@ -283,12 +273,12 @@ RouteReader::PageData* RouteReader::fetchPage(uint32_t cell_idx) const
  */
 void RouteReader::preloadPoint(float lat, float lon) const
 {
-    int32_t lat_e4 = (int32_t)(floorf(lat * 10000.f / 500.f) * 500.f);
-    int32_t lon_e4 = (int32_t)(floorf(lon * 10000.f / 500.f) * 500.f);
+    int32_t latE4 = (int32_t)(floorf(lat * 10000.f / 500.f) * 500.f);
+    int32_t lonE4 = (int32_t)(floorf(lon * 10000.f / 500.f) * 500.f);
 
     for (uint32_t i = 0; i < (uint32_t)cellIndex.size(); ++i)
     {
-        if (cellIndex[i].lat_e4 == lat_e4 && cellIndex[i].lon_e4 == lon_e4)
+        if (cellIndex[i].lat_e4 == latE4 && cellIndex[i].lon_e4 == lonE4)
         {
             fetchPage(i);
             return;
@@ -300,10 +290,10 @@ void RouteReader::preloadPoint(float lat, float lon) const
  * @brief Read a single node — from page cache if available, otherwise from SD.
  *
  * @param gi Global node index
- * @param out_node Output node
+ * @param outNode Output node
  * @return true if successful
  */
-bool RouteReader::getNode(uint32_t gi, RouteNode& out_node) const
+bool RouteReader::getNode(uint32_t gi, RouteNode& outNode) const
 {
     uint32_t ci = cellForNode(gi);
     if (ci == UINT32_MAX)
@@ -313,7 +303,7 @@ bool RouteReader::getNode(uint32_t gi, RouteNode& out_node) const
     if (page)
     {
         uint32_t local = gi - cellIndex[ci].node_offset;
-        out_node = page->nodes[local];
+        outNode = page->nodes[local];
         return true;
     }
 
@@ -322,9 +312,9 @@ bool RouteReader::getNode(uint32_t gi, RouteNode& out_node) const
         return false;
     const CellIndexEntry& cb = cellIndex[ci];
     uint32_t local = gi - cb.node_offset;
-    uint32_t file_off = data_base_offset + cb.data_offset + local * sizeof(RouteNode);
-    return storage.seekAndReadDirect(file, file_off,
-                               reinterpret_cast<uint8_t*>(&out_node),
+    uint32_t fileOff = dataBaseOffset + cb.data_offset + local * sizeof(RouteNode);
+    return storage.seekAndReadDirect(file, fileOff,
+                               reinterpret_cast<uint8_t*>(&outNode),
                                sizeof(RouteNode)) == sizeof(RouteNode);
 }
 
@@ -365,9 +355,9 @@ bool RouteReader::getNodeCoords(uint32_t gi, float& lat, float& lon) const
  */
 uint32_t RouteReader::nearestNode(float lat, float lon) const
 {
-    uint32_t best_i  = NODE_NONE;
-    float    best_d  = 1e30f;
-    float    cos_lat = cosf(lat * 3.14159265f / 180.f);
+    uint32_t bestI   = NODE_NONE;
+    float    bestD   = 1e30f;
+    float    cosLat  = cosf(lat * 3.14159265f / 180.f);
 
     // Two-pass: tight radius first, wider only if nothing found in cache.
     static constexpr float RADII[2] = { 0.3f, 1.0f };
@@ -377,12 +367,12 @@ uint32_t RouteReader::nearestNode(float lat, float lon) const
         for (uint32_t ci = 0; ci < (uint32_t)cellIndex.size(); ++ci)
         {
             const CellIndexEntry& cell = cellIndex[ci];
-            float cell_lat = cell.lat_e4 / 10000.0f;
-            float cell_lon = cell.lon_e4 / 10000.0f;
+            float cellLat = cell.lat_e4 / 10000.0f;
+            float cellLon = cell.lon_e4 / 10000.0f;
 
-            if (cell_lat > lat + radius || cell_lat + 0.1f < lat - radius)
+            if (cellLat > lat + radius || cellLat + 0.1f < lat - radius)
                 continue;
-            if (cell_lon > lon + radius || cell_lon + 0.1f < lon - radius)
+            if (cellLon > lon + radius || cellLon + 0.1f < lon - radius)
                 continue;
 
             // Only search pages already in PSRAM — never trigger an SD load here.
@@ -392,24 +382,28 @@ uint32_t RouteReader::nearestNode(float lat, float lon) const
             const PageData& page = it->second;
 
             // Cell centre (degrees), precomputed once per cell.
-            const float cell_center_lat = (cell.lat_e4 + 250) / 10000.0f;
-            const float cell_center_lon = (cell.lon_e4 + 250) / 10000.0f;
+            const float cellCenterLat = (cell.lat_e4 + 250) / 10000.0f;
+            const float cellCenterLon = (cell.lon_e4 + 250) / 10000.0f;
             constexpr float STEP_DEG = 0.05f / 65536.0f;
 
             for (uint32_t j = 0; j < cell.node_count; ++j)
             {
                 const RouteNode& n = page.nodes[j];
-                float dlat = cell_center_lat + n.lat_off * STEP_DEG - lat;
-                float dlon = (cell_center_lon + n.lon_off * STEP_DEG - lon) * cos_lat;
+                float dlat = cellCenterLat + n.lat_off * STEP_DEG - lat;
+                float dlon = (cellCenterLon + n.lon_off * STEP_DEG - lon) * cosLat;
                 float d    = dlat * dlat + dlon * dlon;
-                if (d < best_d) { best_d = d; best_i = cell.node_offset + j; }
+                if (d < bestD)
+                {
+                    bestD = d;
+                    bestI = cell.node_offset + j;
+                }
             }
         }
 
-        if (best_d < 1e30f) break;  // found something — skip wider pass
+        if (bestD < 1e30f) break;  // found something — skip wider pass
     }
 
-    return best_i;
+    return bestI;
 }
 
 /**
@@ -423,25 +417,29 @@ uint32_t RouteReader::nearestNode(float lat, float lon) const
 bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) const
 {
     uint32_t ci = cellForNode(gi);
-    if (ci == UINT32_MAX) { count = 0; return true; }
+    if (ci == UINT32_MAX)
+    {
+        count = 0;
+        return true;
+    }
 
     const CellIndexEntry& cell  = cellIndex[ci];
-    uint32_t local_idx          = gi - cell.node_offset;
+    uint32_t localIdx           = gi - cell.node_offset;
 
     PageData* page = fetchPage(ci);
 
-    uint32_t rel_e_start;
-    uint32_t rel_e_end;
+    uint32_t relEStart;
+    uint32_t relEEnd;
 
     if (page)
     {
-        rel_e_start = page->nodes[local_idx].edge_offset;
-        if (local_idx + 1 < cell.node_count)
-            rel_e_end = page->nodes[local_idx + 1].edge_offset;
+        relEStart = page->nodes[localIdx].edge_offset;
+        if (localIdx + 1 < cell.node_count)
+            relEEnd = page->nodes[localIdx + 1].edge_offset;
         else
-            rel_e_end = cell.edge_count;
+            relEEnd = cell.edge_count;
 
-        count = rel_e_end - rel_e_start;
+        count = relEEnd - relEStart;
         if (count > MAX_EDGES_PER_NODE)
         {
             ESP_LOGE("ROUTEREADER", "Truncated edge list for node %u (%u > %u)",
@@ -450,28 +448,37 @@ bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) 
             return true;
         }
 
-        memcpy(buf, &page->edges[rel_e_start], count * sizeof(RouteEdge));
+        memcpy(buf, &page->edges[relEStart], count * sizeof(RouteEdge));
         return true;
     }
 
     // Fallback: read from SD without page cache
-    if (!file) { count = 0; return false; }
+    if (!file)
+    {
+        count = 0;
+        return false;
+    }
 
-    RouteNode n, nxt;
-    if (!getNode(gi, n)) { count = 0; return false; }
-    rel_e_start = n.edge_offset;
+    RouteNode n;
+    RouteNode nxt;
+    if (!getNode(gi, n))
+    {
+        count = 0;
+        return false;
+    }
+    relEStart = n.edge_offset;
 
-    if (local_idx + 1 < cell.node_count)
+    if (localIdx + 1 < cell.node_count)
     {
         if (getNode(gi + 1, nxt))
-            rel_e_end = nxt.edge_offset;
+            relEEnd = nxt.edge_offset;
         else
-            rel_e_end = rel_e_start;
+            relEEnd = relEStart;
     }
     else
-        rel_e_end = cell.edge_count;
+        relEEnd = cell.edge_count;
 
-    count = rel_e_end - rel_e_start;
+    count = relEEnd - relEStart;
     if (count > MAX_EDGES_PER_NODE)
     {
         ESP_LOGE("ROUTEREADER", "Truncated edge list for node %u (%u > %u)",
@@ -482,10 +489,10 @@ bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) 
 
     // Edge block starts after the node block within this cell's data_offset.
     size_t bytes = count * sizeof(RouteEdge);
-    uint32_t edges_start = data_base_offset + cell.data_offset
-                         + cell.node_count * sizeof(RouteNode)
-                         + rel_e_start * sizeof(RouteEdge);
-    return storage.seekAndReadDirect(file, edges_start,
+    uint32_t edgesStart = dataBaseOffset + cell.data_offset
+                        + cell.node_count * sizeof(RouteNode)
+                        + relEStart * sizeof(RouteEdge);
+    return storage.seekAndReadDirect(file, edgesStart,
                                reinterpret_cast<uint8_t*>(buf),
                                bytes) == bytes;
 }
@@ -495,13 +502,16 @@ bool RouteReader::getEdgesForNode(uint32_t gi, RouteEdge* buf, uint32_t& count) 
  */
 void RouteReader::unload()
 {
-    if (file) { storage.close(file); file = nullptr; }
+    if (file)
+    {
+        storage.close(file);
+        file = nullptr;
+    }
     cellIndex.clear();
     turnRestrictions.clear();
     cellEdgeBase.clear();
     pageCache.clear();
-    lru_clock         = 0;
-    data_base_offset  = 0;
-    nodeCount        = 0;
+    lruClock          = 0;
+    dataBaseOffset    = 0;
     loaded            = false;
 }

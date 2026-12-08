@@ -15,6 +15,7 @@
 
 #include "pmtilesReader.hpp"
 #include "vectMapReader.hpp"
+#include "varint.hpp"
 #include "PsramAllocator.hpp"
 
 static const char* TAG = "MVTTILE";
@@ -106,6 +107,14 @@ struct MvtStyleRule
     MvtKind kind;
 };
 
+/**
+ * @brief Packs an RGB888 color into RGB565.
+ *
+ * @param red Red component.
+ * @param green Green component.
+ * @param blue Blue component.
+ * @return RGB565 color.
+ */
 static constexpr uint16_t rgb565(uint8_t red, uint8_t green, uint8_t blue)
 {
     return (uint16_t)(((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3));
@@ -210,43 +219,6 @@ static size_t mvtValueLengths[512];
 static constexpr uint8_t MVT_RULE_UNSET = 0xFF;
 static constexpr uint8_t MVT_RULE_NONE = 0xFE;
 static uint8_t mvtValueRule[512];
-
-/**
- * @brief Read an unsigned LEB128 varint from a memory buffer.
- *
- * @param p     Cursor, advanced past the varint.
- * @param end   End of the buffer.
- * @param value Output value.
- * @return True when a complete varint was read.
- */
-static bool readVarint(const uint8_t*& p, const uint8_t* end, uint64_t& value)
-{
-    uint64_t result = 0;
-    int shift = 0;
-    while (p < end && shift < 64)
-    {
-        const uint8_t byte = *p++;
-        result |= (uint64_t)(byte & 0x7F) << shift;
-        if ((byte & 0x80) == 0)
-        {
-            value = result;
-            return true;
-        }
-        shift += 7;
-    }
-    return false;
-}
-
-/**
- * @brief Decode a zigzag-encoded delta.
- *
- * @param value Encoded value.
- * @return Signed delta.
- */
-static int32_t decodeZigZag(int32_t value)
-{
-    return (value >> 1) ^ -(value & 1);
-}
 
 /**
  * @brief Append an unsigned varint to a buffer.
@@ -984,8 +956,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featureCursor += length2;
                                     continue;
                                 }
-                                cursorX += decodeZigZag((int32_t)deltaX);
-                                cursorY += decodeZigZag((int32_t)deltaY);
+                                cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
+                                cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
 
                                 size_t textSize = textLength;
                                 if (textSize > 127)
@@ -1262,8 +1234,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         geometryOk = false;
                                         break;
                                     }
-                                    cursorX += decodeZigZag((int32_t)deltaX);
-                                    cursorY += decodeZigZag((int32_t)deltaY);
+                                    cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
+                                    cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
                                     const int32_t scaledX = nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
                                     const int32_t scaledY = nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
                                     if (ringSkipped)

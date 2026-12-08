@@ -22,9 +22,9 @@ enum class RouterResult
 class Router
 {
 public:
-    RouterResult route(float src_lat, float src_lon,
-                       float dst_lat, float dst_lon,
-                       TrackVector& out_track);
+    RouterResult route(float srcLat, float srcLon,
+                       float dstLat, float dstLon,
+                       TrackVector& outTrack);
 
 private:
     RouteReader loader;

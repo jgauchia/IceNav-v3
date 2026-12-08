@@ -31,9 +31,9 @@ extern gps_fix fix; /**< Latest parsed GPS fix data. */
 extern NMEAGPS GPS; /**< NMEAGPS parser instance. */
 
 extern bool setTime; /**< Indicates if time should be set from GPS. */
-void calculateSun(); /**< Calculates sunrise and sunset times based on current GPS data. */
+void calculateSun();
 
-const char* getPosixTZ(const char* name); /**< Gets the POSIX time zone string for a given time zone name. @param name Time zone name (e.g., "CET", "UTC"). @return POSIX TZ string. */
+const char* getPosixTZ(const char* name);
 
 extern bool isGpsFixed;		 /**< Indicates whether a valid GPS fix has been acquired. */
 extern long gpsBaudDetected; 	 /**< Detected GPS baud rate. */
@@ -48,7 +48,7 @@ inline constexpr const char *GPS_BAUD_PCAS[] = {"$PCAS01,0*1C\r\n", "$PCAS01,1*1
 inline constexpr const char *GPS_RATE_PCAS[] = {"$PCAS02,1000*2E\r\n", "$PCAS02,500*1A\r\n", "$PCAS02,250*18\r\n", "$PCAS02,200*1D\r\n", "$PCAS02,100*1E\r\n"}; /**< NMEA command strings to set update rate for PCAS modules. */
 inline constexpr uint8_t GPS_RATE_HZ[]       = {1, 2, 4, 5, 10}; /**< Update rate in Hz per GPS_RATE_PCAS index. */
 
-void buildPcas03(char *out, size_t outSize, uint8_t rateIdx); /**< Builds a $PCAS03 command with GSA/GSV decimated to ~1Hz for the given rate index. @param out Output buffer. @param outSize Buffer size. @param rateIdx Update rate index. */
+void buildPcas03(char *out, size_t outSize, uint8_t rateIdx);
 
 /**
  * @brief Satellite Constellation Canvas Definition
@@ -154,8 +154,8 @@ class Gps
     private:
         GpsSnapshot snapshot = {};                              /**< Atomically published copy of {lat,lon,heading,speed} */
         portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED; /**< Spinlock guarding the snapshot, safe across cores */
-        void openPort(unsigned long baud);             /**< Reopens the GPS port at a fixed baud rate */
-        bool receivesNmea(uint16_t timeoutMs);         /**< Waits for a complete NMEA sentence on the open port */
+        void openPort(unsigned long baud);
+        bool receivesNmea(uint16_t timeoutMs);
 
         /**
         * @brief Variables for "fake" GPS signal from loaded track (simulation)
