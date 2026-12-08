@@ -207,7 +207,12 @@ void diagBootReport()
     storage.close(log);
 }
 
-// Task stacks not created yet report -1 as minimum free bytes
+/**
+ * @brief Minimum free stack ever recorded for a task.
+ *
+ * @param handle Task handle, may be null.
+ * @return Free bytes, or -1 when the task has not been created.
+ */
 static int taskStackWatermark(TaskHandle_t handle)
 {
     if (handle == nullptr)

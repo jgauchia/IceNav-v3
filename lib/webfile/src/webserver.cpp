@@ -109,7 +109,7 @@ static void cacheDirectoryContent(const std::string& dir)
         struct dirent* ep;
         while ((ep = readdir(dp)))
         {
-            FileEntry entry;
+            FileEntry entry{};
             entry.name = std::string(ep->d_name);
             entry.isDirectory = (ep->d_type == DT_DIR);
 
@@ -466,9 +466,7 @@ static esp_err_t listFilesHandler(httpd_req_t *req)
     int page = atoi(pageStr);
 
     if (updateList)
-    {
         cacheDirectoryContent(oldDir);
-    }
 
     std::string html = listFiles(true, page);
     httpd_resp_set_type(req, "text/html");
@@ -564,10 +562,6 @@ static esp_err_t fileHandler(httpd_req_t *req)
 
     if (strcmp(fileAction, "download") == 0)
     {
-        fseek(file, 0, SEEK_END);
-        size_t fileSize = ftell(file);
-        fseek(file, 0, SEEK_SET);
-
         httpd_resp_set_type(req, "application/octet-stream");
 
         size_t lastSlash = path.rfind('/');
@@ -765,14 +759,77 @@ static esp_err_t sendSpiffsJS(httpd_req_t *req, const char *jsFile)
 }
 
 // Image handlers
+
+/**
+ * @brief Serves the logo image.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t logoHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/LOGO_LARGE.png"); }
+
+/**
+ * @brief Serves the file icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t filesHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/file.png"); }
+
+/**
+ * @brief Serves the folder icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t folderHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/folder.png"); }
+
+/**
+ * @brief Serves the download icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t downHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/download.png"); }
+
+/**
+ * @brief Serves the upload icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t upHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/upload.png"); }
+
+/**
+ * @brief Serves the delete icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t delHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/delete.png"); }
+
+/**
+ * @brief Serves the reboot icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t rebHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/reboot.png"); }
+
+/**
+ * @brief Serves the list icon.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t listHandler(httpd_req_t *req) { return sendSpiffsImage(req, "/spiffs/gfx/list.png"); }
+
+/**
+ * @brief Serves the JSZip script.
+ *
+ * @param req HTTP request.
+ * @return ESP_OK on success.
+ */
 static esp_err_t jszipHandler(httpd_req_t *req) { return sendSpiffsJS(req, "/spiffs/utils/jszip.min.js"); }
 
 /**
@@ -796,7 +853,14 @@ static uint8_t* findBytes(uint8_t* haystack, size_t haystackLen, const uint8_t* 
  */
 struct ScreenRefreshGuard
 {
+    /**
+     * @brief Holds off screen refresh while the guard lives.
+     */
     ScreenRefreshGuard() { waitScreenRefresh = true; }
+
+    /**
+     * @brief Allows screen refresh again.
+     */
     ~ScreenRefreshGuard() { waitScreenRefresh = false; }
 };
 
@@ -946,9 +1010,7 @@ static esp_err_t uploadHandler(httpd_req_t *req)
 
             uint8_t* headerEnd = findBytes(buf, bufUsed, (const uint8_t*)"\r\n\r\n", 4);
             if (!headerEnd && remaining > 0)
-            {
                 continue;
-            }
 
             if (headerEnd)
             {
@@ -1142,16 +1204,25 @@ void stopWebServer()
 class FileServerHttpd : public IFileServer
 {
 public:
+    /**
+     * @brief Starts the web server.
+     */
     void start() override
     {
         configureWebServer();
     }
 
+    /**
+     * @brief Stops the web server.
+     */
     void stop() override
     {
         stopWebServer();
     }
 
+    /**
+     * @brief Runs the pending web server work.
+     */
     void process() override
     {
         processWebServerTasks();

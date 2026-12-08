@@ -381,7 +381,8 @@ Gps::GpsSnapshot Gps::getSnapshot()
  */
 long Gps::detectRate(int rxPin)
 {
-    long rate = 10000, x = 2000;
+    long rate = 10000;
+    long x = 2000;
     gpio_set_direction((gpio_num_t)rxPin, GPIO_MODE_INPUT);
     gpio_set_pull_mode((gpio_num_t)rxPin, GPIO_PULLUP_ONLY);
 
@@ -706,7 +707,9 @@ void Gps::simFakeGPS(const TrackVector& trackData, uint16_t speed, uint16_t refr
  */
 void calculateSun()
 {
-    double transit, sunrise, sunset;
+    double transit;
+    double sunrise;
+    double sunset;
     calcSunriseSunset(2000 + fix.dateTime.year,
                         fix.dateTime.month,
                         fix.dateTime.date,

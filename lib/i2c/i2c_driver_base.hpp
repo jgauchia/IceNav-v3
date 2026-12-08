@@ -90,17 +90,17 @@ protected:
      * @param reg    Starting register address.
      * @param buffer Destination buffer.
      * @param len    Number of bytes to read.
+     * @return True when the read succeeded.
      */
-    void readBytes(uint8_t reg, uint8_t *buffer, size_t len)
+    bool readBytes(uint8_t reg, uint8_t *buffer, size_t len)
     {
         #ifdef TOUCH_CAPACITIVE
             if (i2cPort >= 0)
             {
-                lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len);
-                return;
+                return lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len).has_value();
             }
         #endif
-        i2c.readBytes(i2cAddr, reg, buffer, len);
+        return i2c.readBytes(i2cAddr, reg, buffer, len) == len;
     }
 
     /**
@@ -111,7 +111,7 @@ protected:
      */
     int16_t read16(uint8_t reg)
     {
-        uint8_t buf[2];
+        uint8_t buf[2] = {0, 0};
         readBytes(reg, buf, 2);
         return static_cast<int16_t>((buf[0] << 8) | buf[1]);
     }
@@ -124,7 +124,7 @@ protected:
      */
     uint16_t read16LE(uint8_t reg)
     {
-        uint8_t buf[2];
+        uint8_t buf[2] = {0, 0};
         readBytes(reg, buf, 2);
         return static_cast<uint16_t>((buf[1] << 8) | buf[0]);
     }

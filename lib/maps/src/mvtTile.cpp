@@ -11,14 +11,11 @@
 #include <cstring>
 
 #include "esp_heap_caps.h"
-
-#ifndef LOG_LOCAL_LEVEL
-#define LOG_LOCAL_LEVEL ESP_LOG_INFO
-#endif
 #include "esp_log.h"
 
 #include "pmtilesReader.hpp"
 #include "vectMapReader.hpp"
+#include "varint.hpp"
 #include "PsramAllocator.hpp"
 
 static const char* TAG = "MVTTILE";
@@ -26,18 +23,67 @@ static const char* TAG = "MVTTILE";
 /// Vertices kept for a single layer feature. Matches Maps::MAX_POLYGON_POINTS,
 /// which is private: a longer ring would be refused by the renderer.
 static constexpr uint16_t MVT_MAX_POINTS = 8192;
-/// Arena block the decoder fills before taking the next one. Six blocks keep the
-/// previous ceilings (3 MB on P4, 1,5 MB on S3), but a light pass only pays the
-/// block it touches and a dense map grows into the rest: the size stops being a
-/// bet on the densest map anybody will load.
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-static constexpr size_t MVT_ARENA_BLOCK_BYTES = 512 * 1024;
 /// Inflated tile scratch: the densest measured z15 tile is 566 KB.
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
 static constexpr size_t MVT_TILE_BYTES = 1024 * 1024;
 #else
-static constexpr size_t MVT_ARENA_BLOCK_BYTES = 256 * 1024;
 static constexpr size_t MVT_TILE_BYTES = 768 * 1024;
 #endif
+
+/**
+ * @brief Arena block size for the PSRAM the board actually has.
+ *
+ * @details On 8 MB a 3D pass leaves holes of about 200 KB, and a block freed last
+ *          pass reports 12 B less than it was asked for, so the block is 128 KB: it
+ *          fits with room to spare and the hole re-forms. Sizes follow installed
+ *          PSRAM, not the target: 512 KB on 32 MB, 256 KB on 16 MB.
+ *
+ * @return Bytes per arena block.
+ */
+static size_t mvtArenaBlockBytes()
+{
+    const size_t psramTotal = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    if (psramTotal >= 32u * 1024u * 1024u)
+        return 512 * 1024;
+    if (psramTotal >= 16u * 1024u * 1024u)
+        return 256 * 1024;
+    return 128 * 1024;
+}
+
+/// Scratch a pass falls back to when the full ceiling cannot share PSRAM with an
+/// arena block. A 3D pass on 8 MB leaves about 1 MB free, so the ceiling never fits.
+static constexpr size_t MVT_TILE_FLOOR_BYTES = 384 * 1024;
+
+/// Smallest block accepted when PSRAM keeps no room for a full one. A densest 3D
+/// tile needs about 230 KB, so a 100 KB leftover still decodes most of it.
+static constexpr size_t MVT_ARENA_MIN_BLOCK_BYTES = 32 * 1024;
+
+/// Blocks below this size keep the eager second-block reserve.
+static constexpr size_t MVT_ARENA_EAGER_BELOW_BYTES = 512 * 1024;
+
+/// Compressed tile room kept for the whole pass. A z10 tile reached 197 KB, and the
+/// buffer has to exist before the arena takes the heap, or the low zooms lose tiles.
+static constexpr size_t MVT_COMPRESSED_BYTES = 256 * 1024;
+
+/// Highest zoom that takes the fixed compressed buffer. From z13 up the tiles are
+/// small and the buffer grows to the tile, which leaves the arena more room.
+static constexpr uint8_t MVT_COMPRESSED_RESERVE_MAX_ZOOM = 12;
+
+/**
+ * @brief Pick the first inflated-tile scratch size from the largest free PSRAM block.
+ *
+ * @details Both buffers come out of that block, so the ceiling stays only while the
+ *          block still holds the arena afterwards. Free size alone is not enough: the
+ *          sum fitted with 34 KB to spare and the arena then missed by 12 bytes.
+ *
+ * @return Bytes to request for the inflated tile scratch.
+ */
+static size_t mvtInitialTileBytes()
+{
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < MVT_TILE_BYTES + mvtArenaBlockBytes())
+        return MVT_TILE_FLOOR_BYTES;
+    return MVT_TILE_BYTES;
+}
 
 /// A drawable kind derived from a style rule. None marks a class the firmware knows
 /// about on purpose only to keep it off the map.
@@ -61,15 +107,23 @@ struct MvtStyleRule
     MvtKind kind;
 };
 
+/**
+ * @brief Packs an RGB888 color into RGB565.
+ *
+ * @param red Red component.
+ * @param green Green component.
+ * @param blue Blue component.
+ * @return RGB565 color.
+ */
 static constexpr uint16_t rgb565(uint8_t red, uint8_t green, uint8_t blue)
 {
     return (uint16_t)(((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3));
 }
 
-/// Compiled style: the rules the firmware draws. Protomaps **basemap v4** layers
-/// and classes only, ordered so a specific class wins over its layer default.
-/// The layers that the v3 schema had and v4 does not — `natural` and
-/// `physical_line` — get no rule: the same ground and water arrive here as
+/// Compiled style: the rules the firmware draws. Protomaps basemap layers and
+/// classes only, ordered so a specific class wins over its layer default.
+/// The layers an older basemap carried and the current one does not — `natural`
+/// and `physical_line` — get no rule: the same ground and water arrive here as
 /// `landcover`, `landuse` and `water`, and a rule for a layer no tile carries
 /// never matches anything.
 ///
@@ -160,42 +214,11 @@ static size_t mvtKeyLengths[128];
 static const uint8_t* mvtValueSlices[512];
 static size_t mvtValueLengths[512];
 
-/**
- * @brief Read an unsigned LEB128 varint from a memory buffer.
- *
- * @param p     Cursor, advanced past the varint.
- * @param end   End of the buffer.
- * @param value Output value.
- * @return True when a complete varint was read.
- */
-static bool readVarint(const uint8_t*& p, const uint8_t* end, uint64_t& value)
-{
-    uint64_t result = 0;
-    int shift = 0;
-    while (p < end && shift < 64)
-    {
-        const uint8_t byte = *p++;
-        result |= (uint64_t)(byte & 0x7F) << shift;
-        if ((byte & 0x80) == 0)
-        {
-            value = result;
-            return true;
-        }
-        shift += 7;
-    }
-    return false;
-}
-
-/**
- * @brief Decode a zigzag-encoded delta.
- *
- * @param value Encoded value.
- * @return Signed delta.
- */
-static int32_t decodeZigZag(int32_t value)
-{
-    return (value >> 1) ^ -(value & 1);
-}
+/// Rule resolved for each value of the current layer, so a class shared by every
+/// feature is looked up once. 0xFF marks a value not seen yet.
+static constexpr uint8_t MVT_RULE_UNSET = 0xFF;
+static constexpr uint8_t MVT_RULE_NONE = 0xFE;
+static uint8_t mvtValueRule[512];
 
 /**
  * @brief Append an unsigned varint to a buffer.
@@ -221,33 +244,32 @@ static bool writeVarint(uint8_t*& dst, uint8_t* dstEnd, uint32_t value)
 }
 
 /**
- * @brief Find the style rule that applies to a layer and class.
+ * @brief Find the index of the style rule that applies to a layer and class.
  *
- * @param layer      Layer name of the MVT feature.
- * @param layerLen   Length of the layer name.
- * @param cls        Class or kind value, may be nullptr.
- * @param clsLen     Length of the class value.
- * @param out        Output rule.
- * @return True when a rule matched.
+ * @details Returns the index so the caller can memoize it per value: the same class
+ *          arrives in every feature of the layer and used to walk the table again.
+ *
+ * @param layer     Layer name of the MVT feature.
+ * @param layerLen  Length of the layer name.
+ * @param cls       Class or kind value, may be nullptr.
+ * @param clsLen    Length of the class value.
+ * @return Index into MVT_STYLE, or -1 when no rule matches.
  */
-static bool findStyle(const char* layer, size_t layerLen, const char* cls, size_t clsLen, MvtStyleRule& out)
+static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cls, size_t clsLen)
 {
+    int16_t index = 0;
     for (const MvtStyleRule& rule : MVT_STYLE)
     {
-        if (strlen(rule.layer) != layerLen || strncmp(rule.layer, layer, layerLen) != 0)
-            continue;
-        if (rule.cls == nullptr)
+        if (strlen(rule.layer) == layerLen && strncmp(rule.layer, layer, layerLen) == 0)
         {
-            out = rule;
-            return true;
+            if (rule.cls == nullptr)
+                return index;
+            if (cls != nullptr && strlen(rule.cls) == clsLen && strncmp(rule.cls, cls, clsLen) == 0)
+                return index;
         }
-        if (cls != nullptr && strlen(rule.cls) == clsLen && strncmp(rule.cls, cls, clsLen) == 0)
-        {
-            out = rule;
-            return true;
-        }
+        index++;
     }
-    return false;
+    return -1;
 }
 
 /**
@@ -280,68 +302,233 @@ static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defa
 /**
  * @brief Fetch and inflate one MVT tile into the scratch buffer.
  *
- * @param tileX   Global tile column.
- * @param tileY   Global tile row.
- * @param zoom    Zoom level.
- * @param outSize Output: inflated size.
+ * @param tileX     Global tile column.
+ * @param tileY     Global tile row.
+ * @param zoom      Zoom level.
+ * @param outSize   Output: inflated size.
+ * @param readUs    Accumulator for the storage read, or null.
+ * @param inflateUs Accumulator for the inflation, or null.
  * @return Pointer to the inflated tile, or nullptr.
  */
-uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize)
+uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs, uint32_t* inflateUs)
 {
     outSize = 0;
+    if (readUs != nullptr)
+        *readUs = 0;
+    if (inflateUs != nullptr)
+        *inflateUs = 0;
     if (!PmtilesReader::isOpen())
         return nullptr;
 
     uint64_t offset = 0;
     uint32_t length = 0;
     if (!PmtilesReader::findTile(tileX, tileY, zoom, offset, length))
-        return nullptr;
-
-    if (!ensureMvtBuffers())
-        return nullptr;
-
-    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
     {
-        // The caller logs the tile and the reason, so a failed tile leaves one line.
+        ESP_LOGW(TAG, "z%u tile %u,%u: %s", (unsigned)zoom, (unsigned)tileX, (unsigned)tileY,
+                 PmtilesReader::lastError());
+        return nullptr;
+    }
+
+    if (!ensureMvtScratch())
+        return nullptr;
+
+    // Low zooms carry tiles of 100 KB and more compressed, and the first tile of the
+    // pass is the only moment the buffer can be sized before the arena takes the heap.
+    if (zoom <= MVT_COMPRESSED_RESERVE_MAX_ZOOM)
+        PmtilesReader::reserveTileBuffer(MVT_COMPRESSED_BYTES);
+
+    // A low zoom tile inflates past the floor a 3D pass can afford. The archive
+    // announces the size in the gzip trailer, so the scratch is grown before the
+    // tile is inflated and that tile is read only once.
+    const size_t inflatedBytes = PmtilesReader::inflatedSize(offset, length);
+    if (inflatedBytes > mvtTileBufferSize)
+    {
+        growMvtScratch(inflatedBytes);
+        if (!mvtTileBuffer)
+            return nullptr;
+    }
+
+    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
+    {
+        ESP_LOGW(TAG, "z%u tile %u,%u: %s (scratch %u B)", (unsigned)zoom, (unsigned)tileX,
+                 (unsigned)tileY, PmtilesReader::lastError(), (unsigned)mvtTileBufferSize);
         outSize = 0;
         return nullptr;
     }
+
+    // The arena is taken once the tile is in hand: a low zoom tile needs several
+    // hundred KB in the compressed buffer, and a block reserved before that left
+    // the tile without room.
+    if (!ensureMvtArena())
+        return nullptr;
     return mvtTileBuffer;
 }
 
 /**
  * @brief Allocate the MVT working buffers.
  *
- * @details The arena is taken first and as early as possible: a large
- *          compressed tile grows the reader buffer before the first decode, and
- *          that growth can take the contiguous block the arena needs.
+ * @details The tile scratch is taken first and the arena block after it: on a
+ *          board with 8 MB of PSRAM a 3D pass only has about 1 MB left, and an
+ *          arena block taken beforehand left the scratch without room.
  *
  * @return True when both buffers are ready.
  */
 bool Maps::ensureMvtBuffers()
 {
-    if (!mvtArena)
+    return ensureMvtScratch() && ensureMvtArena();
+}
+
+/**
+ * @brief Allocate the inflated-tile scratch alone.
+ *
+ * @details A low zoom tile arrives compressed at several hundred KB, so the
+ *          compressed buffer has to be taken before any arena block: with the
+ *          arena already reserved a z11 tile found no room and left the window
+ *          empty.
+ *
+ * @return True when the scratch is ready.
+ */
+bool Maps::ensureMvtScratch()
+{
+    if (!mvtTileBuffer)
     {
-        if (!takeMvtArenaBlock())
+        size_t tileBytes = mvtInitialTileBytes();
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+        if (!mvtTileBuffer && tileBytes > MVT_TILE_FLOOR_BYTES)
         {
-            ESP_LOGE(TAG, "no memory for the feature arena (%u B block)", (unsigned)MVT_ARENA_BLOCK_BYTES);
+            tileBytes = MVT_TILE_FLOOR_BYTES;
+            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+        }
+        if (!mvtTileBuffer)
+        {
+            ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u, internal free %u, internal largest %u",
+                     (unsigned)tileBytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             return false;
         }
+        mvtTileBufferSize = tileBytes;
+    }
+
+    return true;
+}
+
+/**
+ * @brief Grow the inflated-tile scratch to hold a tile of a known size.
+ *
+ * @details The size comes from the archive, so the buffer is sized before the
+ *          tile is inflated instead of inflating into a buffer known to be too
+ *          small and reading the same tile again. The request is clamped to the
+ *          scratch ceiling and to the largest free PSRAM block; when the new
+ *          block leaves no room, the previous size is taken back so the next
+ *          tile is not lost.
+ *
+ * @param bytes Inflated size of the tile about to be read.
+ */
+void Maps::growMvtScratch(size_t bytes)
+{
+    if (mvtTileBuffer && mvtTileBufferSize >= bytes)
+        return;
+
+    const size_t previous = mvtTileBufferSize;
+    size_t target = (bytes > MVT_TILE_BYTES) ? MVT_TILE_BYTES : bytes;
+    heap_caps_free(mvtTileBuffer);
+    mvtTileBuffer = nullptr;
+    mvtTileBufferSize = 0;
+
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (largest < target)
+        target = largest;
+    if (target > previous)
+    {
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
+        if (mvtTileBuffer)
+            mvtTileBufferSize = target;
     }
 
     if (!mvtTileBuffer)
     {
-        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(MVT_TILE_BYTES, MALLOC_CAP_SPIRAM));
-        if (!mvtTileBuffer)
-            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(MVT_TILE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!mvtTileBuffer)
-        {
-            ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B)", (unsigned)MVT_TILE_BYTES);
-            return false;
-        }
-        mvtTileBufferSize = MVT_TILE_BYTES;
+        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(previous, MALLOC_CAP_SPIRAM));
+        if (mvtTileBuffer)
+            mvtTileBufferSize = previous;
     }
 
+    if (!mvtTileBuffer)
+        ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u",
+                 (unsigned)bytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+}
+
+/**
+ * @brief Allocate the first arena block and, below 512 KB, take the second one ahead of time.
+ *
+ * @details Called once the tile is inflated, so the arena only keeps what the
+ *          scratch and the compressed tile left over. A 512 KB block holds the
+ *          densest measured tile, so the second one is left to the decoder;
+ *          smaller blocks keep the eager reserve against fragmentation.
+ *
+ * @return True when the first block is ready.
+ */
+bool Maps::ensureMvtArena()
+{
+    if (!mvtArena)
+    {
+        if (!takeMvtArenaBlock())
+        {
+            ESP_LOGE(TAG, "no memory for the feature arena (%u B block): psram free %u, psram largest %u, internal free %u, internal largest %u",
+                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            return false;
+        }
+        // A 512 KB block holds the densest measured tile; the decoder asks for the next one.
+        // S3: re-measure its per-tile peak before extending this to 128/256 KB blocks.
+        if (mvtArenaSize < MVT_ARENA_EAGER_BELOW_BYTES && !reserveMvtArenaBlock())
+            ESP_LOGW(TAG, "no second arena block (%u B): psram free %u, psram largest %u",
+                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    }
+
+    return true;
+}
+
+/**
+ * @brief Add one more arena block without moving the decoder.
+ *
+ * @return True when the block was allocated; false when PSRAM has no room left.
+ */
+bool Maps::reserveMvtArenaBlock()
+{
+    if (mvtBlockCount >= MVT_ARENA_BLOCK_COUNT)
+        return false;
+
+    const size_t blockBytes = mvtArenaBlockBytes();
+    size_t bytes = blockBytes;
+    uint8_t* block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+    if (!block)
+    {
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        if (largest >= MVT_ARENA_MIN_BLOCK_BYTES && largest < blockBytes)
+        {
+            // A full block no longer fits, but the leftover hole still holds part
+            // of the tile: a smaller last block decodes that part instead of
+            // dropping every feature left in the pass.
+            bytes = largest;
+            block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+            if (!block)
+            {
+                bytes = MVT_ARENA_MIN_BLOCK_BYTES;
+                block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+            }
+        }
+    }
+    if (!block)
+        return false;
+    mvtBlocks[mvtBlockCount] = block;
+    mvtBlockBytes[mvtBlockCount] = bytes;
+    mvtBlockCount++;
     return true;
 }
 
@@ -355,20 +542,12 @@ bool Maps::takeMvtArenaBlock()
     if (mvtBlockIndex >= MVT_ARENA_BLOCK_COUNT)
         return false;
 
-    if (mvtBlockIndex >= mvtBlockCount)
-    {
-        uint8_t* block = static_cast<uint8_t*>(heap_caps_malloc(MVT_ARENA_BLOCK_BYTES, MALLOC_CAP_SPIRAM));
-        if (!block)
-            block = static_cast<uint8_t*>(heap_caps_malloc(MVT_ARENA_BLOCK_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!block)
-            return false;
-        mvtBlocks[mvtBlockCount] = block;
-        mvtBlockCount++;
-    }
+    if (mvtBlockIndex >= mvtBlockCount && !reserveMvtArenaBlock())
+        return false;
 
     mvtArena = mvtBlocks[mvtBlockIndex];
+    mvtArenaSize = mvtBlockBytes[mvtBlockIndex];
     mvtBlockIndex++;
-    mvtArenaSize = MVT_ARENA_BLOCK_BYTES;
     mvtArenaUsed = 0;
     return true;
 }
@@ -394,9 +573,16 @@ void Maps::releaseMvtMemory()
     // Blocks are only taken as the pass needs them, so the peak is the last one.
     if (mvtBlockCount > 0 && mvtBlockIndex > 0)
     {
-        const size_t used = (size_t)(mvtBlockIndex - 1) * MVT_ARENA_BLOCK_BYTES + mvtArenaUsed;
+        size_t used = mvtArenaUsed;
+        size_t total = 0;
+        for (uint8_t block = 0; block < mvtBlockCount; block++)
+        {
+            total += mvtBlockBytes[block];
+            if (block + 1 < mvtBlockIndex)
+                used += mvtBlockBytes[block];
+        }
         ESP_LOGI(TAG, "arena peak %u of %u B in %u blocks", (unsigned)used,
-                 (unsigned)(mvtBlockCount * MVT_ARENA_BLOCK_BYTES), (unsigned)mvtBlockCount);
+                 (unsigned)total, (unsigned)mvtBlockCount);
     }
 
     for (uint8_t block = 0; block < MVT_ARENA_BLOCK_COUNT; block++)
@@ -404,6 +590,7 @@ void Maps::releaseMvtMemory()
         if (mvtBlocks[block])
             heap_caps_free(mvtBlocks[block]);
         mvtBlocks[block] = nullptr;
+        mvtBlockBytes[block] = 0;
     }
     mvtBlockCount = 0;
     mvtBlockIndex = 0;
@@ -458,8 +645,6 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
 {
     if (!data || dataSize == 0)
         return;
-
-    esp_log_level_set(TAG, ESP_LOG_INFO);
 
     if (!ensureMvtBuffers())
         return;
@@ -549,22 +734,22 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             extent = (uint32_t)scalar;
                     }
                     else if (layerWire == 1)
-                    {
                         scan += 8;
-                    }
                     else if (layerWire == 5)
-                    {
                         scan += 4;
-                    }
                     else
-                    {
                         break;
-                    }
                 }
 
                 MvtStyleRule defaultRule = {};
                 const bool layerKnown = (layerName != nullptr) &&
                                         layerHasRules(layerName, layerNameLength, defaultRule);
+                if (layerKnown)
+                    memset(mvtValueRule, MVT_RULE_UNSET, sizeof(mvtValueRule));
+                // The basemap encodes every layer at extent 4096, where scaling a
+                // coordinate to the tile is the identity and the division costs a
+                // __divdi3 per point.
+                const bool nativeExtent = (extent == 4096);
 
                 const uint8_t* featureCursor = layer;
                 while (layerKnown && featureCursor < scanEnd)
@@ -623,17 +808,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         geomType = (uint32_t)scalar;
                                 }
                                 else if (featureWire == 1)
-                                {
                                     walk += 8;
-                                }
                                 else if (featureWire == 5)
-                                {
                                     walk += 4;
-                                }
                                 else
-                                {
                                     break;
-                                }
                             }
 
                             MvtStyleRule rule = defaultRule;
@@ -704,8 +883,19 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                                          (nameLength == 4 && strncmp(name, "kind", 4) == 0) ||
                                                          (nameLength == 8 && strncmp(name, "subclass", 8) == 0);
                                     if (isClass)
-                                        findStyle(layerName, layerNameLength,
-                                                  reinterpret_cast<const char*>(stringCursor), (size_t)stringLength, rule);
+                                    {
+                                        uint8_t ruleIndex = mvtValueRule[(uint16_t)tagValue];
+                                        if (ruleIndex == MVT_RULE_UNSET)
+                                        {
+                                            const int16_t found = findStyleIndex(layerName, layerNameLength,
+                                                                                reinterpret_cast<const char*>(stringCursor),
+                                                                                (size_t)stringLength);
+                                            ruleIndex = (found < 0) ? MVT_RULE_NONE : (uint8_t)found;
+                                            mvtValueRule[(uint16_t)tagValue] = ruleIndex;
+                                        }
+                                        if (ruleIndex != MVT_RULE_NONE)
+                                            rule = MVT_STYLE[ruleIndex];
+                                    }
                                     if (nameLength == 4 && strncmp(name, "name", 4) == 0)
                                     {
                                         textPointer = reinterpret_cast<const char*>(stringCursor);
@@ -754,8 +944,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featureCursor += length2;
                                     continue;
                                 }
-                                cursorX += decodeZigZag((int32_t)deltaX);
-                                cursorY += decodeZigZag((int32_t)deltaY);
+                                cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
+                                cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
 
                                 size_t textSize = textLength;
                                 if (textSize > 127)
@@ -770,8 +960,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 uint8_t* payload = mvtArena + mvtArenaUsed;
                                 mvtArenaUsed += payloadSize;
 
-                                const int16_t px = (int16_t)((int64_t)cursorX * 4096 / (int64_t)extent);
-                                const int16_t py = (int16_t)((int64_t)cursorY * 4096 / (int64_t)extent);
+                                const int16_t px = (int16_t)(nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent));
+                                const int16_t py = (int16_t)(nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent));
                                 memcpy(payload, &px, 2);
                                 memcpy(payload + 2, &py, 2);
                                 payload[4] = (uint8_t)textSize;
@@ -782,14 +972,12 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     const uint16_t poolIndex = (uint16_t)featurePool.size();
                                     featurePool.push_back({payload, NavGeomType::Text, (uint16_t)payloadSize, 1,
                                                            screenX, screenY, rule.color, rule.width, false,
-                                                           0, 0, 0, 0, rule.priority, false});
+                                                           0, 0, 0, 0, rule.priority});
                                     layersText[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }
                                 else
-                                {
                                     poolDropped++;
-                                }
                                 featureCursor += length2;
                                 continue;
                             }
@@ -899,14 +1087,12 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featurePool.push_back({payload, navType, payloadSize, sliceCount,
                                                            screenX, screenY, rule.color, rule.width, false,
                                                            (uint8_t)minPx, (uint8_t)minPy, (uint8_t)maxPx, (uint8_t)maxPy,
-                                                           rule.priority, false});
+                                                           rule.priority});
                                     layers[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }
                                 else
-                                {
                                     poolDropped++;
-                                }
                                 return true;
                             };
 
@@ -1032,10 +1218,10 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         geometryOk = false;
                                         break;
                                     }
-                                    cursorX += decodeZigZag((int32_t)deltaX);
-                                    cursorY += decodeZigZag((int32_t)deltaY);
-                                    const int32_t scaledX = (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
-                                    const int32_t scaledY = (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
+                                    cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
+                                    cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
+                                    const int32_t scaledX = nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
+                                    const int32_t scaledY = nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
                                     if (ringSkipped)
                                         continue;
                                     // A vertex that lands on the pixel of the previous one
@@ -1125,17 +1311,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             break;
                     }
                     else if (layerWire == 1)
-                    {
                         featureCursor += 8;
-                    }
                     else if (layerWire == 5)
-                    {
                         featureCursor += 4;
-                    }
                     else
-                    {
                         break;
-                    }
                 }
             }
             fieldCursor += length;
@@ -1147,17 +1327,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                 break;
         }
         else if (wire == 1)
-        {
             fieldCursor += 8;
-        }
         else if (wire == 5)
-        {
             fieldCursor += 4;
-        }
         else
-        {
             break;
-        }
     }
 
     if (arenaExhausted)

@@ -46,6 +46,9 @@ RTC_DATA_ATTR bool   rtcTimeValid = false;
 class PowerS3 : public IPower
 {
 public:
+    /**
+     * @brief Disables the radio when DISABLE_RADIO is defined.
+     */
     PowerS3()
     {
         #ifdef DISABLE_RADIO
@@ -55,6 +58,9 @@ public:
         #endif
     }
 
+    /**
+     * @brief Enters light sleep and restores the display and tasks on wake.
+     */
     void suspend() override
     {
         int brightness = tft.getBrightness();
@@ -72,6 +78,9 @@ public:
         ESP_LOGV(TAG, "Exited sleep mode");
     }
 
+    /**
+     * @brief Powers off the peripherals and enters deep sleep.
+     */
     void shutdown() override
     {
         powerOffPeripherals();

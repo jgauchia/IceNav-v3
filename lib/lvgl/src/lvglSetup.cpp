@@ -21,6 +21,17 @@
 
 static const char *TAG = "LVGL";
 
+/**
+ * @brief Heading change that earns a repaint during a two-finger rotation.
+ *
+ * @details A rotated frame is composed per pixel and costs tens of milliseconds on both
+ *          boards, while the touch is read every few milliseconds: asking for a repaint on
+ *          every read queues frames faster than they can be painted and the gesture stretches
+ *          instead of turning. The angle keeps accumulating on every read, so the view still
+ *          tracks the fingers; only the repaint waits until the turn is worth one.
+ */
+static constexpr float ROTATE_REDRAW_DEGREES = 2.0f;
+
 extern void triggerMapRedraw();
 
 volatile bool twoFingerGesture = false; /**< True while two touch points are reported; suppresses single-finger scroll during pinch/rotate. */
@@ -122,6 +133,13 @@ static bool bindDsiPanelBuffers()
     return true;
 }
 
+/**
+ * @brief Binds the LVGL draw buffers that match the rotation.
+ *
+ * @details Without rotation the panel framebuffers are used; otherwise two PSRAM buffers.
+ *
+ * @param rotation Display rotation.
+ */
 static void bindBuffersForRotation(lv_display_rotation_t rotation)
 {
     if (rotation == LV_DISPLAY_ROTATION_0)
@@ -188,8 +206,10 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
     static unsigned long lastTime = 0;
     
     // Variables for drag detection
-    static int16_t startX = -1, startY = -1;
+    static int16_t startX = -1;
+    static int16_t startY = -1;
     static bool isDrag = false;
+    static float lastRotRedrawHeading = 0.0f;
     const int DRAG_THRESHOLD = 30; // Increased threshold to 30px
 
     int count = 0;
@@ -226,6 +246,14 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
         pinchActive = false;
         prevValid = false;
         lastZoomDir = ZOOM_NONE;
+        if (twoFingerGesture && mapView.manualHeading != lastRotRedrawHeading)
+        {
+            // Whatever the threshold swallowed during the gesture lands in the last frame, so
+            // the map settles on the angle the fingers left it at.
+            lastRotRedrawHeading = mapView.manualHeading;
+            mapView.redrawMap = true;
+            triggerMapRedraw();
+        }
         rotationLocked = false;
         zoomLocked = false;
         twoFingerGesture = false;
@@ -364,8 +392,17 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
                         mapView.manualHeading -= rotDelta;
                         if (mapView.manualHeading >= 360.0f) mapView.manualHeading -= 360.0f;
                         if (mapView.manualHeading <    0.0f) mapView.manualHeading += 360.0f;
-                        mapView.redrawMap = true;
-                        triggerMapRedraw();
+                        float turned = mapView.manualHeading - lastRotRedrawHeading;
+                        if (turned < 0.0f)
+                            turned = -turned;
+                        if (turned > 180.0f)
+                            turned = 360.0f - turned;
+                        if (turned >= ROTATE_REDRAW_DEGREES)
+                        {
+                            lastRotRedrawHeading = mapView.manualHeading;
+                            mapView.redrawMap = true;
+                            triggerMapRedraw();
+                        }
                     }
                 }
                 if (!rotationLocked)
@@ -627,7 +664,6 @@ void initLVGL()
     #ifdef TOUCH_INPUT
         lv_indev_t *indev_drv = lv_indev_create();
         lv_indev_set_type(indev_drv, LV_INDEV_TYPE_POINTER);
-        // lv_indev_set_long_press_time(indev_drv, 1500);
         lv_indev_set_read_cb(indev_drv, touchRead);
     #endif
 
@@ -695,14 +731,6 @@ void loadMainScreen()
     isScrolled = true;
     isSearchingSat = false;
     gpxAction = WPT_NONE;
-
-    if (lv_display_get_rotation(display_drv) != LV_DISPLAY_ROTATION_0)
-    {
-#ifndef PANEL_BUS_DSI
-        display().setRotation(0);
-#endif
-        lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-    }
 
     lv_obj_remove_flag(menuBtn,LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(optionsScrim, LV_OBJ_FLAG_HIDDEN);

@@ -1,7 +1,7 @@
 /**
  * @file routeBinFormat.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
- * @brief  ROUTE.bin binary format structs (0.1° subcell grid)
+ * @brief  ROUTE.bin binary format structs (0.05° subcell grid)
  * @version 0.3.3
  * @date 2026-10
  */
@@ -13,8 +13,7 @@ static constexpr char ROUTE_MAGIC[4] = {'R','O','U','T'};
 
 static constexpr uint32_t NODE_NONE = UINT32_MAX;
 
-// Returns the ROUTE.bin path for the given max-speed preference (km/h).
-// Must match the subdirectory layout produced by route_generator: CAR / BIKE / WALK.
+/** @brief ROUTE.bin path of the profile for a speed in km/h: walk up to 5, bike up to 25, car above. */
 static inline const char* routeBinPath(uint16_t routeSpeed)
 {
     if (routeSpeed <= 5)
@@ -26,7 +25,7 @@ static inline const char* routeBinPath(uint16_t routeSpeed)
 
 #pragma pack(push, 1)
 
-// File header — 32 bytes
+/** @brief File header of ROUTE.bin, 32 bytes. */
 struct RouteFileHeader
 {
     char     magic[4];
@@ -37,11 +36,11 @@ struct RouteFileHeader
 };
 static_assert(sizeof(RouteFileHeader) == 32, "RouteFileHeader size mismatch");
 
-// Per-cell index entry — 20 bytes
+/** @brief Cell index entry, 20 bytes: where each cell keeps its nodes and edges. */
 struct CellIndexEntry
 {
-    int32_t  lat_e4;         // lat × 10000, snapped to 0.1° grid
-    int32_t  lon_e4;         // lon × 10000, snapped to 0.1° grid
+    int32_t  lat_e4;         // lat × 10000, snapped to 0.05° grid
+    int32_t  lon_e4;         // lon × 10000, snapped to 0.05° grid
     uint32_t node_offset;    // global index of first node (for cellForNode / nearestNode)
     uint16_t node_count;
     uint32_t data_offset;    // byte offset from start of data block: cell stores [nodes][edges] contiguously
@@ -49,6 +48,7 @@ struct CellIndexEntry
 };
 static_assert(sizeof(CellIndexEntry) == 20, "CellIndexEntry size mismatch");
 
+/** @brief Graph node, 8 bytes: position relative to its cell centre. */
 struct RouteNode
 {
     int16_t  lat_off;       // (lat − cell_center_lat) / 0.05° × 65536, clamp ±32767
@@ -57,17 +57,18 @@ struct RouteNode
 };
 static_assert(sizeof(RouteNode) == 8, "RouteNode size mismatch");
 
-// Rebuild absolute degrees from cell SW corner (lat_e4/lon_e4) + node offset.
-// Matches the generator's quantization: offset 0 = cell centre, 1 step ≈ 0.085 m.
-static inline float nodeLatDeg(int32_t cell_lat_e4, int16_t lat_off)
+/** @brief Absolute latitude of a node from its cell SW corner and offset. */
+static inline float nodeLatDeg(int32_t cellLatE4, int16_t latOff)
 {
-    return (cell_lat_e4 + 250) / 10000.0f + lat_off * (0.05f / 65536.0f);
+    return (cellLatE4 + 250) / 10000.0f + latOff * (0.05f / 65536.0f);
 }
-static inline float nodeLonDeg(int32_t cell_lon_e4, int16_t lon_off)
+/** @brief Absolute longitude of a node from its cell SW corner and offset. */
+static inline float nodeLonDeg(int32_t cellLonE4, int16_t lonOff)
 {
-    return (cell_lon_e4 + 250) / 10000.0f + lon_off * (0.05f / 65536.0f);
+    return (cellLonE4 + 250) / 10000.0f + lonOff * (0.05f / 65536.0f);
 }
 
+/** @brief Directed edge of the graph, 12 bytes. */
 struct RouteEdge
 {
     uint32_t dst_node;       // global node index (absolute)
@@ -80,8 +81,7 @@ static_assert(sizeof(RouteEdge) == 12, "RouteEdge size mismatch");
 
 #pragma pack(pop)
 
-// Turn restriction: prohibits travelling in_edge -> out_edge through via_node.
-// Edge indices are global (see route_generator.md).
+/** @brief Forbids going from one edge to another through a node; edge indices are global. */
 struct TurnRestriction
 {
     uint32_t via_node;   // global node index

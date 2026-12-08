@@ -28,6 +28,9 @@
     #include "imu.hpp"
 #endif
 
+/**
+ * @brief Initializes board pins, power management and the shared I2C devices.
+ */
 void initHAL()
 {
     #ifdef POWER_SAVE
