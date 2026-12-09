@@ -193,7 +193,7 @@ public:
     void generateMap(uint8_t zoom);
     void requestGenerate(uint8_t zoom);
     void composeMap();
-    void displayMap();
+    bool displayMap();
     void setWaypoint(float wptLat, float wptLon);
     /** @brief Whether a destination waypoint is set. */
     bool getHasWaypoint() const { return hasWaypoint; }
@@ -286,6 +286,10 @@ private:
     std::vector<uint16_t, PsramAllocator<uint16_t>> layers[16];
     std::vector<uint16_t, PsramAllocator<uint16_t>> layersCasing[16];
     std::vector<uint16_t, PsramAllocator<uint16_t>> layersText[16];
+    uint32_t decoded3DCells = 0;    ///< Grid cells the layers hold for the 3D, 0 when stale.
+    int32_t decoded3DTlX = 0;       ///< Grid origin column of those cells.
+    int32_t decoded3DTlY = 0;       ///< Grid origin row of those cells.
+    uint8_t decoded3DZoom = 0;      ///< Zoom of those cells.
     std::vector<uint16_t, PsramAllocator<uint16_t>> ringEndsCache;
     std::vector<LabelRect, PsramAllocator<LabelRect>> placedLabelsCache;
     std::vector<TileLabel, PsramAllocator<TileLabel>> tileLabels[TILE_LABEL_SLOTS];
@@ -354,6 +358,14 @@ private:
     void draw3DTrack(const P3DView& view);
     void draw3DWaypoint(const P3DView& view);
     void draw3DTileLabels(const P3DView& view);
+    void draw3DVectorGround(const P3DView& view, uint16_t skyRaw);
+    void draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, uint32_t& cells);
+    bool ground3DVisible(const P3DView& view, float x0, float y0, float x1, float y1) const;
+    uint32_t project3DRing(const P3DView& view, const int16_t* coords, uint32_t count,
+                           float originX, float originY, uint32_t used);
+    void draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref);
+    void draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isCasing);
+    void draw3DVectorPoint(const P3DView& view, const FeatureRef& ref);
     void drawTileLabels(const ViewXform& view);
     template <typename VisitFn>
     void forEachTileLabel(VisitFn visit);

@@ -34,6 +34,7 @@ uint16_t  VectMapReader::paletteCount = 0;
 
 VectMapReader::PackSlot VectMapReader::packSlots[NAV_PACK_SLOTS];
 uint8_t VectMapReader::activeSlot = 0;
+static uint32_t packSlotClock = 0;
 
 // RAM index cache: keeps sparse-index lookups (bitmap block + rank + entry)
 // off the SD card across viewport rows. Falls back to plain per-read lookups
@@ -262,13 +263,14 @@ void VectMapReader::clearSlot(uint8_t slot)
     cached.bitmapBytes  = 0;
     cached.indexCount   = 0;
     cached.paletteCount = 0;
+    cached.lastUse      = 0;
 }
 
 /**
  * @brief Opens a packed tile container for the given zoom level.
  *
- * @details The pack of the previous zoom stays open in a second slot, so alternating between
- *          two zoom levels does not pay the SD open and the palette read again.
+ * @details The packs of the most recently used zooms stay open in their slots, so going back
+ *          to one of them does not pay the SD open and the palette read again.
  *
  * @param zoom Zoom level.
  * @return True if successful.
@@ -286,11 +288,26 @@ bool VectMapReader::openPack(uint8_t zoom)
             continue;
         activeSlot = i;
         loadActiveSlot(i);
+        packSlots[i].lastUse = ++packSlotClock;
         invalidateIndexCache();
         return true;
     }
 
-    const uint8_t nextSlot = (uint8_t)(activeSlot ^ 1u);
+    uint8_t nextSlot = activeSlot;
+    uint32_t oldestUse = UINT32_MAX;
+    for (uint8_t i = 0; i < NAV_PACK_SLOTS; i++)
+    {
+        if (packSlots[i].file == nullptr)
+        {
+            nextSlot = i;
+            break;
+        }
+        if (i != activeSlot && packSlots[i].lastUse < oldestUse)
+        {
+            oldestUse = packSlots[i].lastUse;
+            nextSlot = i;
+        }
+    }
     clearSlot(nextSlot);
     resetActiveState();
 
@@ -307,6 +324,7 @@ bool VectMapReader::openPack(uint8_t zoom)
 
     activeSlot = nextSlot;
     saveActiveSlot();
+    packSlots[activeSlot].lastUse = ++packSlotClock;
     invalidateIndexCache();
     return true;
 }

@@ -196,20 +196,28 @@ static void asyncMapUpdateCb(void * user_data)
         mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
                                     ? lv_obj_get_height(climbOverlay) / 2
                                     : 0;
-        mapView.displayMap();
-        map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-        lv_obj_invalidate(mapImage);
-        mapView.redrawMap = false;
-
-        if (mapView.is3DActive())
+        if (!mapView.displayMap())
         {
-            int navOffset = mapView.mapScrHeight / 4;
-            if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                navOffset += lv_obj_get_height(climbOverlay) / 2;
-            lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
+            // The map mutex was busy: keep the frame pending instead of marking it painted.
+            mapView.redrawMap = true;
+            triggerMapRedraw();
         }
         else
-            lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        {
+            map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
+            lv_obj_invalidate(mapImage);
+            mapView.redrawMap = false;
+
+            if (mapView.is3DActive())
+            {
+                int navOffset = mapView.mapScrHeight / 4;
+                if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
+                    navOffset += lv_obj_get_height(climbOverlay) / 2;
+                lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
+            }
+            else
+                lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        }
     }
 #else
     mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))

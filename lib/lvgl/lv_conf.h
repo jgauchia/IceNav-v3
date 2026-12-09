@@ -229,6 +229,23 @@
         #define  LV_DRAW_SW_ASM_CUSTOM_INCLUDE ""
     #endif
 
+    /** Map image (RGB565_SWAPPED) into the RGB565 framebuffer: copy and byte swap in one pass. */
+    #ifndef __ASSEMBLY__
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        int icenavBlendSwapped(void * dest, int destStride, const void * src, int srcStride,
+                               int width, int height);
+        #ifdef __cplusplus
+        }
+        #endif
+    #endif
+    #if defined(CONFIG_IDF_TARGET_ESP32P4)
+        #define LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565(dsc) \
+            icenavBlendSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->src_buf, (dsc)->src_stride, \
+                               (dsc)->dest_w, (dsc)->dest_h)
+    #endif
+
     /** Enable drawing complex gradients in software: linear at an angle, radial or conical */
     #define LV_USE_DRAW_SW_COMPLEX_GRADIENTS    0
 #endif

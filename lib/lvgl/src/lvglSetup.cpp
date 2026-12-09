@@ -40,6 +40,387 @@ SemaphoreHandle_t lvgl_mutex = NULL;
 
 lv_display_t *display_drv; /**< LVGL display driver */
 
+extern volatile uint32_t spikeSwapCalls;
+extern volatile uint32_t spikeSwapUs;
+
+static uint32_t spikeInvPendingPx = 0;
+static uint32_t spikeInvPendingCount = 0;
+
+#ifdef SPIKE_INV_WRAP
+struct SpikeRect
+{
+    int16_t x1;
+    int16_t y1;
+    int16_t x2;
+    int16_t y2;
+    uint16_t count;
+};
+static SpikeRect spikeRects[6] = {};
+static uint8_t spikeRectCount = 0;
+
+extern "C" lv_result_t __real_lv_inv_area(lv_display_t* disp, const lv_area_t* area);
+extern "C" lv_result_t __wrap_lv_inv_area(lv_display_t* disp, const lv_area_t* area)
+{
+    if (area != nullptr)
+    {
+        spikeInvPendingPx += lv_area_get_size(area);
+        spikeInvPendingCount++;
+        uint8_t found = spikeRectCount;
+        for (uint8_t i = 0; i < spikeRectCount; i++)
+        {
+            if (spikeRects[i].x1 == area->x1 && spikeRects[i].y1 == area->y1 &&
+                spikeRects[i].x2 == area->x2 && spikeRects[i].y2 == area->y2)
+                found = i;
+        }
+        if (found == spikeRectCount && spikeRectCount < 6)
+        {
+            spikeRects[found] = {(int16_t)area->x1, (int16_t)area->y1, (int16_t)area->x2, (int16_t)area->y2, 0};
+            spikeRectCount++;
+        }
+        if (found < spikeRectCount)
+            spikeRects[found].count++;
+    }
+    return __real_lv_inv_area(disp, area);
+}
+
+enum SpikeDrawType : uint8_t
+{
+    SPIKE_DRAW_FILL,
+    SPIKE_DRAW_BORDER,
+    SPIKE_DRAW_SHADOW,
+    SPIKE_DRAW_LABEL,
+    SPIKE_DRAW_IMAGE,
+    SPIKE_DRAW_MAP,
+    SPIKE_DRAW_XFORM,
+    SPIKE_DRAW_ARC,
+    SPIKE_DRAW_LAYER,
+    SPIKE_DRAW_MASK,
+    SPIKE_DRAW_TYPES
+};
+
+struct SpikeDrawStat
+{
+    uint32_t us;
+    uint32_t calls;
+    uint32_t px;
+};
+static SpikeDrawStat spikeDraw[SPIKE_DRAW_TYPES] = {};
+
+struct SpikeDrawRect
+{
+    uint8_t type;
+    int16_t x1;
+    int16_t y1;
+    int16_t x2;
+    int16_t y2;
+    uint16_t count;
+    int32_t infoA;
+    int32_t infoB;
+};
+static SpikeDrawRect spikeDrawRects[8] = {};
+static uint8_t spikeDrawRectCount = 0;
+
+static void spikeDrawRect(SpikeDrawType type, const lv_area_t* area, int32_t infoA, int32_t infoB)
+{
+    uint8_t found = spikeDrawRectCount;
+    for (uint8_t i = 0; i < spikeDrawRectCount; i++)
+    {
+        if (spikeDrawRects[i].type == type && spikeDrawRects[i].x1 == area->x1 && spikeDrawRects[i].y1 == area->y1 &&
+            spikeDrawRects[i].x2 == area->x2 && spikeDrawRects[i].y2 == area->y2)
+            found = i;
+    }
+    if (found == spikeDrawRectCount && spikeDrawRectCount < 8)
+    {
+        spikeDrawRects[found] = {(uint8_t)type, (int16_t)area->x1, (int16_t)area->y1, (int16_t)area->x2,
+                                 (int16_t)area->y2, 0, infoA, infoB};
+        spikeDrawRectCount++;
+    }
+    if (found < spikeDrawRectCount)
+        spikeDrawRects[found].count++;
+}
+
+static void spikeDrawAdd(SpikeDrawType type, int64_t start, const lv_area_t* area)
+{
+    spikeDraw[type].us += (uint32_t)(esp_timer_get_time() - start);
+    spikeDraw[type].calls++;
+    if (area != nullptr)
+        spikeDraw[type].px += lv_area_get_size(area);
+}
+
+extern "C" void __real_lv_draw_sw_fill(lv_draw_task_t* t, lv_draw_fill_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_fill(lv_draw_task_t* t, lv_draw_fill_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_fill(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_FILL, start, coords);
+    if (lv_area_get_size(coords) >= 20000)
+    {
+        int32_t owner = 9;
+        lv_obj_t* obj = dsc->base.obj;
+        if (obj != nullptr)
+        {
+            if (lv_obj_get_class(obj) == &lv_tileview_class)
+                owner = 1;
+            else if (lv_obj_get_class(obj) == &lv_tileview_tile_class)
+                owner = 2;
+            else if (lv_obj_get_parent(obj) == nullptr)
+                owner = 0;
+        }
+        spikeDrawRect(SPIKE_DRAW_FILL, coords, owner, (int32_t)(lv_area_get_size(&t->clip_area) / 1000));
+    }
+}
+
+extern "C" void __real_lv_draw_sw_border(lv_draw_task_t* t, const lv_draw_border_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_border(lv_draw_task_t* t, const lv_draw_border_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_border(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_BORDER, start, coords);
+}
+
+extern "C" void __real_lv_draw_sw_box_shadow(lv_draw_task_t* t, const lv_draw_box_shadow_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_box_shadow(lv_draw_task_t* t, const lv_draw_box_shadow_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_box_shadow(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_SHADOW, start, coords);
+}
+
+extern "C" void __real_lv_draw_sw_label(lv_draw_task_t* t, const lv_draw_label_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_label(lv_draw_task_t* t, const lv_draw_label_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_label(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_LABEL, start, coords);
+}
+
+extern "C" void __real_lv_draw_sw_image(lv_draw_task_t* t, const lv_draw_image_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_image(lv_draw_task_t* t, const lv_draw_image_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_image(t, dsc, coords);
+    SpikeDrawType type = SPIKE_DRAW_IMAGE;
+    if (lv_area_get_size(coords) >= 100000)
+        type = SPIKE_DRAW_MAP;
+    else if (dsc->rotation != 0 || dsc->scale_x != LV_SCALE_NONE || dsc->scale_y != LV_SCALE_NONE)
+        type = SPIKE_DRAW_XFORM;
+    spikeDrawAdd(type, start, coords);
+    if (type == SPIKE_DRAW_XFORM)
+        spikeDrawRect(type, coords, dsc->scale_x, dsc->rotation);
+}
+
+extern "C" void __real_lv_draw_sw_arc(lv_draw_task_t* t, const lv_draw_arc_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_arc(lv_draw_task_t* t, const lv_draw_arc_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_arc(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_ARC, start, coords);
+}
+
+extern "C" void __real_lv_draw_sw_layer(lv_draw_task_t* t, const lv_draw_image_dsc_t* dsc, const lv_area_t* coords);
+extern "C" void __wrap_lv_draw_sw_layer(lv_draw_task_t* t, const lv_draw_image_dsc_t* dsc, const lv_area_t* coords)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_layer(t, dsc, coords);
+    spikeDrawAdd(SPIKE_DRAW_LAYER, start, coords);
+}
+
+extern "C" void __real_lv_draw_sw_mask_rect(lv_draw_task_t* t, const lv_draw_mask_rect_dsc_t* dsc);
+extern "C" void __wrap_lv_draw_sw_mask_rect(lv_draw_task_t* t, const lv_draw_mask_rect_dsc_t* dsc)
+{
+    const int64_t start = esp_timer_get_time();
+    __real_lv_draw_sw_mask_rect(t, dsc);
+    spikeDrawAdd(SPIKE_DRAW_MASK, start, nullptr);
+}
+#endif
+
+struct SpikeDisp
+{
+    uint32_t invPx;
+    uint32_t invCount;
+    uint32_t frameInvPx;
+    uint32_t frameInvCount;
+    uint32_t swapUs;
+    uint32_t swapMax;
+    uint32_t swapCalls;
+    uint32_t swapBaseUs;
+    uint32_t swapBaseCalls;
+    uint32_t frames;
+    uint32_t refrUs;
+    uint32_t refrMax;
+    uint32_t renderUs;
+    uint32_t renderMax;
+    uint32_t flushUs;
+    uint32_t flushMax;
+    uint32_t waitUs;
+    uint32_t waitMax;
+    uint32_t frameRenderUs;
+    uint32_t frameFlushUs;
+    uint32_t frameWaitUs;
+    uint32_t preUs;
+    uint32_t preMax;
+    uint32_t postUs;
+    uint32_t postMax;
+    uint32_t framePreUs;
+    uint32_t layUs;
+    uint32_t layMax;
+    uint32_t syncUs;
+    uint32_t syncMax;
+    uint32_t frameLayUs;
+    uint32_t frameSyncUs;
+    int64_t waitEndMark;
+    bool waitSeen;
+    int64_t renderEndMark;
+    int64_t refrMark;
+    int64_t renderMark;
+    int64_t flushMark;
+    int64_t waitMark;
+    int64_t lastLogUs;
+    bool rendered;
+};
+static SpikeDisp spikeDisp = {};
+
+static void spikeDispAdd(uint32_t& sum, uint32_t& peak, uint32_t value)
+{
+    sum += value;
+    if (value > peak)
+        peak = value;
+}
+
+static void spikeDispCb(lv_event_t* event)
+{
+    const int64_t nowUs = esp_timer_get_time();
+    switch (lv_event_get_code(event))
+    {
+        case LV_EVENT_REFR_START:
+            spikeDisp.frameInvPx = spikeInvPendingPx;
+            spikeDisp.frameInvCount = spikeInvPendingCount;
+            spikeInvPendingPx = 0;
+            spikeInvPendingCount = 0;
+            spikeDisp.refrMark = nowUs;
+            spikeDisp.swapBaseUs = spikeSwapUs;
+            spikeDisp.swapBaseCalls = spikeSwapCalls;
+            spikeDisp.rendered = false;
+            spikeDisp.frameRenderUs = 0;
+            spikeDisp.frameFlushUs = 0;
+            spikeDisp.frameWaitUs = 0;
+            spikeDisp.framePreUs = 0;
+            spikeDisp.frameLayUs = 0;
+            spikeDisp.frameSyncUs = 0;
+            spikeDisp.waitSeen = false;
+            spikeDisp.renderEndMark = nowUs;
+            break;
+        case LV_EVENT_RENDER_START:
+            if (!spikeDisp.rendered)
+            {
+                spikeDisp.framePreUs = (uint32_t)(nowUs - spikeDisp.refrMark);
+                if (spikeDisp.waitSeen)
+                    spikeDisp.frameSyncUs = (uint32_t)(nowUs - spikeDisp.waitEndMark);
+                else
+                    spikeDisp.frameLayUs = spikeDisp.framePreUs;
+            }
+            spikeDisp.renderMark = nowUs;
+            spikeDisp.rendered = true;
+            break;
+        case LV_EVENT_RENDER_READY:
+            spikeDisp.frameRenderUs += (uint32_t)(nowUs - spikeDisp.renderMark);
+            spikeDisp.renderEndMark = nowUs;
+            break;
+        case LV_EVENT_FLUSH_START:
+            spikeDisp.flushMark = nowUs;
+            break;
+        case LV_EVENT_FLUSH_FINISH:
+            spikeDisp.frameFlushUs += (uint32_t)(nowUs - spikeDisp.flushMark);
+            break;
+        case LV_EVENT_FLUSH_WAIT_START:
+            if (!spikeDisp.rendered && !spikeDisp.waitSeen)
+                spikeDisp.frameLayUs = (uint32_t)(nowUs - spikeDisp.refrMark);
+            spikeDisp.waitMark = nowUs;
+            break;
+        case LV_EVENT_FLUSH_WAIT_FINISH:
+            spikeDisp.frameWaitUs += (uint32_t)(nowUs - spikeDisp.waitMark);
+            if (!spikeDisp.rendered && !spikeDisp.waitSeen)
+            {
+                spikeDisp.waitSeen = true;
+                spikeDisp.waitEndMark = nowUs;
+            }
+            break;
+        case LV_EVENT_REFR_READY:
+            if (!spikeDisp.rendered)
+                break;
+            spikeDisp.frames++;
+            spikeDispAdd(spikeDisp.refrUs, spikeDisp.refrMax, (uint32_t)(nowUs - spikeDisp.refrMark));
+            spikeDispAdd(spikeDisp.renderUs, spikeDisp.renderMax, spikeDisp.frameRenderUs);
+            spikeDispAdd(spikeDisp.flushUs, spikeDisp.flushMax, spikeDisp.frameFlushUs);
+            spikeDispAdd(spikeDisp.waitUs, spikeDisp.waitMax, spikeDisp.frameWaitUs);
+            spikeDispAdd(spikeDisp.layUs, spikeDisp.layMax, spikeDisp.frameLayUs);
+            spikeDispAdd(spikeDisp.syncUs, spikeDisp.syncMax, spikeDisp.frameSyncUs);
+            spikeDispAdd(spikeDisp.preUs, spikeDisp.preMax, spikeDisp.framePreUs);
+            spikeDispAdd(spikeDisp.postUs, spikeDisp.postMax, (uint32_t)(nowUs - spikeDisp.renderEndMark));
+            spikeDispAdd(spikeDisp.swapUs, spikeDisp.swapMax, spikeSwapUs - spikeDisp.swapBaseUs);
+            spikeDisp.swapCalls += spikeSwapCalls - spikeDisp.swapBaseCalls;
+            spikeDisp.invPx += spikeDisp.frameInvPx;
+            spikeDisp.invCount += spikeDisp.frameInvCount;
+            if (nowUs - spikeDisp.lastLogUs >= 1000000)
+            {
+                const float inv = 0.001f / (float)spikeDisp.frames;
+                ESP_LOGI(TAG, "DISP n %u | refr %.1f/%.1f | render %.1f/%.1f | flush %.1f/%.1f | wait %.1f/%.1f | swap %.1f/%.1f x%.1f | inv %.1f%% x%.1f | pre %.1f/%.1f | post %.1f/%.1f | lay %.1f/%.1f | sync %.1f/%.1f",
+                         (unsigned)spikeDisp.frames, spikeDisp.refrUs * inv, spikeDisp.refrMax * 0.001f,
+                         spikeDisp.renderUs * inv, spikeDisp.renderMax * 0.001f, spikeDisp.flushUs * inv,
+                         spikeDisp.flushMax * 0.001f, spikeDisp.waitUs * inv, spikeDisp.waitMax * 0.001f,
+                         spikeDisp.swapUs * inv, spikeDisp.swapMax * 0.001f,
+                         (float)spikeDisp.swapCalls / (float)spikeDisp.frames,
+                         100.0f * (float)spikeDisp.invPx / ((float)spikeDisp.frames * (float)(TFT_WIDTH * TFT_HEIGHT)),
+                         (float)spikeDisp.invCount / (float)spikeDisp.frames,
+                         spikeDisp.preUs * inv, spikeDisp.preMax * 0.001f,
+                         spikeDisp.postUs * inv, spikeDisp.postMax * 0.001f,
+                         spikeDisp.layUs * inv, spikeDisp.layMax * 0.001f,
+                         spikeDisp.syncUs * inv, spikeDisp.syncMax * 0.001f);
+#ifdef SPIKE_INV_WRAP
+                char rectText[200] = {};
+                int used = 0;
+                for (uint8_t i = 0; i < spikeRectCount && used < 160; i++)
+                    used += snprintf(rectText + used, sizeof(rectText) - used, " (%d,%d)-(%d,%d)x%u",
+                                     spikeRects[i].x1, spikeRects[i].y1, spikeRects[i].x2,
+                                     spikeRects[i].y2, (unsigned)spikeRects[i].count);
+                ESP_LOGI(TAG, "INV rects%s", rectText);
+                spikeRectCount = 0;
+
+                static const char* const drawNames[SPIKE_DRAW_TYPES] = {"fill", "border", "shadow", "label", "img",
+                                                                          "map", "xform", "arc", "layer", "mask"};
+                char drawText[240] = {};
+                int drawUsed = 0;
+                for (int i = 0; i < SPIKE_DRAW_TYPES; i++)
+                    drawUsed += snprintf(drawText + drawUsed, sizeof(drawText) - drawUsed, " %s %.2f x%.1f %uk |",
+                                         drawNames[i], spikeDraw[i].us * inv,
+                                         (float)spikeDraw[i].calls / (float)spikeDisp.frames,
+                                         (unsigned)(spikeDraw[i].px / spikeDisp.frames / 1000));
+                ESP_LOGI(TAG, "DRAW%s", drawText);
+                memset(spikeDraw, 0, sizeof(spikeDraw));
+
+                char drawRectText[240] = {};
+                int drawRectUsed = 0;
+                for (uint8_t i = 0; i < spikeDrawRectCount && drawRectUsed < 200; i++)
+                    drawRectUsed += snprintf(drawRectText + drawRectUsed, sizeof(drawRectText) - drawRectUsed,
+                                             " %s (%d,%d)-(%d,%d) a%d b%d x%u |",
+                                             (spikeDrawRects[i].type == SPIKE_DRAW_FILL) ? "fill" : "xform",
+                                             spikeDrawRects[i].x1, spikeDrawRects[i].y1, spikeDrawRects[i].x2,
+                                             spikeDrawRects[i].y2, (int)spikeDrawRects[i].infoA,
+                                             (int)spikeDrawRects[i].infoB, (unsigned)spikeDrawRects[i].count);
+                ESP_LOGI(TAG, "DRAWR%s", drawRectText);
+                spikeDrawRectCount = 0;
+#endif
+                const int64_t keepMark = spikeDisp.refrMark;
+                spikeDisp = {};
+                spikeDisp.lastLogUs = nowUs;
+                spikeDisp.refrMark = keepMark;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 lv_obj_t *searchSatScreen; /**< Search Satellite Screen object. */
 lv_obj_t *splashScr;       /**< Splash Screen object. */
 lv_style_t styleThemeBkg;  /**< Main background style object. */
@@ -76,6 +457,7 @@ static void lvglRounderCb(lv_event_t *event)
  *
  * @details Updates the specified area of the display with the provided pixel map.
  * 			Flush callback for an LVGL display driver, and utilizes DMA for fast image transfer.
+ *          On DSI panels (DIRECT mode) only the last flush of a frame presents it, with the full frame area.
  *
  * @param disp   Pointer to the LVGL display driver.
  * @param area   Area of the display to update.
@@ -83,8 +465,24 @@ static void lvglRounderCb(lv_event_t *event)
  */
 void IRAM_ATTR displayFlush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+#ifdef PANEL_BUS_DSI
+    // DIRECT flushes every dirty area; only the last one presents the finished frame.
+    if (!lv_display_flush_is_last(disp))
+    {
+        lv_display_flush_ready(disp);
+        return;
+    }
+    DisplayArea flushArea = { 0, 0, (int32_t)lv_display_get_horizontal_resolution(disp) - 1,
+                              (int32_t)lv_display_get_vertical_resolution(disp) - 1 };
+#else
     DisplayArea flushArea = { area->x1, area->y1, area->x2, area->y2 };
+#endif
     display().flush(flushArea, reinterpret_cast<uint16_t*>(px_map));
+#ifdef PANEL_BUS_DSI
+    // The swap is still pending: LVGL waits for it in displayFlushWait() before it draws again.
+    if (static_cast<PANEL_TYPE *>(tft.getPanel())->swapPending())
+        return;
+#endif
     lv_display_flush_ready(disp);
 }
 
@@ -119,6 +517,8 @@ static bool bindDsiPanelBuffers()
     void *fb1 = nullptr;
     if (panel == nullptr || !panel->getFrameBuffers(&fb0, &fb1))
         return false;
+    ESP_LOGI(TAG, "SPIKE L2 line %d B | fb %p %p | align128 %d", CONFIG_CACHE_L2_CACHE_LINE_SIZE,
+             fb0, fb1, (int)((((uintptr_t)fb0 | (uintptr_t)fb1) & 127) == 0));
     if (((uintptr_t)fb0 & (LV_DRAW_BUF_ALIGN - 1)) != 0 ||
         ((uintptr_t)fb1 & (LV_DRAW_BUF_ALIGN - 1)) != 0)
     {
@@ -127,9 +527,9 @@ static bool bindDsiPanelBuffers()
     }
     const uint32_t size = (uint32_t)TFT_WIDTH * TFT_HEIGHT * lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
     if (panel->lastPresentedIndex() == 0)
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     else
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     return true;
 }
 
@@ -614,6 +1014,7 @@ void initLVGL()
     display_drv = lv_display_create(TFT_WIDTH, TFT_HEIGHT);
     lv_display_set_flush_cb(display_drv, displayFlush);
     lv_display_set_flush_wait_cb(display_drv, displayFlushWait);
+    lv_display_add_event_cb(display_drv, spikeDispCb, LV_EVENT_ALL, nullptr);
 
     #ifdef T4_S3
         lv_display_add_event_cb(display_drv, lvglRounderCb, LV_EVENT_INVALIDATE_AREA, display_drv);
@@ -656,9 +1057,9 @@ void initLVGL()
         lv_display_set_buffers(display_drv, drawBuf1, NULL, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
     #endif
 
-    // DSI presentation uses full frames for direct double-buffer page flips.
+    // DSI presentation draws only the dirty areas into the full-frame buffers and page flips them.
     #ifdef PANEL_BUS_DSI
-        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_DIRECT);
     #endif
 
     #ifdef TOUCH_INPUT
