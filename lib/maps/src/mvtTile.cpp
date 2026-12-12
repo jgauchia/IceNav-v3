@@ -51,8 +51,8 @@ static size_t mvtArenaBlockBytes()
 }
 
 /// Scratch a pass falls back to when the full ceiling cannot share PSRAM with an
-/// arena block. A 3D pass on 8 MB leaves about 1 MB free, so the ceiling never fits.
-static constexpr size_t MVT_TILE_FLOOR_BYTES = 384 * 1024;
+/// arena block. Kept small: a bigger tile grows it, and 384 KB may not exist.
+static constexpr size_t MVT_TILE_FLOOR_BYTES = 192 * 1024;
 
 /// Smallest block accepted when PSRAM keeps no room for a full one. A densest 3D
 /// tile needs about 230 KB, so a 100 KB leftover still decodes most of it.

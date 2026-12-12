@@ -188,7 +188,6 @@ public:
     Maps();
     MapTile getMapTile(float lon, float lat, uint8_t zoomLevel, int8_t offsetX, int8_t offsetY);
     void initMap(uint16_t mapWidth, uint16_t mapHeight);
-    void deleteMapScrSprites();
     void createMapScrSprites();
     void generateMap(uint8_t zoom);
     void requestGenerate(uint8_t zoom);
@@ -358,8 +357,8 @@ private:
     void draw3DTrack(const P3DView& view);
     void draw3DWaypoint(const P3DView& view);
     void draw3DTileLabels(const P3DView& view);
-    void draw3DVectorGround(const P3DView& view, uint16_t skyRaw);
-    void draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, uint32_t& cells);
+    void draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t paperRaw);
+    void draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY);
     bool ground3DVisible(const P3DView& view, float x0, float y0, float x1, float y1) const;
     uint32_t project3DRing(const P3DView& view, const int16_t* coords, uint32_t count,
                            float originX, float originY, uint32_t used);

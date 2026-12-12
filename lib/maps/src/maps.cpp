@@ -10,7 +10,6 @@
 #include "pmtilesReader.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include <cmath>
 #include <climits>
@@ -22,6 +21,10 @@
 #include "tasks.hpp"
 #include "mainScr.hpp"
 #include "navContext.hpp"
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#include "driver/ppa.h"
+#include "esp_cache.h"
+#endif
 
 #include "../../images/src/waypoint.h"
 
@@ -48,20 +51,6 @@ static uint32_t fillPx = 0;
 static uint32_t linePx = 0;
 static uint32_t yieldUs = 0;
 static uint32_t stageUs = 0;
-static uint32_t spikeP2dLoadUs = 0;
-static uint32_t spikeP2dDecodeUs = 0;
-static uint32_t spikeP2dMvtReadUs = 0;
-static uint32_t spikeP2dMvtInflateUs = 0;
-static uint32_t spikeP2dPackUs = 0;
-static uint32_t spikeP2dYldDelayUs = 0;
-static uint32_t spikeP2dYldMutexUs = 0;
-static uint32_t spikeP2dRestartUs = 0;
-static uint32_t spikeP2dPrepareUs = 0;
-static uint32_t spikeP2dPreUs = 0;
-static uint32_t spikeP2dPostUs = 0;
-static uint32_t spikeP2dRstFreeUs = 0;
-static uint32_t spikeP2dRstOpenUs = 0;
-static uint32_t spikeP2dRstPoolUs = 0;
 
 static uint16_t mapFillColor = mapBackgroundColor;
 
@@ -102,92 +91,6 @@ static uint8_t p3dCellZoom = 0;
 static bool p3dCellGap = false;
 static bool p3dCellValid = false;
 
-// SPIKE 3D: geometry counts per pool slot, removed after the measurement
-struct SpikeTile
-{
-    uint32_t polys;
-    uint32_t polyPts;
-    uint32_t lines;
-    uint32_t linePts;
-    uint32_t points;
-    uint32_t casings;
-    uint32_t casingPts;
-    uint32_t layerPts[16];
-    uint32_t loadUs;
-    uint32_t decodeUs;
-    uint32_t paintUs;
-};
-static SpikeTile spikeTile[TILE_POOL_MAX_SLOTS] = {};
-
-// SPIKE 3D: cost of the projected geometry, removed after the measurement
-struct SpikeVector
-{
-    uint32_t decodeCycles;
-    uint32_t backCycles;
-    uint32_t polyCycles;
-    uint32_t lineCycles;
-    uint32_t polys;
-    uint32_t lines;
-    uint32_t culled;
-    uint32_t dropped;
-    uint32_t fillPixels;
-    uint32_t linePixels;
-    uint32_t polyVertices;
-    uint32_t polyOff;
-    uint32_t polyOffCycles;
-    uint32_t polyTiny;
-    uint32_t polyFillCycles;
-    uint32_t lineVerticesIn;
-    uint32_t lineVerticesOut;
-    uint32_t thinSegments;
-    uint32_t casingCycles;
-    uint32_t quads;
-    uint32_t quadRows;
-    uint32_t quadsOff;
-    uint32_t quadCycles;
-    uint32_t segments;
-    uint32_t segmentCycles;
-    uint32_t ribbonCycles;
-    uint32_t layerFill[16];
-};
-static SpikeVector spikeVector = {};
-static SpikeVector spikeTerrain = {};
-
-struct Spike2D
-{
-    uint32_t frames;
-    uint32_t same;
-    uint32_t rotated;
-    uint32_t tiles;
-    uint32_t totalUs;
-    uint32_t maxUs;
-    uint32_t fillUs;
-    uint32_t blitUs;
-    uint32_t labelUs;
-    uint32_t trackUs;
-    uint32_t prodTiles;
-    uint32_t prodUs;
-};
-static Spike2D spike2D = {};
-
-static void spike2DReport(int64_t nowUs)
-{
-    static int64_t lastLogUs = 0;
-    if (nowUs - lastLogUs < 1000000)
-        return;
-    lastLogUs = nowUs;
-    if (spike2D.frames > 0)
-    {
-        const float inv = 0.001f / (float)spike2D.frames;
-        ESP_LOGI(TAG, "P2D n %u same %u rot %u | tiles %u | tot %.1f max %.1f | fill %.1f blit %.1f label %.1f track %.1f | prod %u %.1f",
-                 (unsigned)spike2D.frames, (unsigned)spike2D.same, (unsigned)spike2D.rotated,
-                 (unsigned)spike2D.tiles, spike2D.totalUs * inv, spike2D.maxUs * 0.001f,
-                 spike2D.fillUs * inv, spike2D.blitUs * inv, spike2D.labelUs * inv,
-                 spike2D.trackUs * inv, (unsigned)spike2D.prodTiles, spike2D.prodUs * 0.001f);
-    }
-    spike2D = {};
-}
-
 /**
  * @brief Packs tile coordinates and zoom into a pool key.
  *
@@ -199,24 +102,6 @@ static void spike2DReport(int64_t nowUs)
 static inline uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 {
     return (uint64_t(zoom + 1) << 58) | (uint64_t(tileX & 0x1FFFFFFF) << 29) | uint64_t(tileY & 0x1FFFFFFF);
-}
-
-static inline void spikeResetP2d()
-{
-    spikeP2dLoadUs = 0;
-    spikeP2dDecodeUs = 0;
-    spikeP2dMvtReadUs = 0;
-    spikeP2dMvtInflateUs = 0;
-    spikeP2dPackUs = 0;
-    spikeP2dYldDelayUs = 0;
-    spikeP2dYldMutexUs = 0;
-    spikeP2dRestartUs = 0;
-    spikeP2dPrepareUs = 0;
-    spikeP2dPreUs = 0;
-    spikeP2dPostUs = 0;
-    spikeP2dRstFreeUs = 0;
-    spikeP2dRstOpenUs = 0;
-    spikeP2dRstPoolUs = 0;
 }
 
 /**
@@ -233,7 +118,6 @@ static inline void resetPassCounters()
     linePx = 0;
     yieldUs = 0;
     stageUs = 0;
-    spikeResetP2d();
 }
 
 static const uint16_t PREFETCH_MIN_SPEED_KMH = 5;
@@ -661,14 +545,6 @@ bool Maps::ensureLabelSprite()
     labelSprite.loadFont(Maps::fontData);
     labelSpriteReady = true;
     return true;
-}
-
-/**
- * @brief Delete map sprites
- */
-void Maps::deleteMapScrSprites()
-{
-    VectMapReader::closePack();
 }
 
 /**
@@ -1190,33 +1066,12 @@ void Maps::mapRenderTask(void* pvParameters)
                 }
 
                 const int64_t passStartUs = esp_timer_get_time();
-                spikeResetP2d();
 
                 if (fullReset)
-                {
-                    const int64_t spikeRestartStartUs = esp_timer_get_time();
                     instance->restartRenderPass(zoomChanged);
-                    spikeP2dRestartUs = (uint32_t)(esp_timer_get_time() - spikeRestartStartUs);
-                }
 
                 if (instance->drainPendingTiles())
                 {
-                    ESP_LOGI(TAG,
-                             "P2DABORT z%u | %.1fms | load %.1f (pack %.1f) | paint %.1f | yld %.1f (dly %.1f mtx %.1f) | rst %.1f [free %.1f open %.1f pool %.1f] | tiles %u/%u",
-                             (unsigned)instance->zoomLevel,
-                             (uint32_t)(esp_timer_get_time() - passStartUs) / 1000.0,
-                             spikeP2dLoadUs / 1000.0,
-                             spikeP2dPackUs / 1000.0,
-                             tpaintUs / 1000.0,
-                             yieldUs / 1000.0,
-                             spikeP2dYldDelayUs / 1000.0,
-                             spikeP2dYldMutexUs / 1000.0,
-                             spikeP2dRestartUs / 1000.0,
-                             spikeP2dRstFreeUs / 1000.0,
-                             spikeP2dRstOpenUs / 1000.0,
-                             spikeP2dRstPoolUs / 1000.0,
-                             (unsigned)slotsPainted,
-                             (unsigned)tilesRendered);
                     resetPassCounters();
                     xSemaphoreGiveRecursive(instance->mapMutex);
                     continue;
@@ -1242,9 +1097,7 @@ void Maps::mapRenderTask(void* pvParameters)
                     continue;
                 }
 
-                const int64_t spikePrepareStartUs = esp_timer_get_time();
                 instance->prepareVectorFrame();
-                spikeP2dPrepareUs = (uint32_t)(esp_timer_get_time() - spikePrepareStartUs);
 
                 bool frameReady = true;
 #if !defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -1279,32 +1132,6 @@ void Maps::mapRenderTask(void* pvParameters)
                          (unsigned)tilesRendered,
                          (unsigned)fillPx,
                          (unsigned)linePx);
-                const float spikeOtherMs = ((int32_t)totalUs - (int32_t)(spikeP2dLoadUs + spikeP2dDecodeUs + tpaintUs + yieldUs)) / 1000.0f;
-                const float spikeRestMs = (spikeOtherMs * 1000.0f - (float)(spikeP2dRestartUs + spikeP2dPrepareUs + spikeP2dPreUs + spikeP2dPostUs)) / 1000.0f;
-                ESP_LOGI(TAG,
-                         "P2DPASS z%u #%u | load %.1f (pack %.1f rd %.1f inf %.1f) | decode %.1f | paint %.1f | yld %.1f (dly %.1f mtx %.1f) | other %.1f (rst %.1f [free %.1f open %.1f pool %.1f] prep %.1f pre %.1f post %.1f res %.1f) | tiles %u/%u",
-                         (unsigned)instance->zoomLevel,
-                         (unsigned)passCounter,
-                         spikeP2dLoadUs / 1000.0,
-                         spikeP2dPackUs / 1000.0,
-                         spikeP2dMvtReadUs / 1000.0,
-                         spikeP2dMvtInflateUs / 1000.0,
-                         spikeP2dDecodeUs / 1000.0,
-                         tpaintUs / 1000.0,
-                         yieldUs / 1000.0,
-                         spikeP2dYldDelayUs / 1000.0,
-                         spikeP2dYldMutexUs / 1000.0,
-                         spikeOtherMs,
-                         spikeP2dRestartUs / 1000.0,
-                         spikeP2dRstFreeUs / 1000.0,
-                         spikeP2dRstOpenUs / 1000.0,
-                         spikeP2dRstPoolUs / 1000.0,
-                         spikeP2dPrepareUs / 1000.0,
-                         spikeP2dPreUs / 1000.0,
-                         spikeP2dPostUs / 1000.0,
-                         spikeRestMs,
-                         (unsigned)slotsPainted,
-                         (unsigned)tilesRendered);
                 resetPassCounters();
                 triggerMapRedraw();
             }
@@ -1345,7 +1172,6 @@ void Maps::restartRenderPass(bool zoomChanged)
     xEventGroupClearBits(mapEventGroup, MAP_EVENT_DONE | MAP_EVENT_ERROR);
     xEventGroupSetBits(mapEventGroup, MAP_EVENT_START);
 
-    const int64_t spikeFreeStartUs = esp_timer_get_time();
     if (zoomChanged)
     {
         for (auto& entry : vectorCache)
@@ -1357,7 +1183,6 @@ void Maps::restartRenderPass(bool zoomChanged)
 
         bufferFreeList.clear();
     }
-    spikeP2dRstFreeUs = (uint32_t)(esp_timer_get_time() - spikeFreeStartUs);
 
     featurePool.clear();
     decodedCoords.clear();
@@ -1370,7 +1195,6 @@ void Maps::restartRenderPass(bool zoomChanged)
         layersText[i].clear();
     }
 
-    const int64_t spikeOpenStartUs = esp_timer_get_time();
     if (mapSet.vectorMap)
     {
         mvtBackend = false;
@@ -1403,15 +1227,12 @@ void Maps::restartRenderPass(bool zoomChanged)
             }
         }
     }
-    spikeP2dRstOpenUs = (uint32_t)(esp_timer_get_time() - spikeOpenStartUs);
     vectorBackendOpen = true;
-    const int64_t spikePoolStartUs = esp_timer_get_time();
     if (mapSet.vectorMap)
     {
         if (!ensureTilePool())
             ESP_LOGW(TAG, "tile pool did not fit, the viewport stays empty");
     }
-    spikeP2dRstPoolUs = (uint32_t)(esp_timer_get_time() - spikePoolStartUs);
 }
 
 /**
@@ -1431,11 +1252,8 @@ bool Maps::drainPendingTiles()
         const int64_t yieldStartUs = esp_timer_get_time();
         xSemaphoreGiveRecursive(mapMutex);
         vTaskDelay(1);
-        const int64_t spikeTakeStartUs = esp_timer_get_time();
         bool shouldAbort = xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
         const int64_t yieldEndUs = esp_timer_get_time();
-        spikeP2dYldDelayUs += (uint32_t)(spikeTakeStartUs - yieldStartUs);
-        spikeP2dYldMutexUs += (uint32_t)(yieldEndUs - spikeTakeStartUs);
         yieldUs += (uint32_t)(yieldEndUs - yieldStartUs);
         if (!shouldAbort && pendingTiles.size() >= (size_t)(tilesGrid * tilesGrid))
             shouldAbort = true;
@@ -1580,7 +1398,10 @@ void Maps::prepareVectorFrame()
 void Maps::closeVectorPass(int64_t passStartUs)
 {
     if (mvtBackend)
+    {
         releaseMvtBuffers();
+        decoded3DCells = 0;
+    }
     else
         releaseMvtMemory();
     const int64_t passEndUs = esp_timer_get_time();
@@ -2028,7 +1849,6 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
  */
 bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
 {
-    const int64_t spikeEntryUs = esp_timer_get_time();
     tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
     tileDecodeSprite.fillSprite(mapFillColor);
 
@@ -2044,20 +1864,11 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     if (mvtBackend)
         resetMvtArena();
 
-    SpikeTile& spike = spikeTile[slot];
-    spike = {};
-    const int64_t spikeStartUs = esp_timer_get_time();
-    spikeP2dPreUs += (uint32_t)(spikeStartUs - spikeEntryUs);
-
     size_t dataSize = 0;
     uint32_t mvtRead = 0;
     uint32_t mvtInflate = 0;
     uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize, &mvtRead, &mvtInflate) :
                                  vectorCacheLookupOrLoad(tileX, tileY, zoom, dataSize);
-    const int64_t spikeLoadedUs = esp_timer_get_time();
-    spikeP2dLoadUs += (uint32_t)(spikeLoadedUs - spikeStartUs);
-    spikeP2dMvtReadUs += mvtRead;
-    spikeP2dMvtInflateUs += mvtInflate;
     if (!data || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
     {
         tilePoolMissing[slot] = true;
@@ -2069,36 +1880,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     else
         decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
     tilePoolMissing[slot] = false;
-
-    spike.loadUs = (uint32_t)(spikeLoadedUs - spikeStartUs);
-    spike.decodeUs = (uint32_t)(esp_timer_get_time() - spikeLoadedUs);
-    spikeP2dDecodeUs += spike.decodeUs;
-    const int64_t spikeDecodedUs = spikeLoadedUs + spike.decodeUs;
-    for (int i = 0; i < 16; i++)
-    {
-        for (uint16_t idx : layers[i])
-        {
-            const FeatureRef& feat = featurePool[idx];
-            spike.layerPts[i] += feat.coordCount;
-            if (feat.geomType == NavGeomType::Polygon)
-            {
-                spike.polys++;
-                spike.polyPts += feat.coordCount;
-            }
-            else if (feat.geomType == NavGeomType::LineString)
-            {
-                spike.lines++;
-                spike.linePts += feat.coordCount;
-            }
-            else if (feat.geomType == NavGeomType::Point)
-                spike.points++;
-        }
-        for (uint16_t idx : layersCasing[i])
-        {
-            spike.casings++;
-            spike.casingPts += featurePool[idx].coordCount;
-        }
-    }
 
     uint8_t labelDrops = 0;
     for (uint8_t priority = 0; priority < 16; priority++)
@@ -2144,7 +1925,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     }
 
     const int64_t paintMarkUs = esp_timer_get_time();
-    spikeP2dPostUs += (uint32_t)(paintMarkUs - spikeDecodedUs);
     for (int i = 0; i < 16; i++)
     {
         for (uint16_t idx : layers[i])
@@ -2161,7 +1941,6 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
             renderVectorLine(featurePool[idx], tileDecodeSprite, false);
     }
     const uint32_t paintTileUs = (uint32_t)(esp_timer_get_time() - paintMarkUs);
-    spike.paintUs = paintTileUs;
     if (paintUs != nullptr)
         *paintUs += paintTileUs;
     return true;
@@ -2543,27 +2322,9 @@ void Maps::composeTileViewport()
 
     ViewXform view;
     buildViewXform(view);
-    const int64_t spikeStartUs = esp_timer_get_time();
-    int64_t spikeMarkUs = spikeStartUs;
-    static int32_t spikeLastTlX = 0;
-    static int32_t spikeLastTlY = 0;
-    static uint8_t spikeLastZoom = 0;
-    static ViewXform spikeLastView;
-    const bool spikeSameView = (int32_t)mapTlX == spikeLastTlX && (int32_t)mapTlY == spikeLastTlY &&
-                               zoomLevel == spikeLastZoom && view.offX == spikeLastView.offX &&
-                               view.offY == spikeLastView.offY && view.rotate == spikeLastView.rotate &&
-                               view.cosA == spikeLastView.cosA && view.sinA == spikeLastView.sinA;
-    spikeLastTlX = (int32_t)mapTlX;
-    spikeLastTlY = (int32_t)mapTlY;
-    spikeLastZoom = zoomLevel;
-    spikeLastView = view;
-
     if (view.rotate)
     {
         composeTileRotated(view);
-        spike2D.rotated++;
-        spikeMarkUs = esp_timer_get_time();
-        spike2D.blitUs += (uint32_t)(spikeMarkUs - spikeStartUs);
     }
     else
     {
@@ -2583,9 +2344,6 @@ void Maps::composeTileViewport()
             mapSprite.fillRect(0, 0, view.offX, scrH, TFT_WHITE);
         if (gridRight < scrW)
             mapSprite.fillRect(gridRight, 0, scrW - gridRight, scrH, TFT_WHITE);
-        const int64_t spikeFilledUs = esp_timer_get_time();
-        spike2D.fillUs += (uint32_t)(spikeFilledUs - spikeStartUs);
-
         for (int gy = 0; gy < tilesGrid; gy++)
         {
             for (int gx = 0; gx < tilesGrid; gx++)
@@ -2595,14 +2353,7 @@ void Maps::composeTileViewport()
                 if (dx >= scrW || dy >= scrH || dx <= -mapTileSize || dy <= -mapTileSize)
                     continue;
 
-                const int64_t spikeSlotStartUs = esp_timer_get_time();
-                const bool spikeResident = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel) >= 0;
                 const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
-                if (!spikeResident)
-                {
-                    spike2D.prodTiles++;
-                    spike2D.prodUs += (uint32_t)(esp_timer_get_time() - spikeSlotStartUs);
-                }
                 if (slot < 0)
                 {
                     mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_WHITE);
@@ -2639,28 +2390,13 @@ void Maps::composeTileViewport()
                     memcpy(dst + (size_t)(dy + y0 + row) * (size_t)scrW + (dx + x0),
                            src + (size_t)(y0 + row) * (size_t)mapTileSize + x0,
                            (size_t)w * 2);
-                spike2D.tiles++;
             }
         }
-        spikeMarkUs = esp_timer_get_time();
-        spike2D.blitUs += (uint32_t)(spikeMarkUs - spikeFilledUs);
     }
 
     drawTileLabels(view);
-    const int64_t spikeLabelsUs = esp_timer_get_time();
-    spike2D.labelUs += (uint32_t)(spikeLabelsUs - spikeMarkUs);
     drawTrack(mapSprite, &view);
     drawWaypoint(mapSprite, &view);
-    const int64_t spikeEndUs = esp_timer_get_time();
-    spike2D.trackUs += (uint32_t)(spikeEndUs - spikeLabelsUs);
-    spike2D.frames++;
-    if (spikeSameView)
-        spike2D.same++;
-    const uint32_t spikeTotalUs = (uint32_t)(spikeEndUs - spikeStartUs);
-    spike2D.totalUs += spikeTotalUs;
-    if (spikeTotalUs > spike2D.maxUs)
-        spike2D.maxUs = spikeTotalUs;
-    spike2DReport(spikeEndUs);
 }
 
 /**
@@ -2724,14 +2460,7 @@ void Maps::composeTileRotated(const ViewXform& view)
             if (!tileReachesRotated(view, gx, gy))
                 continue;
 
-            const int64_t spikeSlotStartUs = esp_timer_get_time();
-            const bool spikeResident = tilePoolFind((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel) >= 0;
             const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
-            if (!spikeResident)
-            {
-                spike2D.prodTiles++;
-                spike2D.prodUs += (uint32_t)(esp_timer_get_time() - spikeSlotStartUs);
-            }
             if (slot < 0 || tilePoolMissing[slot])
                 continue;
             cell[gy * tilesGrid + gx] = reinterpret_cast<const uint16_t*>(tilePixels(slot));
@@ -3272,7 +3001,6 @@ static void ribbonNormal(RibbonVertex& v, float dx, float dy)
  */
 static void ribbonEmit()
 {
-    const uint32_t spikeMark = esp_cpu_get_cycle_count();
     fillQuadRaw(ribbonBuf, ribbonStride,
                 (int16_t)lroundf(ribbonPrev.x + ribbonPrev.nx),
                 (int16_t)lroundf(ribbonPrev.y + ribbonPrev.ny),
@@ -3283,8 +3011,6 @@ static void ribbonEmit()
                 (int16_t)lroundf(ribbonPrev.x - ribbonPrev.nx),
                 (int16_t)lroundf(ribbonPrev.y - ribbonPrev.ny), ribbonColor, ribbonWidth,
                 ribbonHeight, ribbonClipTop);
-    spikeVector.quads++;
-    spikeVector.quadCycles += esp_cpu_get_cycle_count() - spikeMark;
 }
 
 /**
@@ -3595,107 +3321,6 @@ void Maps::draw3DTileLabels(const P3DView& view)
 }
 
 /**
- * @brief SPIKE 3D: logs the pass times and the geometry of the sampled tiles, once per second.
- *
- * @param cells Bit per grid cell the sampling touched.
- * @param zoom  Zoom level of the pass.
- * @param marks Start, cell table, sampling, labels, track and waypoint timestamps.
- */
-static void spikeReport3D(uint32_t cells, uint8_t zoom, const int64_t* marks)
-{
-    static int64_t lastLogUs = 0;
-    const int64_t nowUs = esp_timer_get_time();
-    if (nowUs - lastLogUs < 1000000)
-        return;
-    lastLogUs = nowUs;
-
-    SpikeTile sum = {};
-    uint32_t tiles = 0;
-    for (int index = 0; index < TILE_POOL_MAX_SLOTS; index++)
-    {
-        if ((cells & (1u << index)) == 0 || p3dCellSlot[index] < 0)
-            continue;
-
-        const SpikeTile& tile = spikeTile[p3dCellSlot[index]];
-        tiles++;
-        sum.polys += tile.polys;
-        sum.polyPts += tile.polyPts;
-        sum.lines += tile.lines;
-        sum.linePts += tile.linePts;
-        sum.points += tile.points;
-        sum.casings += tile.casings;
-        sum.casingPts += tile.casingPts;
-        sum.loadUs += tile.loadUs;
-        sum.decodeUs += tile.decodeUs;
-        sum.paintUs += tile.paintUs;
-        for (int i = 0; i < 16; i++)
-            sum.layerPts[i] += tile.layerPts[i];
-    }
-
-    const double cyclesPerMs = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000.0;
-    ESP_LOGI(TAG,
-             "P3D z%u | tot %.1fms | cells %.1f | smp %.1f | lbl %.1f | trk %.1f | wpt %.1f | vec dec %.1f bg %.1f poly %.1f line %.1f | drawn %u/%u culled %u drop %u",
-             (unsigned)zoom,
-             (marks[5] - marks[0]) / 1000.0,
-             (marks[1] - marks[0]) / 1000.0,
-             (marks[2] - marks[1]) / 1000.0,
-             (marks[3] - marks[2]) / 1000.0,
-             (marks[4] - marks[3]) / 1000.0,
-             (marks[5] - marks[4]) / 1000.0,
-             spikeVector.decodeCycles / cyclesPerMs,
-             spikeVector.backCycles / cyclesPerMs,
-             spikeVector.polyCycles / cyclesPerMs,
-             spikeVector.lineCycles / cyclesPerMs,
-             (unsigned)spikeVector.polys,
-             (unsigned)spikeVector.lines,
-             (unsigned)spikeVector.culled,
-             (unsigned)spikeVector.dropped);
-
-    char layerText[192];
-    int used = 0;
-    for (int i = 0; i < 16; i++)
-        used += snprintf(layerText + used, sizeof(layerText) - used, "%s%u",
-                         (i == 0) ? "" : ",", (unsigned)sum.layerPts[i]);
-
-    char fillText[192];
-    int fillUsed = 0;
-    for (int i = 0; i < 16; i++)
-        fillUsed += snprintf(fillText + fillUsed, sizeof(fillText) - fillUsed, "%s%u",
-                             (i == 0) ? "" : ",", (unsigned)spikeTerrain.layerFill[i]);
-
-    ESP_LOGI(TAG,
-             "P3DGEO z%u | tiles %u | poly %u/%u | line %u/%u | point %u | casing %u/%u | load %.1f | decode %.1f | paint %.1f | lyr %s | lyrpx %s",
-             (unsigned)zoom,
-             (unsigned)tiles,
-             (unsigned)sum.polys,
-             (unsigned)sum.polyPts,
-             (unsigned)sum.lines,
-             (unsigned)sum.linePts,
-             (unsigned)sum.points,
-             (unsigned)sum.casings,
-             (unsigned)sum.casingPts,
-             sum.loadUs / 1000.0,
-             sum.decodeUs / 1000.0,
-             sum.paintUs / 1000.0,
-             layerText,
-             fillText);
-
-    ESP_LOGI(TAG,
-             "P3DCNT z%u | fpx %u lpx %u | poly vin %u off %u/%.1f tiny %u fill %.1f | line vin %u vout %u thin %u casing %.1f | quad %u rows %u off %u ms %.1f | seg %u ms %.1f ribbon %.1f",
-             (unsigned)zoom,
-             (unsigned)spikeTerrain.fillPixels, (unsigned)spikeTerrain.linePixels,
-             (unsigned)spikeTerrain.polyVertices, (unsigned)spikeTerrain.polyOff,
-             spikeTerrain.polyOffCycles / cyclesPerMs, (unsigned)spikeTerrain.polyTiny,
-             spikeTerrain.polyFillCycles / cyclesPerMs,
-             (unsigned)spikeTerrain.lineVerticesIn, (unsigned)spikeTerrain.lineVerticesOut,
-             (unsigned)spikeTerrain.thinSegments, spikeTerrain.casingCycles / cyclesPerMs,
-             (unsigned)spikeTerrain.quads, (unsigned)spikeTerrain.quadRows,
-             (unsigned)spikeTerrain.quadsOff, spikeTerrain.quadCycles / cyclesPerMs,
-             (unsigned)spikeTerrain.segments, spikeTerrain.segmentCycles / cyclesPerMs,
-             spikeTerrain.ribbonCycles / cyclesPerMs);
-}
-
-/**
  * @brief Applies a perspective scanline transform from the map surface to mapSprite.
  *
  * @details Samples the resident pool tiles applying heading rotation and perspective
@@ -3712,8 +3337,7 @@ static void spikeReport3D(uint32_t cells, uint8_t zoom, const int64_t* marks)
  *          The tile pointers are kept in a table built once per grid origin: the pass checks
  *          it and copies it, and the grid is resolved again when the origin, the zoom or the
  *          pool moves, or when a slot no longer holds the tile it did.
- *          On ESP32-P4 with the native pack the terrain is not sampled: it is drawn from the
- *          tile geometry by draw3DVectorTerrain().
+ *          A vector map is not sampled: its terrain is drawn from the tile geometry by draw3DVectorTerrain().
  *
  * @param heading  Current map heading in degrees (0 = north up, 90 = east up).
  */
@@ -3731,16 +3355,11 @@ void Maps::apply3DPerspective(uint16_t heading)
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
 
-    int64_t spikeMarks[6];
-    spikeMarks[0] = esp_timer_get_time();
-    uint32_t spikeCells = 0;
-
     const uint8_t* cell[TILE_POOL_MAX_SLOTS] = {};
     if (!p3dCellTableMatches(tlX, tlY) || !p3dCellTableHoldsKeys())
         build3DCellTable(tlX, tlY);
     for (int i = 0; i < tilesGrid * tilesGrid; i++)
         cell[i] = p3dCellPtr[i];
-    spikeMarks[1] = esp_timer_get_time();
 
     const int gpsTileX = (int)navArrowPosition.posX;
     const int gpsTileY = (int)navArrowPosition.posY;
@@ -3760,10 +3379,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     const float poolEdge = static_cast<float>(tilesGrid * mapTileSize);
     int firstTerrainRow = -1;
 
-    bool vectorTerrain = false;
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    vectorTerrain = vectorBackendOpen && !mvtBackend;
-#endif
+    const bool vectorTerrain = vectorBackendOpen;
     const int sampledRows = vectorTerrain ? horizonScreenY + 1 : dstH;
 
     for (int y = 0; y < sampledRows; y++)
@@ -3827,7 +3443,6 @@ void Maps::apply3DPerspective(uint16_t heading)
             if (idx != tileIdx)
             {
                 tileIdx = idx;
-                spikeCells |= 1u << idx;
                 const uint8_t* const slot = cell[idx];
                 tilePx = (slot != nullptr) ? reinterpret_cast<const uint16_t*>(slot) : nullptr;
             }
@@ -3865,10 +3480,9 @@ void Maps::apply3DPerspective(uint16_t heading)
     p3d.depth = focalLength * tiltCos;
     p3d.trackHalf = (float)trackWidthPx() * 0.5f * tiltCos;
 
-    spikeVector = {};
     if (vectorTerrain)
     {
-        draw3DVectorTerrain(p3d, tlX, tlY, spikeCells);
+        draw3DVectorTerrain(p3d, tlX, tlY);
 
         for (int y = horizonScreenY + 1; y < dstH && firstTerrainRow < 0; y++)
         {
@@ -3880,7 +3494,6 @@ void Maps::apply3DPerspective(uint16_t heading)
                 firstTerrainRow = y;
         }
     }
-    spikeMarks[2] = esp_timer_get_time();
 
     if (firstTerrainRow < 0)
         return;
@@ -3889,13 +3502,8 @@ void Maps::apply3DPerspective(uint16_t heading)
         p3d.clipTop = (int16_t)firstTerrainRow;
 
     draw3DTileLabels(p3d);
-    spikeMarks[3] = esp_timer_get_time();
     draw3DTrack(p3d);
-    spikeMarks[4] = esp_timer_get_time();
     draw3DWaypoint(p3d);
-    spikeMarks[5] = esp_timer_get_time();
-
-    spikeReport3D(spikeCells, zoomLevel, spikeMarks);
 }
 
 /**
@@ -4991,7 +4599,6 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
 
     if (maxX < 0 || minX >= w || maxY < clipTop || minY >= h)
     {
-        spikeVector.quadsOff++;
         return;
     }
     if (minY < clipTop)
@@ -5000,7 +4607,6 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
         maxY = h - 1;
     if (minY > maxY)
         return;
-    spikeVector.quadRows += (uint32_t)(maxY - minY + 1);
 
     QuadEdge edges[4];
     int count = 0;
@@ -5511,6 +5117,27 @@ uint32_t Maps::project3DRing(const P3DView& view, const int16_t* coords, uint32_
 }
 
 /**
+ * @brief Reads two consecutive varints, with a path for the common one-byte pair.
+ *
+ * @param p     Cursor, advanced past the pair.
+ * @param end   End of the buffer.
+ * @param first Output: first raw value.
+ * @param second Output: second raw value.
+ * @return True when both values were read.
+ */
+static inline bool readVarIntPair(uint8_t*& p, const uint8_t* end, int32_t& first, int32_t& second)
+{
+    if (p + 2 <= end && ((p[0] | p[1]) & 0x80) == 0)
+    {
+        first = p[0];
+        second = p[1];
+        p += 2;
+        return true;
+    }
+    return VectMapReader::readVarInt(p, end, first) && VectMapReader::readVarInt(p, end, second);
+}
+
+/**
  * @brief Draws one polygon feature of the native pack in perspective.
  *
  * @param view Mapping of the pass.
@@ -5523,9 +5150,7 @@ void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
     if ((size_t)ref.coordCount * 2 > decodedCoords.capacity())
         return;
 
-    const uint32_t spikeStart = esp_cpu_get_cycle_count();
     int16_t* coords = decodedCoords.data();
-    spikeVector.polyVertices += ref.coordCount;
     uint8_t* p = ref.ptr;
     const uint8_t* coordEnd = ref.ptr + ref.payloadSize;
     int32_t curX = 0;
@@ -5569,7 +5194,6 @@ void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
                                             ref.tileOffsetX, ref.tileOffsetY, used);
         if (next == UINT32_MAX)
         {
-            spikeVector.dropped++;
             return;
         }
         if (next - used >= 3)
@@ -5586,30 +5210,8 @@ void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
 
     const int* px = projBuf32X.data();
     const int* py = projBuf32Y.data();
-    int spikeMinX = INT_MAX;
-    int spikeMaxX = INT_MIN;
-    int spikeMinY = INT_MAX;
-    int spikeMaxY = INT_MIN;
-    for (uint32_t i = 0; i < used; i++)
-    {
-        spikeMinX = std::min(spikeMinX, px[i]);
-        spikeMaxX = std::max(spikeMaxX, px[i]);
-        spikeMinY = std::min(spikeMinY, py[i]);
-        spikeMaxY = std::max(spikeMaxY, py[i]);
-    }
-    const bool spikeOff = spikeMaxX < 0 || spikeMinX >= view.width ||
-                          spikeMaxY < view.clipTop || spikeMinY >= view.height;
-    const uint32_t spikeFill = esp_cpu_get_cycle_count();
     fillPolygonGeneral(mapSprite, px, py, (int)used, ref.color, 0, 0, outRings, outEnds,
                        0, view.width, view.clipTop, view.height);
-    spikeVector.polyFillCycles += esp_cpu_get_cycle_count() - spikeFill;
-    if (spikeOff)
-    {
-        spikeVector.polyOff++;
-        spikeVector.polyOffCycles += esp_cpu_get_cycle_count() - spikeStart;
-    }
-    else if (spikeMaxX - spikeMinX < 4 && spikeMaxY - spikeMinY < 4)
-        spikeVector.polyTiny++;
 
     if (!ref.casing || vectorZoom < 16)
         return;
@@ -5659,8 +5261,6 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
     float penX = 0.0f;
     float penY = 0.0f;
     bool open = false;
-    float spikeHalf = 0.0f;
-    spikeVector.lineVerticesIn += ref.coordCount;
 
     auto toScreen = [&](float u, float v, float& px, float& py, float& half)
     {
@@ -5671,8 +5271,6 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
     };
     auto start = [&](float px, float py, float half)
     {
-        spikeVector.lineVerticesOut++;
-        spikeHalf = half;
         if (wide)
             ribbonAdd(px, py, half);
         penX = px;
@@ -5681,22 +5279,14 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
     };
     auto lineTo = [&](float px, float py, float half)
     {
-        spikeVector.lineVerticesOut++;
-        if (wide && half < 0.8f && spikeHalf < 0.8f)
-            spikeVector.thinSegments++;
-        spikeHalf = half;
-        const uint32_t spikeDraw = esp_cpu_get_cycle_count();
         if (wide)
         {
             ribbonAdd(px, py, half);
-            spikeVector.ribbonCycles += esp_cpu_get_cycle_count() - spikeDraw;
         }
         else
         {
             drawLineRaw(view.buffer, view.stride, (int16_t)lroundf(penX), (int16_t)lroundf(penY),
                         (int16_t)lroundf(px), (int16_t)lroundf(py), rawColor, view.width, view.height);
-            spikeVector.segments++;
-            spikeVector.segmentCycles += esp_cpu_get_cycle_count() - spikeDraw;
         }
         penX = px;
         penY = py;
@@ -5705,9 +5295,7 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
     {
         if (wide)
         {
-            const uint32_t spikeDraw = esp_cpu_get_cycle_count();
             ribbonEnd();
-            spikeVector.ribbonCycles += esp_cpu_get_cycle_count() - spikeDraw;
         }
         open = false;
     };
@@ -5726,7 +5314,7 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
     {
         int32_t dX;
         int32_t dY;
-        if (!VectMapReader::readVarInt(p, coordEnd, dX) || !VectMapReader::readVarInt(p, coordEnd, dY))
+        if (!readVarIntPair(p, coordEnd, dX, dY))
             break;
         curX += VectMapReader::decodeZigZag(dX);
         curY += VectMapReader::decodeZigZag(dY);
@@ -5836,88 +5424,121 @@ static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
         *row = raw;
 }
 
-struct SpikeCoreJob
-{
-    uint16_t* base;
-    uint32_t stride;
-    int firstRow;
-    int lastRow;
-    int width;
-    TaskHandle_t waiter;
-};
-
-static SpikeCoreJob spikeCoreJob = {};
-static TaskHandle_t spikeCoreHandle = nullptr;
-
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
 /**
- * @brief Spike: fills the rows of spikeCoreJob from core 0 and wakes the waiting task.
+ * @brief Fills whole rows of the 3D buffer with the PPA, when the buffer is not on a cache line.
+ * @details The PPA needs a picture that starts on a cache line and spans whole cache lines. The buffer
+ *          of the map does not start on one, so the picture starts on the cache line just before the
+ *          first row and the block is moved inside it by that distance. The block then ends short of
+ *          the row by the same distance; the caller writes those last pixels. Any failure, once, turns
+ *          the PPA off for the session and the caller falls back to the CPU.
+ *
+ * @param buffer First pixel of the buffer.
+ * @param stride Pixels between rows.
+ * @param width  Pixels to fill in each row.
+ * @param first  First row wanted.
+ * @param last   One past the last row wanted.
+ * @param raw    Colour in framebuffer byte order.
+ * @param done   Receives the first and the one-past-last row filled, and the pixels left unfilled at the
+ *               end of each row; unchanged on failure.
+ * @return true if the PPA filled the rows in done.
  */
-static void spikeCoreTask(void* arg)
+static bool ppaFillRows(uint16_t* buffer, uint32_t stride, int width, int first, int last, uint16_t raw,
+                        int (&done)[3])
 {
-    for (;;)
+    static ppa_client_handle_t client = nullptr;
+    static bool disabled = false;
+    const size_t lineSize = 128;
+    const size_t rowBytes = (size_t)stride * sizeof(uint16_t);
+
+    if (disabled || width <= 0 || (uint32_t)width > stride || first >= last)
+        return false;
+
+    // The row whose start is closest after a cache line leaves the shortest tail for the CPU.
+    int start = first;
+    size_t delta = lineSize;
+    for (int row = first; row < last && row < first + 2; row++)
     {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        for (int y = spikeCoreJob.firstRow; y < spikeCoreJob.lastRow; y++)
-            fillSpanRaw(spikeCoreJob.base + (size_t)y * spikeCoreJob.stride, spikeCoreJob.width, 0x1234);
-        xTaskNotifyGive(spikeCoreJob.waiter);
+        const size_t d = (size_t)((uintptr_t)(buffer + (size_t)row * stride) & (lineSize - 1));
+        if (d < delta)
+        {
+            delta = d;
+            start = row;
+        }
     }
-}
+    int rows = last - start;
+    while (rows > 0 && ((size_t)rows * rowBytes & (lineSize - 1)) != 0)
+        rows--;
+    const int tail = (int)(delta / sizeof(uint16_t));
+    const int block = (width < (int)stride - tail) ? width : (int)stride - tail;
+    if (rows < 64 || (delta & 1u) != 0u || block < width / 2)
+        return false;
 
-/**
- * @brief Spike, once: times the ground rows filled by one core against two cores half each.
- * @details Decides whether a two-core 3D raster scales or is bound by PSRAM writes.
- */
-static void spikeCoreFill(uint16_t* base, uint32_t stride, int firstRow, int lastRow, int width)
-{
-    static bool spikeCoreDone = false;
-    if (spikeCoreDone || lastRow - firstRow < 64)
-        return;
-    spikeCoreDone = true;
-
-    if (spikeCoreHandle == nullptr)
-        xTaskCreatePinnedToCore(spikeCoreTask, "spikeCore", 3072, nullptr, 5, &spikeCoreHandle, 0);
-
-    const int middle = ((firstRow + lastRow) / 2) & ~1;
-    const int reps = 8;
-    int64_t soloUs = 0;
-    int64_t pairUs = 0;
-    for (int rep = 0; rep < reps; rep++)
+    if (client == nullptr)
     {
-        int64_t start = esp_timer_get_time();
-        for (int y = firstRow; y < lastRow; y++)
-            fillSpanRaw(base + (size_t)y * stride, width, 0x1234);
-        soloUs += esp_timer_get_time() - start;
-
-        spikeCoreJob = {base, stride, middle, lastRow, width, xTaskGetCurrentTaskHandle()};
-        start = esp_timer_get_time();
-        xTaskNotifyGive(spikeCoreHandle);
-        for (int y = firstRow; y < middle; y++)
-            fillSpanRaw(base + (size_t)y * stride, width, 0x1234);
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        pairUs += esp_timer_get_time() - start;
+        ppa_client_config_t clientConfig = {};
+        clientConfig.oper_type = PPA_OPERATION_FILL;
+        if (ppa_register_client(&clientConfig, &client) != ESP_OK)
+        {
+            client = nullptr;
+            disabled = true;
+            return false;
+        }
     }
 
-    ESP_LOGI(TAG, "P3DCORE rows %d width %d | solo %.2f ms | pair %.2f ms | x%.2f",
-             lastRow - firstRow, width, soloUs / (reps * 1000.0), pairUs / (reps * 1000.0),
-             (double)soloUs / (double)pairUs);
+    // The picture starts on the cache line before the first row, which also holds the end of the row
+    // above: write it back first so the PPA cannot drop pixels the CPU has not flushed.
+    uint8_t* const picture = reinterpret_cast<uint8_t*>(buffer + (size_t)start * stride) - delta;
+    esp_cache_msync(picture, lineSize, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    ppa_fill_oper_config_t fill = {};
+    fill.out.buffer = picture;
+    fill.out.buffer_size = (size_t)rows * rowBytes;
+    fill.out.pic_w = stride;
+    fill.out.pic_h = rows;
+    fill.out.block_offset_x = (uint32_t)tail;
+    fill.out.block_offset_y = 0;
+    fill.out.fill_cm = PPA_FILL_COLOR_MODE_RGB565;
+    fill.fill_block_w = block;
+    fill.fill_block_h = rows;
+    fill.fill_color_val = raw;
+    fill.mode = PPA_TRANS_MODE_BLOCKING;
+    const esp_err_t fillErr = ppa_do_fill(client, &fill);
+    if (fillErr != ESP_OK)
+    {
+        disabled = true;
+        return false;
+    }
+
+    done[0] = start;
+    done[1] = start + rows;
+    done[2] = width - block;
+    return true;
 }
+#endif
 
 /**
  * @brief Paints sky and map paper below the horizon, writing each pixel once.
  *
  * @details Each row is inverted to the ground, where it is a straight line; the run that falls
- *          inside the tile grid is paper and the rest is sky.
+ *          inside the tile grid is paper and the rest is sky. On the P4 the PPA fills the paper of the
+ *          rows it can reach first and the CPU then writes the sky around it.
  *
- * @param view   Mapping of the pass.
- * @param skyRaw Sky colour in framebuffer byte order.
+ * @param view     Mapping of the pass.
+ * @param skyRaw   Sky colour in framebuffer byte order.
+ * @param paperRaw Paper colour in framebuffer byte order.
  */
-void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw)
+void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t paperRaw)
 {
     const float edge = (float)(tilesGrid * mapTileSize);
-    const uint16_t paperRaw = (uint16_t)((mapFillColor >> 8) | (mapFillColor << 8));
+    int ppaRows[3] = {0, 0, 0};
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    ppaFillRows(view.buffer, view.stride, view.width, view.horizonY + 1, view.height, paperRaw, ppaRows);
+#endif
 
     for (int y = view.horizonY + 1; y < view.height; y++)
     {
+        const bool paperDone = y >= ppaRows[0] && y < ppaRows[1];
         const float t = (float)(y - view.horizonY) / view.spanY;
         const float ahead = view.depth / t - view.depth;
         const float step = view.cosTilt / t;
@@ -5951,7 +5572,16 @@ void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw)
 
         uint16_t* row = view.buffer + (uint32_t)y * view.stride;
         fillSpanRaw(row, start, skyRaw);
-        fillSpanRaw(row + start, end - start, paperRaw);
+        if (!paperDone)
+        {
+            fillSpanRaw(row + start, end - start, paperRaw);
+        }
+        else if (ppaRows[2] > 0)
+        {
+            const int tailFrom = (start > view.width - ppaRows[2]) ? start : view.width - ppaRows[2];
+            if (tailFrom < end)
+                fillSpanRaw(row + tailFrom, end - tailFrom, paperRaw);
+        }
         fillSpanRaw(row + end, view.width - end, skyRaw);
     }
 }
@@ -5960,26 +5590,17 @@ void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw)
  * @brief Draws the pseudo-3D terrain from the geometry of the native pack.
  *
  * @details Tiles that reach the viewport decode into the shared layers; a tile the pack lacks stays sky.
+ *          On the MVT backend each tile is inflated and decoded into the arena, which closeVectorPass() releases.
  *          The layers are reused while the grid origin and the zoom hold. Called under mapMutex.
  *
- * @param view       Mapping of the pass.
- * @param tlX        Tile column of the grid origin.
- * @param tlY        Tile row of the grid origin.
- * @param[out] cells Bit per grid cell that was drawn.
+ * @param view Mapping of the pass.
+ * @param tlX  Tile column of the grid origin.
+ * @param tlY  Tile row of the grid origin.
  */
-void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, uint32_t& cells)
+void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
 {
     const uint16_t skyRaw = 0x5DAE;
     const uint16_t skyColor = (uint16_t)((skyRaw >> 8) | (skyRaw << 8));
-    uint32_t mark = esp_cpu_get_cycle_count();
-    const uint32_t spikeFillStart = fillPx;
-    const uint32_t spikeLineStart = linePx;
-
-    spikeCoreFill(view.buffer, view.stride, view.horizonY + 1, view.height, view.width);
-    mark = esp_cpu_get_cycle_count();
-    draw3DVectorGround(view, skyRaw);
-    spikeVector.backCycles += esp_cpu_get_cycle_count() - mark;
-
     uint32_t wanted = 0;
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -6004,11 +5625,19 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, ui
             layersCasing[i].clear();
             layersText[i].clear();
         }
+        if (mvtBackend)
+            resetMvtArena();
     }
+
+    // A tile found in the cache does not open the pack, and without its palette every colour index
+    // would decode as white.
+    if (!mvtBackend)
+        VectMapReader::openPack(zoomLevel);
 
     const int16_t side = (int16_t)(mapTileSize * 16);
     const int16_t square[8] = {0, 0, side, 0, side, side, 0, side};
     bool missing = false;
+    uint32_t missingBits = 0;
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -6020,26 +5649,28 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, ui
 
             const int16_t originX = (int16_t)(gx * mapTileSize);
             const int16_t originY = (int16_t)(gy * mapTileSize);
-            mark = esp_cpu_get_cycle_count();
+            // The MVT tiles have no cache to pin: on reuse they are not read again.
+            if (mvtBackend && reuse)
+                continue;
             size_t dataSize = 0;
             // Looked up on reuse too: it pins the tile and keeps it recent in the cache.
-            const uint8_t* data = vectorCacheLookupOrLoad((uint32_t)(tlX + gx), (uint32_t)(tlY + gy),
-                                                          zoomLevel, dataSize);
-            if (data == nullptr || dataSize < NAV_TILE_HDR_SIZE)
+            const uint8_t* data = mvtBackend ? loadMvtTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy),
+                                                           zoomLevel, dataSize) :
+                                               vectorCacheLookupOrLoad((uint32_t)(tlX + gx), (uint32_t)(tlY + gy),
+                                                                       zoomLevel, dataSize);
+            if (data == nullptr || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
             {
                 missing = true;
-                mark = esp_cpu_get_cycle_count();
-                const uint32_t used = project3DRing(view, square, 4, originX, originY, 0);
-                if (used != UINT32_MAX && used >= 3)
-                    fillPolygonGeneral(mapSprite, projBuf32X.data(), projBuf32Y.data(), (int)used, skyColor,
-                                       0, 0, 1, nullptr, 0, view.width, view.clipTop, view.height);
-                spikeVector.backCycles += esp_cpu_get_cycle_count() - mark;
+                missingBits |= bit;
                 continue;
             }
             if (!reuse)
-                decodeVectorFeatures(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
-            cells |= bit;
-            spikeVector.decodeCycles += esp_cpu_get_cycle_count() - mark;
+            {
+                if (mvtBackend)
+                    decodeVectorFeaturesMvt(data, dataSize, originX, originY, zoomLevel);
+                else
+                    decodeVectorFeatures(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
+            }
         }
     }
 
@@ -6051,13 +5682,52 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, ui
         decoded3DZoom = zoomLevel;
     }
 
+    // A tile-sized rectangle on layer 0 is the ground colour: painting it over the paper would write
+    // the whole ground twice, so the ground takes its colour and the rectangle is skipped.
+    auto isGroundRect = [](const FeatureRef& f)
+    {
+        return f.geomType == NavGeomType::Polygon && f.coordCount >= 4 && f.coordCount <= 5 && f.x1 <= 1 &&
+               f.y1 <= 1 && f.x2 >= 254 && f.y2 >= 254;
+    };
+    uint32_t rectCount = 0;
+    bool rectSameColor = true;
+    uint16_t rectColor = 0;
+    for (uint16_t idx : layers[0])
+    {
+        const FeatureRef& f = featurePool[idx];
+        if (!isGroundRect(f))
+            continue;
+        if (rectCount == 0)
+            rectColor = f.color;
+        else if (f.color != rectColor)
+            rectSameColor = false;
+        rectCount++;
+    }
+    // The rectangles come from every decoded tile, which on reuse are more than the ones wanted now.
+    const uint32_t groundCells = reuse ? decoded3DCells : (wanted & ~missingBits);
+    const bool groundFromRect = rectCount > 0 && rectSameColor &&
+                                rectCount == (uint32_t)__builtin_popcount(groundCells);
+    const uint16_t groundColor = groundFromRect ? rectColor : mapFillColor;
+
+    draw3DVectorGround(view, skyRaw, (uint16_t)((groundColor >> 8) | (groundColor << 8)));
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            if ((missingBits & (1u << (gy * tilesGrid + gx))) == 0)
+                continue;
+            const uint32_t used = project3DRing(view, square, 4, (int16_t)(gx * mapTileSize),
+                                                (int16_t)(gy * mapTileSize), 0);
+            if (used != UINT32_MAX && used >= 3)
+                fillPolygonGeneral(mapSprite, projBuf32X.data(), projBuf32Y.data(), (int)used, skyColor,
+                                   0, 0, 1, nullptr, 0, view.width, view.clipTop, view.height);
+        }
+    }
+
     auto visible = [&](const FeatureRef& ref)
     {
-        const bool inside = ground3DVisible(view, ref.tileOffsetX + ref.x1, ref.tileOffsetY + ref.y1,
-                                            ref.tileOffsetX + ref.x2, ref.tileOffsetY + ref.y2);
-        if (!inside)
-            spikeVector.culled++;
-        return inside;
+        return ground3DVisible(view, ref.tileOffsetX + ref.x1, ref.tileOffsetY + ref.y1,
+                               ref.tileOffsetX + ref.x2, ref.tileOffsetY + ref.y2);
     };
 
     for (int i = 0; i < 16; i++)
@@ -6065,42 +5735,25 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY, ui
         for (uint16_t idx : layers[i])
         {
             const FeatureRef& feat = featurePool[idx];
-            mark = esp_cpu_get_cycle_count();
+            if (groundFromRect && i == 0 && isGroundRect(feat))
+                continue;
             if (!visible(feat))
                 continue;
             if (feat.geomType == NavGeomType::Polygon)
-            {
-                const uint32_t spikeLayerStart = fillPx;
                 draw3DVectorPolygon(view, feat);
-                if (fillPx >= spikeLayerStart)
-                    spikeVector.layerFill[i] += fillPx - spikeLayerStart;
-                spikeVector.polys++;
-                spikeVector.polyCycles += esp_cpu_get_cycle_count() - mark;
-            }
             else if (feat.geomType == NavGeomType::LineString)
-            {
                 draw3DVectorLine(view, feat, feat.casing);
-                spikeVector.lines++;
-                spikeVector.lineCycles += esp_cpu_get_cycle_count() - mark;
-                if (feat.casing)
-                    spikeVector.casingCycles += esp_cpu_get_cycle_count() - mark;
-            }
             else if (feat.geomType == NavGeomType::Point)
                 draw3DVectorPoint(view, feat);
         }
         for (uint16_t idx : layersCasing[i])
         {
             const FeatureRef& feat = featurePool[idx];
-            mark = esp_cpu_get_cycle_count();
             if (!visible(feat))
                 continue;
             draw3DVectorLine(view, feat, false);
-            spikeVector.lineCycles += esp_cpu_get_cycle_count() - mark;
         }
     }
-    spikeVector.fillPixels = fillPx - spikeFillStart;
-    spikeVector.linePixels = linePx - spikeLineStart;
-    spikeTerrain = spikeVector;
 }
 
 /**
@@ -6201,10 +5854,7 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
 
     if (pendingTiles.size() + 1 >= (size_t)tilesGrid && NAV_DATA_CACHE_SIZE >= tilesGrid * tilesGrid)
     {
-        const int64_t spikeRunsStartUs = esp_timer_get_time();
-        const bool spikeRunsLoaded = tryLoadRowByRuns(tileX, tileY, zoom);
-        spikeP2dPackUs += (uint32_t)(esp_timer_get_time() - spikeRunsStartUs);
-        if (spikeRunsLoaded)
+        if (tryLoadRowByRuns(tileX, tileY, zoom))
         {
             for (int i = 0; i < (int)vectorCache.size(); i++)
             {
@@ -6230,10 +5880,7 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
     if (!data)
         return nullptr;
 
-    const int64_t spikeReadStartUs = esp_timer_get_time();
-    const bool spikeReadOk = storage.seekAndReadDirect(VectMapReader::packFile, offset, data, size) == size;
-    spikeP2dPackUs += (uint32_t)(esp_timer_get_time() - spikeReadStartUs);
-    if (!spikeReadOk)
+    if (storage.seekAndReadDirect(VectMapReader::packFile, offset, data, size) != size)
     {
         bufferFreeList.push_back({data, capacity});
         return nullptr;

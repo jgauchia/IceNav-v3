@@ -8,10 +8,6 @@
 
 #include <stdint.h>
 #include "lvgl.h"
-#include "esp_timer.h"
-
-volatile uint32_t spikeSwapCalls = 0;
-volatile uint32_t spikeSwapUs = 0;
 
 /**
  * @brief Copies a byte-swapped RGB565 image into an RGB565 buffer, swapping while it copies.
@@ -30,7 +26,6 @@ volatile uint32_t spikeSwapUs = 0;
 extern "C" int icenavBlendSwapped(void * dest, int destStride, const void * src, int srcStride,
                                   int width, int height)
 {
-    const int64_t spikeStartUs = esp_timer_get_time();
     uint8_t * destRow = static_cast<uint8_t *>(dest);
     const uint8_t * srcRow = static_cast<const uint8_t *>(src);
 
@@ -82,7 +77,5 @@ extern "C" int icenavBlendSwapped(void * dest, int destStride, const void * src,
         destRow += destStride;
         srcRow += srcStride;
     }
-    spikeSwapUs += (uint32_t)(esp_timer_get_time() - spikeStartUs);
-    spikeSwapCalls++;
     return LV_RESULT_OK;
 }
