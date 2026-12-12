@@ -11,6 +11,7 @@
 #include "lvglSubjects.hpp"
 #include "navContext.hpp"
 #include "logger.hpp"
+#include "lvgl_private.h"
 #if defined(EXTRA_LARGE_SCREEN)
 #include "esp_timer.h"
 #endif
@@ -196,20 +197,28 @@ static void asyncMapUpdateCb(void * user_data)
         mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
                                     ? lv_obj_get_height(climbOverlay) / 2
                                     : 0;
-        mapView.displayMap();
-        map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-        lv_obj_invalidate(mapImage);
-        mapView.redrawMap = false;
-
-        if (mapView.is3DActive())
+        if (!mapView.displayMap())
         {
-            int navOffset = mapView.mapScrHeight / 4;
-            if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                navOffset += lv_obj_get_height(climbOverlay) / 2;
-            lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
+            // The map mutex was busy: keep the frame pending instead of marking it painted.
+            mapView.redrawMap = true;
+            triggerMapRedraw();
         }
         else
-            lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        {
+            map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
+            lv_obj_invalidate(mapImage);
+            mapView.redrawMap = false;
+
+            if (mapView.is3DActive())
+            {
+                int navOffset = mapView.mapScrHeight / 4;
+                if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
+                    navOffset += lv_obj_get_height(climbOverlay) / 2;
+                lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
+            }
+            else
+                lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        }
     }
 #else
     mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
@@ -799,7 +808,7 @@ static void map3dObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
     mapSet.map3D = (lv_subject_get_int(subject) != 0);
     if (toggle3DImg != NULL)
-        lv_image_set_src(toggle3DImg, mapSet.map3D ? toggle3DIconFile : toggle2DIconFile);
+        setScaledIcon(toggle3DImg, mapSet.map3D ? toggle3DIconFile : toggle2DIconFile, buttonScale);
     mapView.updateMap();
     triggerMapRedraw();
 }
@@ -836,7 +845,7 @@ static void getActTile(lv_event_t *event)
 /**
  * @brief Tile start scrolling event
  *
- * @details Handles the beginning of a tile scroll event by resetting scroll and map redraw flags and deleting map screen sprites.
+ * @details Handles the beginning of a tile scroll event by resetting scroll and map redraw flags.
  *
  * @param event LVGL event pointer.
  */
@@ -844,7 +853,6 @@ static void scrollTile(lv_event_t *event)
 {
     isScrolled = false;
     mapView.redrawMap = false;
-    mapView.deleteMapScrSprites();
 }
 
 /**
@@ -1124,6 +1132,25 @@ static void updateNavEvent(lv_event_t *event)
 }
 
 /**
+ * @brief Report the map image as covering the area it fully contains.
+ *
+ * @details lv_image inherits NOT_COVER from its transparent background, so LVGL always drew the tileview
+ *          underneath. The map buffer is opaque RGB565 and never rotated or scaled.
+ *
+ * @param e LVGL event (LV_EVENT_COVER_CHECK).
+ */
+static void mapImageCoverCheckEvent(lv_event_t *e)
+{
+    lv_cover_check_info_t *info = (lv_cover_check_info_t *)lv_event_get_param(e);
+    lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(e);
+
+    if (info->res == LV_COVER_RES_MASKED)
+        return;
+    if (lv_area_is_in(info->area, &obj->coords, 0))
+        info->res = LV_COVER_RES_COVER;
+}
+
+/**
  * @brief Create Image for Map.
  *
  * @details Initializes and creates the image object for rendering the map on the specified screen.
@@ -1147,6 +1174,7 @@ static void createMapImage(_lv_obj_t *screen)
     map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
 
     lv_image_set_src(mapImage, &map_img_dsc);
+    lv_obj_add_event_cb(mapImage, mapImageCoverCheckEvent, LV_EVENT_COVER_CHECK, NULL);
 }
 
 /**
@@ -1468,14 +1496,12 @@ void createMainScr()
     lv_subject_add_observer_obj(&subject_lat, mapPositionObserverCb, mapTile, NULL);
     lv_subject_add_observer_obj(&subject_lon, mapPositionObserverCb, mapTile, NULL);
     btnZoomOut = lv_image_create(mapTile);
-    lv_image_set_src(btnZoomOut, zoomOutIconFile);
-    lv_image_set_scale(btnZoomOut,buttonScale);
+    setScaledIcon(btnZoomOut, zoomOutIconFile, buttonScale);
     lv_obj_update_layout(btnZoomOut);
     lv_obj_set_size(btnZoomOut,  48 * scaleBut, 48 * scaleBut);
     lv_obj_remove_flag(btnZoomOut, LV_OBJ_FLAG_SCROLLABLE);
     btnZoomIn = lv_image_create(mapTile);
-    lv_image_set_src(btnZoomIn, zoomInIconFile);
-    lv_image_set_scale(btnZoomIn,buttonScale);
+    setScaledIcon(btnZoomIn, zoomInIconFile, buttonScale);
     lv_obj_update_layout(btnZoomIn);
     lv_obj_set_size(btnZoomIn,  48 * scaleBut, 48 * scaleBut);
     lv_obj_remove_flag(btnZoomIn, LV_OBJ_FLAG_SCROLLABLE);
@@ -1523,7 +1549,6 @@ void createMainScr()
     lv_obj_align(btnToggle3D, LV_ALIGN_TOP_RIGHT, 0, 170);
 #endif
     toggle3DImg = lv_image_create(btnToggle3D);
-    lv_image_set_scale(toggle3DImg, buttonScale);
     lv_obj_center(toggle3DImg);
     lv_obj_add_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(btnToggle3D, toggle3DEvent, LV_EVENT_CLICKED, NULL);

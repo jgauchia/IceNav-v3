@@ -64,6 +64,8 @@ void compassWidget(lv_obj_t *screen);
 void altitudeWidget(lv_obj_t *screen);
 void speedWidget(lv_obj_t *screen);
 void sunWidget(lv_obj_t *screen);
+void setScaledIcon(lv_obj_t *img, const void *src, int32_t scale);
+void setTurnIcon(const void *src);
 void navArrowWidget(lv_obj_t *screen);
 void mapZoomWidget(lv_obj_t *screen);
 void mapSpeedWidget(lv_obj_t *screen);

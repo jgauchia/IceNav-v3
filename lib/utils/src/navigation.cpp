@@ -12,7 +12,7 @@
 #include "esp_log.h"
 
 extern lv_obj_t *turnDistLabel; 
-extern lv_obj_t *turnImg;
+void setTurnIcon(const void *src);
 
 LV_IMG_DECLARE(straight);
 LV_IMG_DECLARE(slleft);
@@ -152,7 +152,7 @@ void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx,
     {
         if (lastIconShown != &outtrack)
         {
-            lv_image_set_src(turnImg, &outtrack);
+            setTurnIcon(&outtrack);
             lastIconShown = &outtrack;
         }
 
@@ -368,7 +368,7 @@ void updateNavigation(
     {
         if (lastIconShown != &finish)
         {
-            lv_image_set_src(turnImg, &finish);
+            setTurnIcon(&finish);
             lastIconShown = &finish;
         }
         state.isFinished = true;
@@ -378,7 +378,7 @@ void updateNavigation(
     {
         if (lastIconShown != &straight)
         {
-            lv_image_set_src(turnImg, &straight);
+            setTurnIcon(&straight);
             lastIconShown = &straight;
         }
         int roundedDist = ((int)distToEnd / 5) * 5;
@@ -432,7 +432,7 @@ void updateNavigation(
 
     if (currentIcon != lastIconShown)
     {
-        lv_image_set_src(turnImg, currentIcon);
+        setTurnIcon(currentIcon);
         lastIconShown = currentIcon;
     }
 

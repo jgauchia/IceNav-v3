@@ -21,6 +21,10 @@
 #include "tasks.hpp"
 #include "mainScr.hpp"
 #include "navContext.hpp"
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#include "driver/ppa.h"
+#include "esp_cache.h"
+#endif
 
 #include "../../images/src/waypoint.h"
 
@@ -541,14 +545,6 @@ bool Maps::ensureLabelSprite()
     labelSprite.loadFont(Maps::fontData);
     labelSpriteReady = true;
     return true;
-}
-
-/**
- * @brief Delete map sprites
- */
-void Maps::deleteMapScrSprites()
-{
-    VectMapReader::closePack();
 }
 
 /**
@@ -1190,6 +1186,7 @@ void Maps::restartRenderPass(bool zoomChanged)
 
     featurePool.clear();
     decodedCoords.clear();
+    decoded3DCells = 0;
     resetMvtArena();
     for (int i = 0; i < 16; i++)
     {
@@ -1256,7 +1253,8 @@ bool Maps::drainPendingTiles()
         xSemaphoreGiveRecursive(mapMutex);
         vTaskDelay(1);
         bool shouldAbort = xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
-        yieldUs += (uint32_t)(esp_timer_get_time() - yieldStartUs);
+        const int64_t yieldEndUs = esp_timer_get_time();
+        yieldUs += (uint32_t)(yieldEndUs - yieldStartUs);
         if (!shouldAbort && pendingTiles.size() >= (size_t)(tilesGrid * tilesGrid))
             shouldAbort = true;
         return shouldAbort;
@@ -1400,7 +1398,10 @@ void Maps::prepareVectorFrame()
 void Maps::closeVectorPass(int64_t passStartUs)
 {
     if (mvtBackend)
+    {
         releaseMvtBuffers();
+        decoded3DCells = 0;
+    }
     else
         releaseMvtMemory();
     const int64_t passEndUs = esp_timer_get_time();
@@ -1853,6 +1854,7 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
 
     featurePool.clear();
     decodedCoords.clear();
+    decoded3DCells = 0;
     for (int i = 0; i < 16; i++)
     {
         layers[i].clear();
@@ -2310,12 +2312,8 @@ void Maps::drawTileLabels(const ViewXform& view)
 /**
  * @brief Paints the viewport from the tile pool.
  *
- * @details Replaces the grid canvas for the raster backend and for the tiled vector map: the viewport
- *          buffer is painted from the pool slots, by a row copy per tile when the view is
- *          straight and by one inverse-mapped pass over the window when it is rotated. Runs
- *          wherever the composition already ran (GUI thread on ESP32-P4, render task on
- *          ESP32-S3), under the map mutex, and draws the track and the waypoint on top with
- *          the same mapping so they land on the same pixels as before.
+ * @details Replaces the grid canvas for the raster and tiled vector maps: a row copy per tile when straight
+ *          (only what no tile covers is filled), one inverse-mapped pass over the window when rotated.
  */
 void Maps::composeTileViewport()
 {
@@ -2324,16 +2322,28 @@ void Maps::composeTileViewport()
 
     ViewXform view;
     buildViewXform(view);
-
     if (view.rotate)
+    {
         composeTileRotated(view);
+    }
     else
     {
-        mapSprite.fillSprite(TFT_WHITE);
         uint16_t* const dst = static_cast<uint16_t*>(mapSprite.getBuffer());
         const int32_t tlX = (int32_t)mapTlX;
         const int32_t tlY = (int32_t)mapTlY;
+        const int16_t gridPx = (int16_t)(tilesGrid * mapTileSize);
+        const int16_t gridRight = (int16_t)(view.offX + gridPx);
+        const int16_t gridBottom = (int16_t)(view.offY + gridPx);
 
+        // Only what no tile covers is filled; the cells without a tile are filled in the loop.
+        if (view.offY > 0)
+            mapSprite.fillRect(0, 0, scrW, view.offY, TFT_WHITE);
+        if (gridBottom < scrH)
+            mapSprite.fillRect(0, gridBottom, scrW, scrH - gridBottom, TFT_WHITE);
+        if (view.offX > 0)
+            mapSprite.fillRect(0, 0, view.offX, scrH, TFT_WHITE);
+        if (gridRight < scrW)
+            mapSprite.fillRect(gridRight, 0, scrW - gridRight, scrH, TFT_WHITE);
         for (int gy = 0; gy < tilesGrid; gy++)
         {
             for (int gx = 0; gx < tilesGrid; gx++)
@@ -2345,12 +2355,18 @@ void Maps::composeTileViewport()
 
                 const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
                 if (slot < 0)
+                {
+                    mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_WHITE);
                     continue;
+                }
 
                 if (tilePoolMissing[slot])
                 {
                     if (isNavTiled())
+                    {
+                        mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_WHITE);
                         continue;
+                    }
                     mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_BLACK);
                     mapSprite.drawPngFile(noMapFile, dx + mapTileSize / 2 - 50,
                                           dy + mapTileSize / 2 - 50);
@@ -2659,17 +2675,19 @@ void Maps::composeMap()
  *          its hysteresis on the heading and the arrow position so a still frame
  *          is not projected again. The raster backend paints straight into the
  *          viewport buffer (no grid canvas).
+ *
+ * @return False when the map mutex was not taken and nothing was painted, so the caller keeps the redraw pending.
  */
-void Maps::displayMap()
+bool Maps::displayMap()
 {
     if (!Maps::isMapFound)
     {
         Maps::mapSprite.fillSprite(TFT_WHITE);
-        return;
+        return true;
     }
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(50)) != pdTRUE)
-        return;
+        return false;
 
     mapCanvasParent()->startWrite();
 
@@ -2679,7 +2697,7 @@ void Maps::displayMap()
         Maps::redrawMap = false;
         mapCanvasParent()->endWrite();
         xSemaphoreGiveRecursive(mapMutex);
-        return;
+        return true;
     }
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
@@ -2698,7 +2716,7 @@ void Maps::displayMap()
         {
             mapCanvasParent()->endWrite();
             xSemaphoreGiveRecursive(mapMutex);
-            return;
+            return true;
         }
     }
     lastRenderedHeading = mapHeading;
@@ -2710,6 +2728,7 @@ void Maps::displayMap()
     mapCanvasParent()->endWrite();
     xSemaphoreGiveRecursive(mapMutex);
 #endif
+    return true;
 }
 
 /**
@@ -2910,14 +2929,10 @@ bool Maps::project3DPointF(const P3DView& view, float gx, float gy, float& px, f
     const float u = dx * view.cosH + dy * view.sinH;
     const float v = dx * view.sinH - dy * view.cosH;
 
-    float t = 1.0f;
-    if (v > 0.001f || v < -0.001f)
-    {
-        const float disc = view.depth * view.depth + 4.0f * view.depth * v;
-        if (disc < 0.0f)
-            return false;
-        t = (-view.depth + sqrtf(disc)) / (2.0f * v);
-    }
+    const float distance = view.depth + v;
+    if (distance <= 0.0f)
+        return false;
+    const float t = view.depth / distance;
 
     px = view.halfWidth + u * t / view.cosTilt;
     py = (float)view.horizonY + t * view.spanY;
@@ -3103,8 +3118,8 @@ void Maps::ribbonEnd()
 /**
  * @brief Draws one ground segment of the track in perspective.
  *
- * @details The mapping is not a homography: the segment is clipped against the near plane and
- *          split into points of a few pixels, which feed the caller's ribbon.
+ * @details The segment is clipped against the near plane and split into points of a few pixels,
+ *          so the ribbon width follows the depth along it.
  *
  * @param view Mapping of the pass.
  * @param x0   Ground start X in grid-canvas coordinates.
@@ -3114,7 +3129,7 @@ void Maps::ribbonEnd()
  */
 void Maps::draw3DGroundLine(const P3DView& view, float x0, float y0, float x1, float y1)
 {
-    const float nearDepth = -view.depth * 0.249f;
+    const float nearDepth = -view.depth * 0.75f;
     float v0 = (x0 - view.gpsX) * view.sinH - (y0 - view.gpsY) * view.cosH;
     float v1 = (x1 - view.gpsX) * view.sinH - (y1 - view.gpsY) * view.cosH;
 
@@ -3322,6 +3337,7 @@ void Maps::draw3DTileLabels(const P3DView& view)
  *          The tile pointers are kept in a table built once per grid origin: the pass checks
  *          it and copies it, and the grid is resolved again when the origin, the zoom or the
  *          pool moves, or when a slot no longer holds the tile it did.
+ *          A vector map is not sampled: its terrain is drawn from the tile geometry by draw3DVectorTerrain().
  *
  * @param heading  Current map heading in degrees (0 = north up, 90 = east up).
  */
@@ -3363,7 +3379,10 @@ void Maps::apply3DPerspective(uint16_t heading)
     const float poolEdge = static_cast<float>(tilesGrid * mapTileSize);
     int firstTerrainRow = -1;
 
-    for (int y = 0; y < dstH; y++)
+    const bool vectorTerrain = vectorBackendOpen;
+    const int sampledRows = vectorTerrain ? horizonScreenY + 1 : dstH;
+
+    for (int y = 0; y < sampledRows; y++)
     {
         uint16_t* dstRow = dst + y * dstStride;
 
@@ -3381,7 +3400,7 @@ void Maps::apply3DPerspective(uint16_t heading)
 
         const float invScale = tiltCos / t;
 
-        float srcRelY = (focalLength * invScale) * (1.0f - t) / t;
+        float srcRelY = (focalLength * invScale) * (1.0f - t);
 
         const float dsxF = invScale * cosH;
         const float dsyF = invScale * sinH;
@@ -3443,9 +3462,6 @@ void Maps::apply3DPerspective(uint16_t heading)
 
     Maps::skyPainted = true;
 
-    if (firstTerrainRow < 0)
-        return;
-
     P3DView p3d;
     p3d.buffer = dst;
     p3d.stride = (uint32_t)dstStride;
@@ -3453,8 +3469,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     p3d.height = (int16_t)dstH;
 
     p3d.horizonY = (int16_t)horizonScreenY;
-    p3d.clipTop = (int16_t)((firstTerrainRow > horizonScreenY + 1) ? firstTerrainRow
-                                                                  : horizonScreenY + 1);
+    p3d.clipTop = (int16_t)(horizonScreenY + 1);
     p3d.spanY = (float)(gpsScreenY - horizonScreenY);
     p3d.halfWidth = halfW;
     p3d.gpsX = (float)gpsTileX;
@@ -3464,6 +3479,27 @@ void Maps::apply3DPerspective(uint16_t heading)
     p3d.cosTilt = tiltCos;
     p3d.depth = focalLength * tiltCos;
     p3d.trackHalf = (float)trackWidthPx() * 0.5f * tiltCos;
+
+    if (vectorTerrain)
+    {
+        draw3DVectorTerrain(p3d, tlX, tlY);
+
+        for (int y = horizonScreenY + 1; y < dstH && firstTerrainRow < 0; y++)
+        {
+            const float t = static_cast<float>(y - horizonScreenY) * invSpan;
+            const float ahead = p3d.depth * (1.0f - t) / t;
+            const float centreSx = p3d.gpsX + ahead * sinH;
+            const float centreSy = p3d.gpsY - ahead * cosH;
+            if (centreSx >= 0.0f && centreSx < poolEdge && centreSy >= 0.0f && centreSy < poolEdge)
+                firstTerrainRow = y;
+        }
+    }
+
+    if (firstTerrainRow < 0)
+        return;
+
+    if (firstTerrainRow > horizonScreenY + 1)
+        p3d.clipTop = (int16_t)firstTerrainRow;
 
     draw3DTileLabels(p3d);
     draw3DTrack(p3d);
@@ -4491,10 +4527,37 @@ static void drawThickLineRaw(uint16_t* buf, uint32_t stride, int16_t x0, int16_t
 }
 
 /**
+ * @brief Walk state of one quad edge, one rounded X per row.
+ */
+struct QuadEdge
+{
+    int first;
+    int last;
+    int x;
+    int error;
+    int step;
+    int errorStep;
+    int denominator;
+};
+
+/**
+ * @brief Integer division rounded towards minus infinity.
+ *
+ * @param value   Dividend.
+ * @param divisor Positive divisor.
+ * @return Floored quotient.
+ */
+static inline int floorDiv(int value, int divisor)
+{
+    const int quotient = value / divisor;
+    return (value % divisor < 0) ? quotient - 1 : quotient;
+}
+
+/**
  * @brief Fills a convex quad clipped to the sprite and to the rows below a top edge.
  *
- * @details One pass over the rows of the bounding box, spanning between the leftmost and the
- *          rightmost crossing of the four edges.
+ * @details Each edge is set up once and stepped with integers; a row spans its leftmost and
+ *          rightmost crossing.
  *
  * @param buf      Framebuffer pointer (uint16_t elements).
  * @param stride   Framebuffer stride in uint16_t elements.
@@ -4535,7 +4598,9 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
     }
 
     if (maxX < 0 || minX >= w || maxY < clipTop || minY >= h)
+    {
         return;
+    }
     if (minY < clipTop)
         minY = clipTop;
     if (maxY > h - 1)
@@ -4543,29 +4608,58 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
     if (minY > maxY)
         return;
 
-    for (int16_t y = minY; y <= maxY; y++)
+    QuadEdge edges[4];
+    int count = 0;
+    for (int e = 0; e < 4; e++)
     {
-        int16_t spanLeft = maxX;
-        int16_t spanRight = minX;
+        const int next = (e + 1) & 3;
+        if (ys[e] == ys[next])
+            continue;
+
+        const int top = (ys[e] < ys[next]) ? e : next;
+        const int bottom = (top == e) ? next : e;
+        QuadEdge& edge = edges[count];
+        edge.first = std::max<int>(ys[top], minY);
+        edge.last = std::min<int>(ys[bottom], maxY);
+        if (edge.first > edge.last)
+            continue;
+
+        const int deltaX = xs[bottom] - xs[top];
+        const int deltaY = ys[bottom] - ys[top];
+        edge.denominator = 2 * deltaY;
+        const int start = 2 * deltaX * (edge.first - ys[top]) + deltaY;
+        const int offset = floorDiv(start, edge.denominator);
+        edge.x = xs[top] + offset;
+        edge.error = start - offset * edge.denominator;
+        edge.step = floorDiv(2 * deltaX, edge.denominator);
+        edge.errorStep = 2 * deltaX - edge.step * edge.denominator;
+        count++;
+    }
+
+    for (int y = minY; y <= maxY; y++)
+    {
+        int spanLeft = maxX;
+        int spanRight = minX;
         bool crossed = false;
-        for (int e = 0; e < 4; e++)
+        for (int e = 0; e < count; e++)
         {
-            const int16_t y0 = ys[e];
-            const int16_t y1 = ys[(e + 1) & 3];
-            if (y0 == y1)
-                continue;
-            if ((y < y0 && y < y1) || (y > y0 && y > y1))
+            QuadEdge& edge = edges[e];
+            if (y < edge.first || y > edge.last)
                 continue;
 
-            const int16_t x0 = xs[e];
-            const int16_t x1 = xs[(e + 1) & 3];
-            const float f = (float)(y - y0) / (float)(y1 - y0);
-            const int16_t xi = (int16_t)lroundf((float)x0 + (float)(x1 - x0) * f);
-            if (xi < spanLeft)
-                spanLeft = xi;
-            if (xi > spanRight)
-                spanRight = xi;
+            if (edge.x < spanLeft)
+                spanLeft = edge.x;
+            if (edge.x > spanRight)
+                spanRight = edge.x;
             crossed = true;
+
+            edge.x += edge.step;
+            edge.error += edge.errorStep;
+            if (edge.error >= edge.denominator)
+            {
+                edge.x++;
+                edge.error -= edge.denominator;
+            }
         }
 
         if (!crossed)
@@ -4581,7 +4675,7 @@ static void fillQuadRaw(uint16_t* buf, uint32_t stride, int16_t ax, int16_t ay, 
             continue;
 
         uint16_t* p = buf + (uint32_t)y * stride + (uint32_t)spanLeft;
-        for (int16_t x = spanLeft; x <= spanRight; x++)
+        for (int x = spanLeft; x <= spanRight; x++)
             *p++ = rawColor;
         linePx += (uint32_t)(spanRight - spanLeft + 1);
     }
@@ -4912,6 +5006,757 @@ void Maps::renderVectorPoint(const FeatureRef& ref, MapCanvas& map)
 
 
 /**
+ * @brief Tells whether a ground box can reach the pseudo-3D viewport.
+ *
+ * @details The footprint of the viewport on the ground is bounded by the bottom row and by two
+ *          straight sides, so a box with its four corners past one of them is not drawn.
+ *
+ * @param view Mapping of the pass.
+ * @param x0   Left edge in grid-canvas coordinates.
+ * @param y0   Top edge in grid-canvas coordinates.
+ * @param x1   Right edge in grid-canvas coordinates.
+ * @param y1   Bottom edge in grid-canvas coordinates.
+ * @return False when the whole box is outside.
+ */
+bool Maps::ground3DVisible(const P3DView& view, float x0, float y0, float x1, float y1) const
+{
+    const float margin = 8.0f;
+    const float bottomT = (float)(view.height - 1 - view.horizonY) / view.spanY;
+    const float bottomDepth = view.depth / bottomT - view.depth - margin;
+    const float sideSlope = view.halfWidth * view.cosTilt / view.depth;
+    const float cornerX[4] = {x0, x1, x1, x0};
+    const float cornerY[4] = {y0, y0, y1, y1};
+    uint8_t behind = 0;
+    uint8_t left = 0;
+    uint8_t right = 0;
+
+    for (int i = 0; i < 4; i++)
+    {
+        const float dx = cornerX[i] - view.gpsX;
+        const float dy = cornerY[i] - view.gpsY;
+        const float u = dx * view.cosH + dy * view.sinH;
+        const float v = dx * view.sinH - dy * view.cosH;
+        const float side = sideSlope * (v + view.depth) + margin;
+        if (v < bottomDepth)
+            behind++;
+        if (u < -side)
+            left++;
+        if (u > side)
+            right++;
+    }
+
+    return behind < 4 && left < 4 && right < 4;
+}
+
+/**
+ * @brief Clips one ring against the near plane and projects it into the polygon buffers.
+ *
+ * @details Vertices that fall on the pixel of the previous one are dropped.
+ *
+ * @param view    Mapping of the pass.
+ * @param coords  Ring vertices as X, Y pairs in 1/16 of a tile pixel.
+ * @param count   Vertices of the ring.
+ * @param originX Grid-canvas X of the tile.
+ * @param originY Grid-canvas Y of the tile.
+ * @param used    Points already in the buffers.
+ * @return Points in the buffers, or UINT32_MAX when they do not fit.
+ */
+uint32_t Maps::project3DRing(const P3DView& view, const int16_t* coords, uint32_t count,
+                             float originX, float originY, uint32_t used)
+{
+    const float nearDepth = -view.depth * 0.75f;
+    const float invCos = 1.0f / view.cosTilt;
+    const uint32_t first = used;
+    const uint32_t limit = (uint32_t)projBuf32X.capacity();
+    int* outX = projBuf32X.data();
+    int* outY = projBuf32Y.data();
+    bool full = false;
+
+    auto emit = [&](float u, float v)
+    {
+        const float t = view.depth / (view.depth + v);
+        const int px = (int)lroundf(view.halfWidth + u * t * invCos);
+        const int py = (int)lroundf((float)view.horizonY + t * view.spanY);
+        if (used > first && outX[used - 1] == px && outY[used - 1] == py)
+            return;
+        if (used >= limit)
+        {
+            full = true;
+            return;
+        }
+        outX[used] = px;
+        outY[used] = py;
+        used++;
+    };
+
+    float dx = originX + coords[(count - 1) * 2] * 0.0625f - view.gpsX;
+    float dy = originY + coords[(count - 1) * 2 + 1] * 0.0625f - view.gpsY;
+    float prevU = dx * view.cosH + dy * view.sinH;
+    float prevV = dx * view.sinH - dy * view.cosH;
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        dx = originX + coords[i * 2] * 0.0625f - view.gpsX;
+        dy = originY + coords[i * 2 + 1] * 0.0625f - view.gpsY;
+        const float u = dx * view.cosH + dy * view.sinH;
+        const float v = dx * view.sinH - dy * view.cosH;
+
+        if ((prevV >= nearDepth) != (v >= nearDepth))
+        {
+            const float f = (nearDepth - prevV) / (v - prevV);
+            emit(prevU + (u - prevU) * f, nearDepth);
+        }
+        if (v >= nearDepth)
+            emit(u, v);
+
+        prevU = u;
+        prevV = v;
+    }
+
+    return full ? UINT32_MAX : used;
+}
+
+/**
+ * @brief Reads two consecutive varints, with a path for the common one-byte pair.
+ *
+ * @param p     Cursor, advanced past the pair.
+ * @param end   End of the buffer.
+ * @param first Output: first raw value.
+ * @param second Output: second raw value.
+ * @return True when both values were read.
+ */
+static inline bool readVarIntPair(uint8_t*& p, const uint8_t* end, int32_t& first, int32_t& second)
+{
+    if (p + 2 <= end && ((p[0] | p[1]) & 0x80) == 0)
+    {
+        first = p[0];
+        second = p[1];
+        p += 2;
+        return true;
+    }
+    return VectMapReader::readVarInt(p, end, first) && VectMapReader::readVarInt(p, end, second);
+}
+
+/**
+ * @brief Draws one polygon feature of the native pack in perspective.
+ *
+ * @param view Mapping of the pass.
+ * @param ref  Feature to draw.
+ */
+void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
+{
+    if (ref.coordCount < 3 || ref.coordCount > MAX_POLYGON_POINTS)
+        return;
+    if ((size_t)ref.coordCount * 2 > decodedCoords.capacity())
+        return;
+
+    int16_t* coords = decodedCoords.data();
+    uint8_t* p = ref.ptr;
+    const uint8_t* coordEnd = ref.ptr + ref.payloadSize;
+    int32_t curX = 0;
+    int32_t curY = 0;
+    for (uint16_t i = 0; i < ref.coordCount; i++)
+    {
+        int32_t dX;
+        int32_t dY;
+        if (!VectMapReader::readVarInt(p, coordEnd, dX) || !VectMapReader::readVarInt(p, coordEnd, dY))
+            return;
+        curX += VectMapReader::decodeZigZag(dX);
+        curY += VectMapReader::decodeZigZag(dY);
+        coords[i * 2] = (int16_t)curX;
+        coords[i * 2 + 1] = (int16_t)curY;
+    }
+
+    uint16_t ringCount = 0;
+    const size_t ringOffset = (size_t)(p - ref.ptr);
+    if (ringOffset + 2 <= ref.payloadSize)
+    {
+        ringCount = p[0] | (p[1] << 8);
+        if (ringCount > ringEndsCache.capacity() || (size_t)(2 + ringCount * 2) > ref.payloadSize - ringOffset)
+            ringCount = 0;
+    }
+
+    uint16_t* outEnds = ringEndsCache.data();
+    uint16_t outRings = 0;
+    uint32_t used = 0;
+    uint16_t ringStart = 0;
+    const uint16_t rings = (ringCount == 0) ? 1 : ringCount;
+
+    for (uint16_t r = 0; r < rings; r++)
+    {
+        uint16_t ringEnd = ref.coordCount;
+        if (ringCount > 0)
+            ringEnd = p[2 + r * 2] | (p[3 + r * 2] << 8);
+        if (ringEnd <= ringStart || ringEnd > ref.coordCount)
+            break;
+
+        const uint32_t next = project3DRing(view, coords + ringStart * 2, ringEnd - ringStart,
+                                            ref.tileOffsetX, ref.tileOffsetY, used);
+        if (next == UINT32_MAX)
+        {
+            return;
+        }
+        if (next - used >= 3)
+        {
+            used = next;
+            outEnds[outRings] = (uint16_t)used;
+            outRings++;
+        }
+        ringStart = ringEnd;
+    }
+
+    if (outRings == 0)
+        return;
+
+    const int* px = projBuf32X.data();
+    const int* py = projBuf32Y.data();
+    fillPolygonGeneral(mapSprite, px, py, (int)used, ref.color, 0, 0, outRings, outEnds,
+                       0, view.width, view.clipTop, view.height);
+
+    if (!ref.casing || vectorZoom < 16)
+        return;
+
+    const uint16_t outlineColor = darkenRGB565(ref.color, 0.18f);
+    const uint16_t rawOutline = (outlineColor >> 8) | (outlineColor << 8);
+    uint32_t start = 0;
+    for (uint16_t r = 0; r < outRings; r++)
+    {
+        for (uint32_t j = start; j < outEnds[r]; j++)
+        {
+            const uint32_t next = (j + 1 < outEnds[r]) ? j + 1 : start;
+            drawLineRaw(view.buffer, view.stride, px[j], py[j], px[next], py[next], rawOutline,
+                        view.width, view.height);
+        }
+        start = outEnds[r];
+    }
+}
+
+/**
+ * @brief Draws one line feature of the native pack in perspective.
+ *
+ * @details One pixel lines are plain segments; wider ones are a ribbon whose half width follows
+ *          the depth of each vertex.
+ *
+ * @param view     Mapping of the pass.
+ * @param ref      Feature to draw.
+ * @param isCasing True to draw the outline of the line.
+ */
+void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isCasing)
+{
+    if (ref.coordCount < 2)
+        return;
+    if (isCasing && ref.priority < 13)
+        return;
+
+    float widthF = (ref.width == 0 ? 2 : ref.width) / 2.0f;
+    if (isCasing)
+        widthF += 1.0f;
+    const uint8_t groundWidth = (widthF <= 1.1f) ? 1 : (uint8_t)(widthF + 0.5f);
+    const uint16_t color = isCasing ? darkenRGB565(ref.color, 0.3f) : ref.color;
+    const uint16_t rawColor = (color >> 8) | (color << 8);
+    const bool wide = groundWidth > 1;
+
+    const float nearDepth = -view.depth * 0.75f;
+    const float invCos = 1.0f / view.cosTilt;
+    float penX = 0.0f;
+    float penY = 0.0f;
+    bool open = false;
+
+    auto toScreen = [&](float u, float v, float& px, float& py, float& half)
+    {
+        const float t = view.depth / (view.depth + v);
+        px = view.halfWidth + u * t * invCos;
+        py = (float)view.horizonY + t * view.spanY;
+        half = fminf(24.0f, fmaxf(0.5f, groundWidth * 0.5f * t * invCos));
+    };
+    auto start = [&](float px, float py, float half)
+    {
+        if (wide)
+            ribbonAdd(px, py, half);
+        penX = px;
+        penY = py;
+        open = true;
+    };
+    auto lineTo = [&](float px, float py, float half)
+    {
+        if (wide)
+        {
+            ribbonAdd(px, py, half);
+        }
+        else
+        {
+            drawLineRaw(view.buffer, view.stride, (int16_t)lroundf(penX), (int16_t)lroundf(penY),
+                        (int16_t)lroundf(px), (int16_t)lroundf(py), rawColor, view.width, view.height);
+        }
+        penX = px;
+        penY = py;
+    };
+    auto close = [&]()
+    {
+        if (wide)
+        {
+            ribbonEnd();
+        }
+        open = false;
+    };
+
+    if (wide)
+        ribbonBegin(view.buffer, view.stride, view.width, view.height, view.clipTop, rawColor);
+
+    uint8_t* p = ref.ptr;
+    const uint8_t* coordEnd = ref.ptr + ref.payloadSize;
+    int32_t curX = 0;
+    int32_t curY = 0;
+    float prevU = 0.0f;
+    float prevV = 0.0f;
+
+    for (uint16_t i = 0; i < ref.coordCount; i++)
+    {
+        int32_t dX;
+        int32_t dY;
+        if (!readVarIntPair(p, coordEnd, dX, dY))
+            break;
+        curX += VectMapReader::decodeZigZag(dX);
+        curY += VectMapReader::decodeZigZag(dY);
+
+        const float dx = ref.tileOffsetX + curX * 0.0625f - view.gpsX;
+        const float dy = ref.tileOffsetY + curY * 0.0625f - view.gpsY;
+        const float u = dx * view.cosH + dy * view.sinH;
+        const float v = dx * view.sinH - dy * view.cosH;
+
+        if (i > 0)
+        {
+            if (prevV < nearDepth && v < nearDepth)
+                close();
+            else
+            {
+                float px = 0.0f;
+                float py = 0.0f;
+                float half = 0.0f;
+                if (!open)
+                {
+                    float fromU = prevU;
+                    float fromV = prevV;
+                    if (prevV < nearDepth)
+                    {
+                        const float f = (nearDepth - prevV) / (v - prevV);
+                        fromU = prevU + (u - prevU) * f;
+                        fromV = nearDepth;
+                    }
+                    toScreen(fromU, fromV, px, py, half);
+                    start(px, py, half);
+                }
+
+                if (v < nearDepth)
+                {
+                    const float f = (nearDepth - prevV) / (v - prevV);
+                    toScreen(prevU + (u - prevU) * f, nearDepth, px, py, half);
+                    lineTo(px, py, half);
+                    close();
+                }
+                else
+                {
+                    toScreen(u, v, px, py, half);
+                    const bool last = (i == ref.coordCount - 1);
+                    if (last || fabsf(px - penX) >= 2.5f || fabsf(py - penY) >= 2.5f)
+                        lineTo(px, py, half);
+                }
+            }
+        }
+
+        prevU = u;
+        prevV = v;
+    }
+
+    close();
+}
+
+/**
+ * @brief Draws one point feature of the native pack in perspective.
+ *
+ * @param view Mapping of the pass.
+ * @param ref  Feature to draw.
+ */
+void Maps::draw3DVectorPoint(const P3DView& view, const FeatureRef& ref)
+{
+    if (ref.coordCount == 0)
+        return;
+
+    uint8_t* p = ref.ptr;
+    const uint8_t* coordEnd = ref.ptr + ref.payloadSize;
+    int32_t dX;
+    int32_t dY;
+    if (!VectMapReader::readVarInt(p, coordEnd, dX) || !VectMapReader::readVarInt(p, coordEnd, dY))
+        return;
+
+    int16_t sx = 0;
+    int16_t sy = 0;
+    float scale = 0.0f;
+    if (!project3DPoint(view, ref.tileOffsetX + VectMapReader::decodeZigZag(dX) * 0.0625f,
+                        ref.tileOffsetY + VectMapReader::decodeZigZag(dY) * 0.0625f, sx, sy, scale))
+        return;
+    if (sy - 3 < view.clipTop || sy >= view.height)
+        return;
+
+    mapSprite.fillCircle(sx, sy, 3, ref.color);
+}
+
+/**
+ * @brief Fills a horizontal run of raw pixels with 32-bit stores.
+ *
+ * @param row   First pixel of the run.
+ * @param count Pixels to write.
+ * @param raw   Colour in framebuffer byte order.
+ */
+static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
+{
+    typedef uint32_t __attribute__((may_alias)) SpanWord;
+    const uint32_t pair = ((uint32_t)raw << 16) | raw;
+    uint16_t* end = row + count;
+    if (row < end && (((uintptr_t)row) & 3u) != 0u)
+        *row++ = raw;
+    SpanWord* wide = reinterpret_cast<SpanWord*>(row);
+    const int words = (int)((end - row) >> 1);
+    for (int i = 0; i < words; i++)
+        wide[i] = pair;
+    row += words * 2;
+    if (row < end)
+        *row = raw;
+}
+
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+/**
+ * @brief Fills whole rows of the 3D buffer with the PPA, when the buffer is not on a cache line.
+ * @details The PPA needs a picture that starts on a cache line and spans whole cache lines. The buffer
+ *          of the map does not start on one, so the picture starts on the cache line just before the
+ *          first row and the block is moved inside it by that distance. The block then ends short of
+ *          the row by the same distance; the caller writes those last pixels. Any failure, once, turns
+ *          the PPA off for the session and the caller falls back to the CPU.
+ *
+ * @param buffer First pixel of the buffer.
+ * @param stride Pixels between rows.
+ * @param width  Pixels to fill in each row.
+ * @param first  First row wanted.
+ * @param last   One past the last row wanted.
+ * @param raw    Colour in framebuffer byte order.
+ * @param done   Receives the first and the one-past-last row filled, and the pixels left unfilled at the
+ *               end of each row; unchanged on failure.
+ * @return true if the PPA filled the rows in done.
+ */
+static bool ppaFillRows(uint16_t* buffer, uint32_t stride, int width, int first, int last, uint16_t raw,
+                        int (&done)[3])
+{
+    static ppa_client_handle_t client = nullptr;
+    static bool disabled = false;
+    const size_t lineSize = 128;
+    const size_t rowBytes = (size_t)stride * sizeof(uint16_t);
+
+    if (disabled || width <= 0 || (uint32_t)width > stride || first >= last)
+        return false;
+
+    // The row whose start is closest after a cache line leaves the shortest tail for the CPU.
+    int start = first;
+    size_t delta = lineSize;
+    for (int row = first; row < last && row < first + 2; row++)
+    {
+        const size_t d = (size_t)((uintptr_t)(buffer + (size_t)row * stride) & (lineSize - 1));
+        if (d < delta)
+        {
+            delta = d;
+            start = row;
+        }
+    }
+    int rows = last - start;
+    while (rows > 0 && ((size_t)rows * rowBytes & (lineSize - 1)) != 0)
+        rows--;
+    const int tail = (int)(delta / sizeof(uint16_t));
+    const int block = (width < (int)stride - tail) ? width : (int)stride - tail;
+    if (rows < 64 || (delta & 1u) != 0u || block < width / 2)
+        return false;
+
+    if (client == nullptr)
+    {
+        ppa_client_config_t clientConfig = {};
+        clientConfig.oper_type = PPA_OPERATION_FILL;
+        if (ppa_register_client(&clientConfig, &client) != ESP_OK)
+        {
+            client = nullptr;
+            disabled = true;
+            return false;
+        }
+    }
+
+    // The picture starts on the cache line before the first row, which also holds the end of the row
+    // above: write it back first so the PPA cannot drop pixels the CPU has not flushed.
+    uint8_t* const picture = reinterpret_cast<uint8_t*>(buffer + (size_t)start * stride) - delta;
+    esp_cache_msync(picture, lineSize, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    ppa_fill_oper_config_t fill = {};
+    fill.out.buffer = picture;
+    fill.out.buffer_size = (size_t)rows * rowBytes;
+    fill.out.pic_w = stride;
+    fill.out.pic_h = rows;
+    fill.out.block_offset_x = (uint32_t)tail;
+    fill.out.block_offset_y = 0;
+    fill.out.fill_cm = PPA_FILL_COLOR_MODE_RGB565;
+    fill.fill_block_w = block;
+    fill.fill_block_h = rows;
+    fill.fill_color_val = raw;
+    fill.mode = PPA_TRANS_MODE_BLOCKING;
+    const esp_err_t fillErr = ppa_do_fill(client, &fill);
+    if (fillErr != ESP_OK)
+    {
+        disabled = true;
+        return false;
+    }
+
+    done[0] = start;
+    done[1] = start + rows;
+    done[2] = width - block;
+    return true;
+}
+#endif
+
+/**
+ * @brief Paints sky and map paper below the horizon, writing each pixel once.
+ *
+ * @details Each row is inverted to the ground, where it is a straight line; the run that falls
+ *          inside the tile grid is paper and the rest is sky. On the P4 the PPA fills the paper of the
+ *          rows it can reach first and the CPU then writes the sky around it.
+ *
+ * @param view     Mapping of the pass.
+ * @param skyRaw   Sky colour in framebuffer byte order.
+ * @param paperRaw Paper colour in framebuffer byte order.
+ */
+void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t paperRaw)
+{
+    const float edge = (float)(tilesGrid * mapTileSize);
+    int ppaRows[3] = {0, 0, 0};
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    ppaFillRows(view.buffer, view.stride, view.width, view.horizonY + 1, view.height, paperRaw, ppaRows);
+#endif
+
+    for (int y = view.horizonY + 1; y < view.height; y++)
+    {
+        const bool paperDone = y >= ppaRows[0] && y < ppaRows[1];
+        const float t = (float)(y - view.horizonY) / view.spanY;
+        const float ahead = view.depth / t - view.depth;
+        const float step = view.cosTilt / t;
+        float first = 0.0f;
+        float last = (float)view.width;
+
+        auto clip = [&](float base, float delta)
+        {
+            if (delta == 0.0f)
+            {
+                if (base < 0.0f || base >= edge)
+                    last = first;
+                return;
+            }
+            const float a = -base / delta;
+            const float b = (edge - base) / delta;
+            first = fmaxf(first, fminf(a, b));
+            last = fminf(last, fmaxf(a, b));
+        };
+
+        clip(view.gpsX + ahead * view.sinH - view.halfWidth * step * view.cosH, step * view.cosH);
+        clip(view.gpsY - ahead * view.cosH - view.halfWidth * step * view.sinH, step * view.sinH);
+
+        int start = view.width;
+        int end = view.width;
+        if (first < last)
+        {
+            start = (int)lroundf(first);
+            end = (int)lroundf(last);
+        }
+
+        uint16_t* row = view.buffer + (uint32_t)y * view.stride;
+        fillSpanRaw(row, start, skyRaw);
+        if (!paperDone)
+        {
+            fillSpanRaw(row + start, end - start, paperRaw);
+        }
+        else if (ppaRows[2] > 0)
+        {
+            const int tailFrom = (start > view.width - ppaRows[2]) ? start : view.width - ppaRows[2];
+            if (tailFrom < end)
+                fillSpanRaw(row + tailFrom, end - tailFrom, paperRaw);
+        }
+        fillSpanRaw(row + end, view.width - end, skyRaw);
+    }
+}
+
+/**
+ * @brief Draws the pseudo-3D terrain from the geometry of the native pack.
+ *
+ * @details Tiles that reach the viewport decode into the shared layers; a tile the pack lacks stays sky.
+ *          On the MVT backend each tile is inflated and decoded into the arena, which closeVectorPass() releases.
+ *          The layers are reused while the grid origin and the zoom hold. Called under mapMutex.
+ *
+ * @param view Mapping of the pass.
+ * @param tlX  Tile column of the grid origin.
+ * @param tlY  Tile row of the grid origin.
+ */
+void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
+{
+    const uint16_t skyRaw = 0x5DAE;
+    const uint16_t skyColor = (uint16_t)((skyRaw >> 8) | (skyRaw << 8));
+    uint32_t wanted = 0;
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            const float left = (float)(gx * mapTileSize);
+            const float top = (float)(gy * mapTileSize);
+            if (ground3DVisible(view, left, top, left + mapTileSize, top + mapTileSize))
+                wanted |= 1u << (gy * tilesGrid + gx);
+        }
+    }
+
+    const bool reuse = decoded3DCells != 0 && (wanted & ~decoded3DCells) == 0 &&
+                       tlX == decoded3DTlX && tlY == decoded3DTlY && zoomLevel == decoded3DZoom;
+    if (!reuse)
+    {
+        decoded3DCells = 0;
+        featurePool.clear();
+        for (int i = 0; i < 16; i++)
+        {
+            layers[i].clear();
+            layersCasing[i].clear();
+            layersText[i].clear();
+        }
+        if (mvtBackend)
+            resetMvtArena();
+    }
+
+    // A tile found in the cache does not open the pack, and without its palette every colour index
+    // would decode as white.
+    if (!mvtBackend)
+        VectMapReader::openPack(zoomLevel);
+
+    const int16_t side = (int16_t)(mapTileSize * 16);
+    const int16_t square[8] = {0, 0, side, 0, side, side, 0, side};
+    bool missing = false;
+    uint32_t missingBits = 0;
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            const uint32_t bit = 1u << (gy * tilesGrid + gx);
+            if ((wanted & bit) == 0)
+                continue;
+
+            const int16_t originX = (int16_t)(gx * mapTileSize);
+            const int16_t originY = (int16_t)(gy * mapTileSize);
+            // The MVT tiles have no cache to pin: on reuse they are not read again.
+            if (mvtBackend && reuse)
+                continue;
+            size_t dataSize = 0;
+            // Looked up on reuse too: it pins the tile and keeps it recent in the cache.
+            const uint8_t* data = mvtBackend ? loadMvtTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy),
+                                                           zoomLevel, dataSize) :
+                                               vectorCacheLookupOrLoad((uint32_t)(tlX + gx), (uint32_t)(tlY + gy),
+                                                                       zoomLevel, dataSize);
+            if (data == nullptr || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
+            {
+                missing = true;
+                missingBits |= bit;
+                continue;
+            }
+            if (!reuse)
+            {
+                if (mvtBackend)
+                    decodeVectorFeaturesMvt(data, dataSize, originX, originY, zoomLevel);
+                else
+                    decodeVectorFeatures(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
+            }
+        }
+    }
+
+    if (!reuse && !missing)
+    {
+        decoded3DCells = wanted;
+        decoded3DTlX = tlX;
+        decoded3DTlY = tlY;
+        decoded3DZoom = zoomLevel;
+    }
+
+    // A tile-sized rectangle on layer 0 is the ground colour: painting it over the paper would write
+    // the whole ground twice, so the ground takes its colour and the rectangle is skipped.
+    auto isGroundRect = [](const FeatureRef& f)
+    {
+        return f.geomType == NavGeomType::Polygon && f.coordCount >= 4 && f.coordCount <= 5 && f.x1 <= 1 &&
+               f.y1 <= 1 && f.x2 >= 254 && f.y2 >= 254;
+    };
+    uint32_t rectCount = 0;
+    bool rectSameColor = true;
+    uint16_t rectColor = 0;
+    for (uint16_t idx : layers[0])
+    {
+        const FeatureRef& f = featurePool[idx];
+        if (!isGroundRect(f))
+            continue;
+        if (rectCount == 0)
+            rectColor = f.color;
+        else if (f.color != rectColor)
+            rectSameColor = false;
+        rectCount++;
+    }
+    // The rectangles come from every decoded tile, which on reuse are more than the ones wanted now.
+    const uint32_t groundCells = reuse ? decoded3DCells : (wanted & ~missingBits);
+    const bool groundFromRect = rectCount > 0 && rectSameColor &&
+                                rectCount == (uint32_t)__builtin_popcount(groundCells);
+    const uint16_t groundColor = groundFromRect ? rectColor : mapFillColor;
+
+    draw3DVectorGround(view, skyRaw, (uint16_t)((groundColor >> 8) | (groundColor << 8)));
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            if ((missingBits & (1u << (gy * tilesGrid + gx))) == 0)
+                continue;
+            const uint32_t used = project3DRing(view, square, 4, (int16_t)(gx * mapTileSize),
+                                                (int16_t)(gy * mapTileSize), 0);
+            if (used != UINT32_MAX && used >= 3)
+                fillPolygonGeneral(mapSprite, projBuf32X.data(), projBuf32Y.data(), (int)used, skyColor,
+                                   0, 0, 1, nullptr, 0, view.width, view.clipTop, view.height);
+        }
+    }
+
+    auto visible = [&](const FeatureRef& ref)
+    {
+        return ground3DVisible(view, ref.tileOffsetX + ref.x1, ref.tileOffsetY + ref.y1,
+                               ref.tileOffsetX + ref.x2, ref.tileOffsetY + ref.y2);
+    };
+
+    for (int i = 0; i < 16; i++)
+    {
+        for (uint16_t idx : layers[i])
+        {
+            const FeatureRef& feat = featurePool[idx];
+            if (groundFromRect && i == 0 && isGroundRect(feat))
+                continue;
+            if (!visible(feat))
+                continue;
+            if (feat.geomType == NavGeomType::Polygon)
+                draw3DVectorPolygon(view, feat);
+            else if (feat.geomType == NavGeomType::LineString)
+                draw3DVectorLine(view, feat, feat.casing);
+            else if (feat.geomType == NavGeomType::Point)
+                draw3DVectorPoint(view, feat);
+        }
+        for (uint16_t idx : layersCasing[i])
+        {
+            const FeatureRef& feat = featurePool[idx];
+            if (!visible(feat))
+                continue;
+            draw3DVectorLine(view, feat, false);
+        }
+    }
+}
+
+/**
  * @brief Enqueues all tiles of the viewport grid into pendingTiles.
  *
  * @details For 3x3 grids uses a spiral order (corners first, centre last) so the
@@ -5196,6 +6041,7 @@ bool Maps::evictCacheEntry()
 
     bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
     vectorCache.erase(vectorCache.begin() + lru);
+    decoded3DCells = 0;
     return true;
 }
 

@@ -76,6 +76,7 @@ static void lvglRounderCb(lv_event_t *event)
  *
  * @details Updates the specified area of the display with the provided pixel map.
  * 			Flush callback for an LVGL display driver, and utilizes DMA for fast image transfer.
+ *          On DSI panels (DIRECT mode) only the last flush of a frame presents it, with the full frame area.
  *
  * @param disp   Pointer to the LVGL display driver.
  * @param area   Area of the display to update.
@@ -83,8 +84,24 @@ static void lvglRounderCb(lv_event_t *event)
  */
 void IRAM_ATTR displayFlush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+#ifdef PANEL_BUS_DSI
+    // DIRECT flushes every dirty area; only the last one presents the finished frame.
+    if (!lv_display_flush_is_last(disp))
+    {
+        lv_display_flush_ready(disp);
+        return;
+    }
+    DisplayArea flushArea = { 0, 0, (int32_t)lv_display_get_horizontal_resolution(disp) - 1,
+                              (int32_t)lv_display_get_vertical_resolution(disp) - 1 };
+#else
     DisplayArea flushArea = { area->x1, area->y1, area->x2, area->y2 };
+#endif
     display().flush(flushArea, reinterpret_cast<uint16_t*>(px_map));
+#ifdef PANEL_BUS_DSI
+    // The swap is still pending: LVGL waits for it in displayFlushWait() before it draws again.
+    if (static_cast<PANEL_TYPE *>(tft.getPanel())->swapPending())
+        return;
+#endif
     lv_display_flush_ready(disp);
 }
 
@@ -127,9 +144,9 @@ static bool bindDsiPanelBuffers()
     }
     const uint32_t size = (uint32_t)TFT_WIDTH * TFT_HEIGHT * lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
     if (panel->lastPresentedIndex() == 0)
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     else
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     return true;
 }
 
@@ -656,9 +673,9 @@ void initLVGL()
         lv_display_set_buffers(display_drv, drawBuf1, NULL, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
     #endif
 
-    // DSI presentation uses full frames for direct double-buffer page flips.
+    // DSI presentation draws only the dirty areas into the full-frame buffers and page flips them.
     #ifdef PANEL_BUS_DSI
-        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_DIRECT);
     #endif
 
     #ifdef TOUCH_INPUT

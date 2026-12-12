@@ -16,6 +16,7 @@
 #include "pin.h"
 #include "speedIcon.h"
 #include "mapspeed.h"
+#include "esp_heap_caps.h"
 
 lv_obj_t *compassHeading;
 lv_obj_t *compassImg;
@@ -56,8 +57,140 @@ LV_IMG_DECLARE(tright);
 LV_IMG_DECLARE(uleft);
 LV_IMG_DECLARE(uright);
 LV_IMG_DECLARE(finish);
+LV_IMG_DECLARE(outtrack);
 
 extern Gps gps;
+
+/**
+ * @brief Pre-scaled copy of an icon source.
+ */
+struct ScaledIcon
+{
+    const void *src;      /**< Original image source (descriptor or file path) */
+    int32_t scale;        /**< LVGL scale the copy was rendered at */
+    lv_draw_buf_t buf;    /**< ARGB8888 buffer holding the scaled icon */
+};
+
+static constexpr int scaledIconSlots = 16;      /**< Icons that can be pre-scaled */
+static ScaledIcon scaledIcons[scaledIconSlots]; /**< Pre-scaled icon cache */
+static int scaledIconCount = 0;                 /**< Used cache slots */
+
+/**
+ * @brief Render an icon once at the given scale into a PSRAM buffer.
+ *
+ * @details Returns the cached copy if it exists; nullptr at 1x, or if the source cannot be read, the cache is
+ *          full or PSRAM is not available.
+ *
+ * @param src Image source (descriptor or file path).
+ * @param scale LVGL scale (LV_SCALE_NONE = 1x).
+ * @return Draw buffer with the scaled icon, or nullptr.
+ */
+static lv_draw_buf_t *getScaledIcon(const void *src, int32_t scale)
+{
+    if (scale == LV_SCALE_NONE)
+        return nullptr;
+    for (int i = 0; i < scaledIconCount; i++)
+    {
+        if (scaledIcons[i].src == src && scaledIcons[i].scale == scale)
+            return &scaledIcons[i].buf;
+    }
+    if (scaledIconCount >= scaledIconSlots)
+        return nullptr;
+
+    lv_image_header_t header;
+    if (lv_image_decoder_get_info(src, &header) != LV_RESULT_OK)
+        return nullptr;
+
+    uint32_t width = header.w * scale / LV_SCALE_NONE;
+    uint32_t height = header.h * scale / LV_SCALE_NONE;
+    if (width == 0 || height == 0)
+        return nullptr;
+    uint32_t stride = lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_ARGB8888);
+    uint32_t dataSize = stride * height;
+    void *data = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, dataSize, MALLOC_CAP_SPIRAM);
+    if (data == nullptr)
+        return nullptr;
+
+    ScaledIcon *icon = &scaledIcons[scaledIconCount];
+    lv_draw_buf_init(&icon->buf, width, height, LV_COLOR_FORMAT_ARGB8888, stride, data, dataSize);
+    lv_draw_buf_clear(&icon->buf, NULL);
+
+    lv_obj_t *canvas = lv_canvas_create(lv_layer_sys());
+    lv_obj_add_flag(canvas, LV_OBJ_FLAG_HIDDEN);
+    lv_canvas_set_draw_buf(canvas, &icon->buf);
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+    lv_draw_image_dsc_t dsc;
+    lv_draw_image_dsc_init(&dsc);
+    dsc.src = src;
+    dsc.scale_x = scale;
+    dsc.scale_y = scale;
+    lv_area_t area = {0, 0, (int32_t)header.w - 1, (int32_t)header.h - 1};
+    lv_draw_image(&layer, &dsc, &area);
+    lv_canvas_finish_layer(canvas, &layer);
+    lv_obj_delete(canvas);
+
+    icon->src = src;
+    icon->scale = scale;
+    scaledIconCount++;
+    return &icon->buf;
+}
+
+/**
+ * @brief Extend the draw area of a pre-scaled icon that overflows its object.
+ *
+ * @param e LVGL event (LV_EVENT_REFR_EXT_DRAW_SIZE).
+ */
+static void scaledIconExtDrawEvent(lv_event_t *e)
+{
+    lv_obj_t *img = (lv_obj_t *)lv_event_get_current_target(e);
+    int32_t overflowX = (lv_image_get_src_width(img) - lv_obj_get_width(img) + 1) / 2;
+    int32_t overflowY = (lv_image_get_src_height(img) - lv_obj_get_height(img) + 1) / 2;
+    int32_t overflow = LV_MAX(overflowX, overflowY);
+    if (overflow > 0)
+        lv_event_set_ext_draw_size(e, overflow);
+}
+
+/**
+ * @brief Set an image source drawn at the given scale, rendering the scaled copy once.
+ *
+ * @details The object keeps the size and position it had with lv_image_set_scale(), so layouts and touch areas do
+ *          not change. Falls back to lv_image_set_scale() if the copy cannot be made.
+ *
+ * @param img LVGL image object.
+ * @param src Image source (descriptor or file path).
+ * @param scale LVGL scale (LV_SCALE_NONE = 1x).
+ */
+void setScaledIcon(lv_obj_t *img, const void *src, int32_t scale)
+{
+    lv_draw_buf_t *buf = getScaledIcon(src, scale);
+    if (buf == nullptr)
+    {
+        lv_image_set_src(img, src);
+        lv_image_set_scale(img, scale);
+        return;
+    }
+
+    lv_image_header_t header;
+    lv_image_decoder_get_info(src, &header);
+    lv_image_set_src(img, buf);
+    lv_image_set_scale(img, LV_SCALE_NONE);
+    // lv_image centres its content, as the old pivot-centred scale did
+    lv_obj_set_size(img, header.w, header.h);
+    lv_obj_remove_event_cb(img, scaledIconExtDrawEvent);
+    lv_obj_add_event_cb(img, scaledIconExtDrawEvent, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
+    lv_obj_refresh_ext_draw_size(img);
+}
+
+/**
+ * @brief Set the turn-by-turn icon.
+ *
+ * @param src Turn icon image descriptor.
+ */
+void setTurnIcon(const void *src)
+{
+    setScaledIcon(turnImg, src, iconScale);
+}
 
 /**
  * @brief Registers the standard drag/edit/unselect event callbacks on a widget object.
@@ -405,8 +538,7 @@ void navArrowWidget(lv_obj_t *screen)
 {
     LV_IMG_DECLARE(navarrow);
     navArrow = lv_image_create(screen);
-    lv_image_set_src(navArrow, &navarrow);
-    lv_image_set_scale(navArrow, iconScale);
+    setScaledIcon(navArrow, &navarrow, iconScale);
     lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
 }
@@ -433,8 +565,7 @@ void mapZoomWidget(lv_obj_t *screen)
     lv_obj_add_style(zoomWidget, &styleMapWidget, 0);
     LV_IMG_DECLARE(zoomIcon);
     lv_obj_t *img = lv_image_create(zoomWidget);
-    lv_image_set_src(img, &zoomIcon);
-    lv_image_set_scale(img, iconScale);
+    setScaledIcon(img, &zoomIcon, iconScale);
     zoomLabel = lv_label_create(zoomWidget);
     lv_obj_set_style_text_font(zoomLabel, widgetFont, 0);
     lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
@@ -464,8 +595,7 @@ void mapSpeedWidget(lv_obj_t *screen)
     lv_obj_align(mapSpeed, LV_ALIGN_BOTTOM_LEFT, 0, -1);
     lv_obj_t *img = lv_image_create(mapSpeed);
     LV_IMG_DECLARE(mapspeed);
-    lv_image_set_src(img, &mapspeed);
-    lv_image_set_scale(img, iconScale);
+    setScaledIcon(img, &mapspeed, iconScale);
     mapSpeedLabel = lv_label_create(mapSpeed);
     lv_obj_set_style_text_font(mapSpeedLabel, widgetFont, 0);
     lv_label_set_text_fmt(mapSpeedLabel, "%3d", 0);
@@ -556,8 +686,11 @@ void turnByTurnWidget(lv_obj_t *screen)
     lv_obj_add_style(turnByTurn, &styleMapWidget, 0);
     lv_obj_align(turnByTurn, LV_ALIGN_TOP_RIGHT, 0, (int)(65 * scale));
     turnImg = lv_image_create(turnByTurn);
-    lv_image_set_src(turnImg, &straight);
-    lv_image_set_scale(turnImg, iconScale);
+    // Turn icons are swapped from navTask: render every copy here, in the GUI context
+    const lv_image_dsc_t *turnIcons[] = {&slleft, &slright, &tleft, &tright, &uleft, &uright, &finish, &outtrack};
+    for (const lv_image_dsc_t *icon : turnIcons)
+        getScaledIcon(icon, iconScale);
+    setTurnIcon(&straight);
     const lv_font_t *widgetFont;
 #if defined(EXTRA_LARGE_SCREEN) || defined(T4_S3)
     widgetFont = &lv_font_montserrat_22;
