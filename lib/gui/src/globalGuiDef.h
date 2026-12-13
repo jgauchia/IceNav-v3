@@ -29,6 +29,7 @@ extern lv_obj_t *notifyBarIcons;        /**< Notify Bar Icons */
 extern lv_obj_t *notifyBarHour;         /**< Notify Bar Hour */
 extern lv_obj_t *settingsScreen;        /**< Settings Screen */
 extern lv_obj_t *mapSettingsScreen;     /**< Map Settings Screen */
+void refreshMapSettingsScr();           /**< Rescan the SD card maps for the Map Settings screen */
 extern lv_obj_t *deviceSettingsScreen;  /**< Device Settings Screen */
 extern lv_obj_t *sensorScreen;          /**< Sensor Info Screen */
 extern lv_obj_t *gpxDetailScreen;       /**< Add Waypoint Screen */

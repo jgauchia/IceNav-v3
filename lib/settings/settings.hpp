@@ -15,6 +15,7 @@
 #include "gps.hpp"
 #include "battery.hpp"
 #include "compass.hpp"
+#include "mapCatalog.hpp"
 
 /**
  * @brief Map and Zoom configuration variables
@@ -90,6 +91,9 @@ struct NAVIGATION
 extern NAVIGATION navSet; /**< Global instance for navigation settings */
 
 void loadPreferences();
+void saveMapKind(MapKind kind);
+MapKind activeMapKind();
+uint8_t stepMapZoom(uint8_t level, bool up);
 
 void saveGPSBaud(uint16_t gpsBaud);
 void saveGPSUpdateRate(uint16_t gpsUpdateRate);

@@ -7,15 +7,16 @@ IceNav CLI is reachable over Serial and, when enabled, over Telnet (port 11000);
 ```
     KEYNAME     DEFINED         VALUE
     =======     =======         =====
-    defZoom     custom          17             Default zoom
-    vectMap     custom          false          Vectorized map
+    defZoom     custom          17             Default zoom, fitted at boot to the zoom levels of the map type
+    vectMap     custom          false          Vectorized map (kept in sync with mapType for older firmware)
    mapSpeed     custom          true           Show speed meter in map
    mapScale     custom          true           Show scale meter in map
     mapComp     custom          true           Show compass in map
  mapCompRot     custom          true           Rotate map with the compass
   showClimb     custom          true           Show Climb analyzer when following track
       map3D     custom          true           Show Pseudo 3D view when navigating track or waypoint
-    pmtiles     custom          false          Use PMTiles maps (/sdcard/PMTILES) instead of the NAVMAP packs
+    pmtiles     custom          false          PMTiles maps (kept in sync with mapType for older firmware)
+    mapType     custom          1              Map type: 0 = PNG, 1 = VECTOR, 2 = PMTILES. Replaced at boot if not on the SD card
      simNav     custom          false          Indicates whether navigation simulation mode is enabled or disabled
       gpsTX     custom          43             GPS Tx gpio
       gpsRX     custom          44             GPS Rx gpio

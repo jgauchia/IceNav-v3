@@ -1232,29 +1232,19 @@ void Maps::restartRenderPass(bool zoomChanged)
 
         if (mapSet.pmtilesMap)
         {
+            VectMapReader::closePack();
             if (PmtilesReader::openPack(zoomLevel))
             {
                 mvtBackend = true;
                 ensureMvtScratch();
-                VectMapReader::closePack();
             }
             else
-            {
-                ESP_LOGW(TAG, "PMTiles z%u not opened (%s), falling back to the native pack",
-                         (unsigned)zoomLevel, PmtilesReader::lastError());
-                VectMapReader::openPack(zoomLevel);
-            }
+                ESP_LOGW(TAG, "PMTiles z%u not opened (%s)", (unsigned)zoomLevel, PmtilesReader::lastError());
         }
         else
         {
+            PmtilesReader::closePack();
             VectMapReader::openPack(zoomLevel);
-            if (VectMapReader::packFile != nullptr)
-                PmtilesReader::closePack();
-            else if (PmtilesReader::openPack(zoomLevel))
-            {
-                mvtBackend = true;
-                ensureMvtScratch();
-            }
         }
     }
     vectorBackendOpen = true;
@@ -5916,7 +5906,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
 
     // A tile found in the cache does not open the pack, and without its palette every colour index
     // would decode as white.
-    if (!mvtBackend)
+    if (!mvtBackend && !mapSet.pmtilesMap)
         VectMapReader::openPack(zoomLevel);
 
     const int16_t side = (int16_t)(mapTileSize * 16);
@@ -6112,7 +6102,8 @@ bool Maps::renderVectorViewport(float centerLat, float centerLon, uint8_t zoom)
  * @details On a cache hit, updates lastAccess and pins the entry. On a miss, opens
  *          the zoom-level pack, reads the tile into PSRAM, takes a buffer with
  *          allocCacheBuffer() and inserts the new entry. Only the native pack backend
- *          reaches this path: the MVT one reads each tile through loadMvtTile().
+ *          reaches this path: the MVT one reads each tile through loadMvtTile(), and
+ *          with the PMTiles map type it returns nullptr.
  *
  * @param tileX      Global X tile index.
  * @param tileY      Global Y tile index.
@@ -6122,6 +6113,13 @@ bool Maps::renderVectorViewport(float centerLat, float centerLon, uint8_t zoom)
  */
 uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize)
 {
+    // A PMTiles zoom without its file stays empty instead of showing the native pack.
+    if (mapSet.pmtilesMap)
+    {
+        outDataSize = 0;
+        return nullptr;
+    }
+
     const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
     for (int i = 0; i < (int)vectorCache.size(); i++)
     {

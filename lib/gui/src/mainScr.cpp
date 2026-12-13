@@ -1096,10 +1096,10 @@ static void zoomEvent(lv_event_t *event)
 {
     lv_event_stop_bubbling(event);
     lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(event);
-    if ( obj == btnZoomIn && ( zoom >= minZoom && zoom < maxZoom ) )
-        zoom++;
-    else if ( obj == btnZoomOut && ( zoom <= maxZoom && zoom > minZoom ) )
-        zoom--;
+    if (obj == btnZoomIn)
+        zoom = stepMapZoom(zoom, true);
+    else if (obj == btnZoomOut)
+        zoom = stepMapZoom(zoom, false);
 
     mapView.velocityX = 0;
     mapView.velocityY = 0;
