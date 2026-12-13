@@ -48,6 +48,8 @@ private:
 
 /**
  * @brief Provides the P4 input implementation as the Layer-1 .
+ *
+ * @return The P4 input implementation.
  */
 IInput &input()
 {

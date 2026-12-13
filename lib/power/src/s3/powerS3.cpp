@@ -154,6 +154,8 @@ private:
 
 /**
  * @brief Provides the S3 power implementation as the Layer-1 .
+ *
+ * @return The S3 power implementation.
  */
 IPower &power()
 {

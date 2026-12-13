@@ -59,8 +59,6 @@ LV_IMG_DECLARE(uright);
 LV_IMG_DECLARE(finish);
 LV_IMG_DECLARE(outtrack);
 
-extern Gps gps;
-
 /**
  * @brief Pre-scaled copy of an icon source.
  */
@@ -271,7 +269,6 @@ void unselectWidget(lv_event_t *event)
         }
         canMoveWidget = false;
         lv_obj_add_flag(tilesScreen, LV_OBJ_FLAG_SCROLLABLE);
-        isScrolled = true;
     }
 }
 
@@ -284,7 +281,6 @@ void dragWidget(lv_event_t *event)
 {
     if (canMoveWidget)
     {
-        isScrolled = false;
         lv_obj_t *obj = (lv_obj_t *)lv_event_get_target(event);
         if (!widgetSelected)
         {

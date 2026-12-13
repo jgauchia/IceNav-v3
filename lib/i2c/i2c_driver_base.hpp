@@ -96,9 +96,7 @@ protected:
     {
         #ifdef TOUCH_CAPACITIVE
             if (i2cPort >= 0)
-            {
                 return lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len).has_value();
-            }
         #endif
         return i2c.readBytes(i2cAddr, reg, buffer, len) == len;
     }

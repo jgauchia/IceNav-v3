@@ -88,7 +88,6 @@ class Storage
         size_t read(FILE* file, char* buffer, size_t size);
         size_t write(FILE* file, const uint8_t* buffer, size_t size);
         size_t write(FILE* file, const char* buffer, size_t size);
-        size_t seekAndRead(FILE* file, long offset, uint8_t* buffer, size_t size);
         size_t readDirect(FILE* file, uint8_t* buffer, size_t size);
         size_t readDirect(FILE* file, char* buffer, size_t size);
         size_t seekAndReadDirect(FILE* file, long offset, uint8_t* buffer, size_t size);

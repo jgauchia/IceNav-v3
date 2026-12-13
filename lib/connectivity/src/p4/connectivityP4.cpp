@@ -68,6 +68,7 @@ public:
 /**
  * @brief Provides the P4 connectivity implementation as the Layer-1 .
  *
+ * @return The P4 connectivity implementation.
  */
 IConnectivity &connectivity()
 {

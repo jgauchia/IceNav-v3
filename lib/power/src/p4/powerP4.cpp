@@ -180,6 +180,8 @@ private:
 
 /**
  * @brief Provides the P4 power implementation as the Layer-1 .
+ *
+ * @return The P4 power implementation.
  */
 IPower &power()
 {

@@ -172,7 +172,6 @@ public:
      *
      * @param buffer Destination buffer.
      * @param width Buffer width in pixels.
-     * @param height Buffer height (unused).
      * @return Always true.
      */
     bool beginCapture(uint16_t *buffer, uint16_t width, uint16_t height) override
@@ -200,6 +199,7 @@ private:
 /**
  * @brief Provides the S3 display implementation as the Layer-1 .
  *
+ * @return The S3 display implementation.
  */
 IDisplay &display()
 {
@@ -211,6 +211,8 @@ IDisplay &display()
  * @brief Returns the global LovyanGFX device map canvases attach to.
  *
  * @details Lets the map renderer create canvases without referencing the board display object.
+ *
+ * @return The board display device.
  */
 LovyanGFX *mapCanvasParent()
 {

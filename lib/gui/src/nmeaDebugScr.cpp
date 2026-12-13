@@ -15,9 +15,7 @@
 #include <cstring>
 #include <cstdio>
 
-extern NMEAGPS GPS;
 extern gps_fix  fix;
-extern Gps gps;
 
 static lv_obj_t *dbgOkLabel;
 static lv_obj_t *dbgErrLabel;
@@ -59,9 +57,6 @@ static const char * msgName(uint8_t id)
 
 /**
  * @brief Refreshes the NMEA debug labels while that tile is active.
- *
- * @param observer Observer (unused).
- * @param subject Subject that triggered the update.
  */
 static void nmeaDebugObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {

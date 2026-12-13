@@ -50,7 +50,6 @@ uint16_t sunPosY        = 0;    /**< Sunrise/sunset widget position Y */
 bool     enableWeb      = true; /**< Enable or disable web file server */
 bool     showMapToolBar = false;/**< Show Map Toolbar */
 int8_t   tempOffset     = 0;    /**< BME Temperature offset */
-bool     calculateDST   = false;/**< Daylight Saving Time calculation flag */
 bool     nmeaDebugTileEnabled = false; /**< Show the NMEA debug tile */
 
 
@@ -58,7 +57,6 @@ extern Battery battery;
 #ifdef ENABLE_COMPASS
     extern Compass compass;
 #endif
-extern Gps gps;
 
 /**
  * @brief Load stored preferences

@@ -55,6 +55,7 @@ public:
 /**
  * @brief Provides the S3 connectivity implementation as the Layer-1 .
  *
+ * @return The S3 connectivity implementation.
  */
 IConnectivity &connectivity()
 {

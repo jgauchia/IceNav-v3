@@ -51,19 +51,16 @@ struct NavState
     int lastValidTurnIdx = 0;
     bool isOffTrack = false;
     bool isFinished = false;
-    float projLat = 0;    /**< Projected latitude on the track segment. */
-    float projLon = 0;    /**< Projected longitude on the track segment. */
 };
 
 void resetNavigationUI();
 int findClosestTrackPoint(float userLat, float userLon, const TrackVector& track, int lastIdx, const NavConfig& config = NavConfig{});
 void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx, const NavConfig& config = NavConfig{});
 void advanceTurnIndex(const std::vector<TurnPoint>& turns, NavState& state, int closestIdx);
-int findNextValidTurn(const TrackVector& track, const std::vector<TurnPoint>& turns, 
-                      float userLat, float userLon, int closestIdx, NavState& state, const NavConfig& config = NavConfig{});
+int findNextValidTurn(const std::vector<TurnPoint>& turns, int closestIdx, NavState& state);
 void updateNavigation
 (
-    float userLat, float userLon, float userHeading, float speed_kmh,
+    float userLat, float userLon,
     const TrackVector& track,
     const std::vector<TurnPoint>& turns,
     NavState& state,
