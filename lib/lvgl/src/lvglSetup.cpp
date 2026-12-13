@@ -629,6 +629,9 @@ void initLVGL()
     initSharedStyles();
 
     display_drv = lv_display_create(TFT_WIDTH, TFT_HEIGHT);
+    #ifdef PANEL_SWAPPED_RENDER
+        lv_display_set_color_format(display_drv, LV_COLOR_FORMAT_RGB565_SWAPPED);
+    #endif
     lv_display_set_flush_cb(display_drv, displayFlush);
     lv_display_set_flush_wait_cb(display_drv, displayFlushWait);
 
@@ -637,6 +640,8 @@ void initLVGL()
     #endif
     
     size_t DRAW_BUF_SIZE = 0;
+    // Bytes of one buffer pixel: lv_color_t is RGB888, not the format LVGL draws in.
+    const size_t pixelBytes = lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
     lv_color_t *drawBuf1 = nullptr;
     lv_color_t *drawBuf2 = nullptr;
 
@@ -645,29 +650,32 @@ void initLVGL()
 
         #ifdef T4_S3
             // T4_S3: Use half screen buffer to save PSRAM for the 1024x1024 map canvas
-            DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t) / 2);
+            DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * pixelBytes / 2);
         #elif defined(PANEL_BUS_DSI)
-            DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
+            DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * pixelBytes;
         #else
             if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) >= 4000000)
                 // >4Mb PSRAM
-                DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t);
+                DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * pixelBytes;
             else
                 // 2Mb PSRAM
-                DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t) / 8);
+                DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * pixelBytes / 8);
         #endif
 
         #ifdef PANEL_BUS_DSI
             if (!bindDsiPanelBuffers())
                 ESP_LOGE(TAG, "DSI: failed to bind the two panel framebuffers");
         #else
-            ESP_LOGV(TAG, "LVGL: allocating %u bytes PSRAM for draw buffers", DRAW_BUF_SIZE * 2);
+            ESP_LOGV(TAG, "LVGL: allocating %u bytes PSRAM per draw buffer", DRAW_BUF_SIZE);
             drawBuf1 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
-            drawBuf2 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
+            // A second buffer only helps while the transfer still reads the first one after flush returns.
+            #if !defined(PANEL_BUS_PARALLEL8) && !defined(PANEL_BUS_PARALLEL16) && !defined(SPI_SHARED)
+                drawBuf2 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
+            #endif
             lv_display_set_buffers(display_drv, drawBuf1, drawBuf2, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
         #endif
     #else
-        DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT / 10) * sizeof(lv_color_t);
+        DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT / 10) * pixelBytes;
         ESP_LOGV(TAG, "LVGL: allocating %u bytes SRAM for draw buffer", DRAW_BUF_SIZE);
         drawBuf1 = (lv_color_t *)heap_caps_malloc(DRAW_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         lv_display_set_buffers(display_drv, drawBuf1, NULL, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);

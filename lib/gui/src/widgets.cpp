@@ -71,7 +71,7 @@ struct ScaledIcon
     lv_draw_buf_t buf;    /**< ARGB8888 buffer holding the scaled icon */
 };
 
-static constexpr int scaledIconSlots = 16;      /**< Icons that can be pre-scaled */
+static constexpr int scaledIconSlots = 17;      /**< Icons that can be pre-scaled */
 static ScaledIcon scaledIcons[scaledIconSlots]; /**< Pre-scaled icon cache */
 static int scaledIconCount = 0;                 /**< Used cache slots */
 

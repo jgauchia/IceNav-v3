@@ -156,6 +156,19 @@ static struct
 static volatile bool redrawPending = false;
 
 /**
+ * @brief Shortest angle between two headings.
+ *
+ * @param from Heading in degrees.
+ * @param to   Heading in degrees.
+ * @return Difference in degrees, from 0 to 180.
+ */
+static int32_t headingDelta(int32_t from, int32_t to)
+{
+    const int32_t delta = abs(from - to) % 360;
+    return delta > 180 ? 360 - delta : delta;
+}
+
+/**
  * @brief Async callback on the UI thread that requests map composition and displays it.
  */
 static void asyncMapUpdateCb(void * user_data)
@@ -174,7 +187,7 @@ static void asyncMapUpdateCb(void * user_data)
     float currentLat = gpsSnap.latitude;
     float currentLon = gpsSnap.longitude;
 
-    bool headingChanged = (abs(currentHeading - mapRenderState.lastRenderedHeading) > MAP_HEADING_THRESHOLD);
+    bool headingChanged = (headingDelta(currentHeading, mapRenderState.lastRenderedHeading) > MAP_HEADING_THRESHOLD);
     bool positionChanged = (currentLat != mapRenderState.lastRenderedLat || currentLon != mapRenderState.lastRenderedLon);
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -225,25 +238,8 @@ static void asyncMapUpdateCb(void * user_data)
                                 ? lv_obj_get_height(climbOverlay) / 2
                                 : 0;
 
-    bool composeNeeded = (mapView.offsetX != mapRenderState.lastDispX ||
-                          mapView.offsetY != mapRenderState.lastDispY ||
-                          ((headingChanged || positionChanged) && mapView.followGps) ||
-                          mapView.manualHeading != mapRenderState.lastManualHeading ||
-                          mapView.redrawMap);
-
-    if (composeNeeded)
-    {
-        mapRenderState.lastDispX           = mapView.offsetX;
-        mapRenderState.lastDispY           = mapView.offsetY;
-        mapRenderState.lastRenderedHeading = currentHeading;
-        mapRenderState.lastRenderedLat     = currentLat;
-        mapRenderState.lastRenderedLon     = currentLon;
-        mapRenderState.lastManualHeading   = mapView.manualHeading;
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
-        mapView.mapComposePending = true;
-        mapView.redrawMap = false;
-    }
-
+    // The finished frame goes first: asking for the next one clears its flag, and a moving pan would
+    // drop every frame before it was shown.
     if (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE)
     {
         xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
@@ -261,6 +257,25 @@ static void asyncMapUpdateCb(void * user_data)
             lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
         lv_refr_now(lv_display_get_default());
         xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_FREE);
+    }
+
+    bool composeNeeded = (mapView.offsetX != mapRenderState.lastDispX ||
+                          mapView.offsetY != mapRenderState.lastDispY ||
+                          ((headingChanged || positionChanged) && mapView.followGps) ||
+                          mapView.manualHeading != mapRenderState.lastManualHeading ||
+                          mapView.redrawMap);
+
+    if (composeNeeded)
+    {
+        mapRenderState.lastDispX           = mapView.offsetX;
+        mapRenderState.lastDispY           = mapView.offsetY;
+        mapRenderState.lastRenderedHeading = currentHeading;
+        mapRenderState.lastRenderedLat     = currentLat;
+        mapRenderState.lastRenderedLon     = currentLon;
+        mapRenderState.lastManualHeading   = mapView.manualHeading;
+        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+        mapView.mapComposePending = true;
+        mapView.redrawMap = false;
     }
 #endif
 
@@ -394,7 +409,7 @@ static void mapHeadingObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
     int32_t newHeading = lv_subject_get_int(subject);
     
-    if (abs(newHeading - global_last_heading) > MAP_HEADING_THRESHOLD)
+    if (headingDelta(newHeading, global_last_heading) > MAP_HEADING_THRESHOLD)
     {
         global_last_heading = newHeading;
         triggerMapRedraw();

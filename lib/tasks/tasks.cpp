@@ -649,6 +649,7 @@ void navTask(void *pvParameters)
             RouterResult res = RouterResult::NO_PATH;
             if (navCtx.wptNavActive.load() || rejoinTrack)
             {
+                const bool mapHeld = mapView.lendRouteMemory();
                 try
                 {
                     res = router.route(gpsSnap.latitude, gpsSnap.longitude,
@@ -658,6 +659,8 @@ void navTask(void *pvParameters)
                 {
                     ESP_LOGW(TAG, "Not enough PSRAM for the route; keeping the current one");
                 }
+                if (mapHeld)
+                    mapView.reclaimRouteMemory();
             }
 
             if (res == RouterResult::OK)

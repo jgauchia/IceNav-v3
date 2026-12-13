@@ -507,10 +507,11 @@ void RouteReader::unload()
         storage.close(file);
         file = nullptr;
     }
-    cellIndex.clear();
-    turnRestrictions.clear();
-    cellEdgeBase.clear();
-    pageCache.clear();
+    // Swapped with empty ones: clear() keeps the capacity, and with it the memory.
+    decltype(cellIndex)().swap(cellIndex);
+    decltype(turnRestrictions)().swap(turnRestrictions);
+    decltype(cellEdgeBase)().swap(cellEdgeBase);
+    decltype(pageCache)().swap(pageCache);
     lruClock          = 0;
     dataBaseOffset    = 0;
     loaded            = false;

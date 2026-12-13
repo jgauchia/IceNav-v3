@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "settings.hpp"
+#include "PsramAllocator.hpp"
 #include <cstring>
 
 static const char* TAG_ROUTER = "ROUTER";
@@ -38,6 +39,17 @@ RouterResult Router::route(float srcLat, float srcLon,
 {
     // lock_guard also releases the lock when a std::bad_alloc unwinds
     const std::lock_guard<std::mutex> lock(routeLock);
+
+    // Without PSRAM to spare the graph does not stay between routes: it takes about 1 MB from the map.
+    struct GraphRelease
+    {
+        RouteReader& graph;
+        ~GraphRelease()
+        {
+            if (!hasSparePsram())
+                graph.unload();
+        }
+    } release{loader};
 
     int64_t tStart = esp_timer_get_time();
 

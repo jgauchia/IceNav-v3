@@ -20,6 +20,12 @@
 #include "LILYGO_T4_S3.hpp"
 #endif
 
+#ifdef PANEL_SWAPPED_RENDER
+static constexpr bool FLUSH_SWAPS_BYTES = false;
+#else
+static constexpr bool FLUSH_SWAPS_BYTES = true;
+#endif
+
 /**
  * @class DisplayS3
  * @brief Layer-0 display implementation for ESP32-S3 boards over LovyanGFX.
@@ -121,14 +127,22 @@ public:
         tft.waitDMA();
         if (captureBuffer != nullptr)
         {
+            // The capture holds native RGB565, whatever order the flushed pixels are in.
             for (uint32_t y = 0; y < h; ++y)
-                memcpy(captureBuffer + (area.y1 + y) * captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
+            {
+                uint16_t *row = captureBuffer + (area.y1 + y) * captureWidth + area.x1;
+                if (FLUSH_SWAPS_BYTES)
+                    memcpy(row, pixels + y * w, w * sizeof(uint16_t));
+                else
+                    for (uint32_t x = 0; x < w; ++x)
+                        row[x] = __builtin_bswap16(pixels[y * w + x]);
+            }
         }
         #ifdef T4_S3
             tft.setAddrWindow(area.x1, area.y1, w, h);
             tft.pushPixelsDMA(pixels, w * h, true);
         #else
-            tft.setSwapBytes(true);
+            tft.setSwapBytes(FLUSH_SWAPS_BYTES);
             #ifdef SPI_SHARED
                 // Panel and SD share the bus: hold the transaction open until the transfer
                 // ends, or the SD driver can retake the bus while the DMA tail is in flight.

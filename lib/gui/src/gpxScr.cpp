@@ -91,6 +91,8 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
 
     if (gpxTrack)
     {
+        // Map before route: the render task takes them in this order when it draws the track.
+        const bool mapHeld = mapView.lendRouteMemory();
         xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
         isTrackLoaded = false;
         navCtx.wptNavActive.store(false);
@@ -175,6 +177,8 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
         }
         isTrackLoaded = !navCtx.trackData.empty();
         xSemaphoreGive(navCtx.routeMutex);
+        if (mapHeld)
+            mapView.reclaimRouteMemory();
         if (isTrackLoaded && mapSet.vectorMap)
             lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);

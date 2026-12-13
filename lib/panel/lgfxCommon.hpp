@@ -55,6 +55,11 @@
     #endif
 #endif
 
+// A parallel bus copies each flushed area through internal RAM, so LVGL renders in the panel byte order.
+#if defined(PANEL_BUS_PARALLEL8) || defined(PANEL_BUS_PARALLEL16)
+    #define PANEL_SWAPPED_RENDER
+#endif
+
 #if defined(PANEL_BUS_SPI)
     #ifndef PANEL_PIN_SCLK
         #define PANEL_PIN_SCLK TFT_SPI_SCLK

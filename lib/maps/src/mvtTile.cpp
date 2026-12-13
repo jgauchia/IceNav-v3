@@ -70,17 +70,18 @@ static constexpr size_t MVT_COMPRESSED_BYTES = 256 * 1024;
 static constexpr uint8_t MVT_COMPRESSED_RESERVE_MAX_ZOOM = 12;
 
 /**
- * @brief Pick the first inflated-tile scratch size from the largest free PSRAM block.
+ * @brief Pick the first inflated-tile scratch size from the PSRAM of the module.
  *
- * @details Both buffers come out of that block, so the ceiling stays only while the
- *          block still holds the arena afterwards. Free size alone is not enough: the
- *          sum fitted with 34 KB to spare and the arena then missed by 12 bytes.
+ * @details Without PSRAM to spare the scratch starts at the floor and grows to the tile, so the
+ *          arena is not left with the remains. With it, both buffers come out of the largest free
+ *          block, and the ceiling stays only while the block still holds the arena afterwards.
  *
  * @return Bytes to request for the inflated tile scratch.
  */
 static size_t mvtInitialTileBytes()
 {
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < MVT_TILE_BYTES + mvtArenaBlockBytes())
+    if (!hasSparePsram() ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < MVT_TILE_BYTES + mvtArenaBlockBytes())
         return MVT_TILE_FLOOR_BYTES;
     return MVT_TILE_BYTES;
 }
