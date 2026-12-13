@@ -25,6 +25,8 @@
 #include "vectMapReader.hpp"
 #include "PsramAllocator.hpp"
 
+struct wayPoint;
+
 inline constexpr int16_t statusBarHeight = 27;
 
 inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
@@ -82,6 +84,17 @@ private:
         uint8_t priority;
         uint16_t textW;
         uint16_t textH;
+        char text[128];
+    };
+
+    /** @brief Coverage of one rendered label, kept so each frame only has to blend it. */
+    struct LabelMask
+    {
+        uint8_t* alpha;
+        uint32_t use;
+        uint16_t width;
+        uint16_t height;
+        uint8_t size;
         char text[128];
     };
 
@@ -146,6 +159,9 @@ private:
     void decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom);
 
 public:
+    bool lendRouteMemory();
+    void reclaimRouteMemory();
+
     uint16_t tileWidth;
     uint16_t tileHeight;
     uint8_t tilesGrid;
@@ -275,6 +291,7 @@ private:
     static constexpr uint8_t TILE_LABEL_SLOTS = MAX_TILES_GRID * MAX_TILES_GRID;
     static constexpr uint16_t LABEL_SPRITE_W = 512;
     static constexpr uint16_t LABEL_SPRITE_H = 64;
+    static constexpr uint8_t LABEL_MASK_SLOTS = 64;
     static const uint16_t EDGE_POOL_RESERVE = 512;
     static const uint8_t MVT_ARENA_BLOCK_COUNT = 6;
 
@@ -292,6 +309,14 @@ private:
     std::vector<uint16_t, PsramAllocator<uint16_t>> ringEndsCache;
     std::vector<LabelRect, PsramAllocator<LabelRect>> placedLabelsCache;
     std::vector<TileLabel, PsramAllocator<TileLabel>> tileLabels[TILE_LABEL_SLOTS];
+    std::vector<LabelMask, PsramAllocator<LabelMask>> labelMasks;
+    uint32_t labelMaskClock = 0;
+    uint32_t labelMaskFrame = 0;
+    uint32_t labelMaskKeep = 0;
+
+    void startLabelFrame();
+    const uint8_t* labelMask(const TileLabel& label, float scale, int tw, int th);
+    void blendLabel(const uint8_t* alpha, int tw, int th, int x, int y, uint16_t color);
 
     void renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing = false);
     void renderVectorPolygon(const FeatureRef& ref, MapCanvas& map);
@@ -372,6 +397,9 @@ private:
     bool measureTileLabel(TileLabel& label, int& tw, int& th);
     bool ensureLabelSprite();
     uint8_t trackWidthPx() const;
+    /** @brief Zoom the track points are projected at once; every map zoom is a shift away from it. */
+    static constexpr uint8_t TRACK_WORLD_ZOOM = 20;
+    void trackPointPixel(wayPoint& point, int16_t& px, int16_t& py);
     template <typename BeginFn, typename EndFn, typename SegmentFn>
     void forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment);
     void drawTrack(MapCanvas& map, const ViewXform* view);
@@ -435,7 +463,7 @@ private:
     uint16_t resolveMapHeading(uint16_t gpsHeading);
     bool buildViewXform(ViewXform& view);
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;
-    bool prefetchRotatedTile(const ViewXform& view);
+    void prefetchGridTile(const ViewXform& view);
     uint8_t tilePoolNeededSlots(bool wholeTurn = true) const;
     void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY, TileType type);
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);

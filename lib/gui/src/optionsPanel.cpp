@@ -489,8 +489,7 @@ void createOptionsPanel()
     menuBtn = menuBtnWrap;
     LV_IMG_DECLARE(menu);
     lv_obj_t *menuIcon = lv_image_create(menuBtnWrap);
-    lv_image_set_src(menuIcon, &menu);
-    lv_image_set_scale(menuIcon, buttonScale);
+    setScaledIcon(menuIcon, &menu, buttonScale);
     lv_obj_update_layout(menuIcon);
     lv_obj_set_size(menuIcon, iconSize, iconSize);
     lv_obj_center(menuIcon);

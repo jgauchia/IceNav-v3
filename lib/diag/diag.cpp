@@ -284,9 +284,9 @@ const char *diagSnapshotMemory()
         lv_mem_monitor_t mon;
         lv_mem_monitor(&mon);
         off += snprintf(memSnapshot + off, MEM_SNAPSHOT_SIZE - off,
-                        "LVGL mem: used %u of %u, frag %u%%, timers %d\n",
+                        "LVGL mem: used %u of %u, max %u, frag %u%%, timers %d\n",
                         (unsigned)(mon.total_size - mon.free_size), (unsigned)mon.total_size,
-                        mon.frag_pct, (int)lvglTimerCount());
+                        (unsigned)mon.max_used, mon.frag_pct, (int)lvglTimerCount());
     }
     else
     {

@@ -127,6 +127,7 @@ static const uint8_t PREFETCH_MAX_LOAD_PER_PASS = 4;
 static const float PREFETCH_DIR_AXIS_RATIO = 2.41421f;
 #endif
 static const float PREFETCH_MIN_DRAG_VELOCITY = 0.5f;
+
 static const size_t CACHE_BUFFER_CLASSES[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
 
 /**
@@ -560,7 +561,7 @@ void Maps::createMapScrSprites()
  *
  * @details Built from the tile bounds of the two opposite grid corners, the same way the
  *          non-vector path derives its overall bounds. Kept in geographic space on purpose: the
- *          pixel space of latLonToPixel() is an int16_t, so a point far from the grid origin wraps
+ *          pixel space of latLonToPixel() is an int16_t, so a point far from the grid origin saturates
  *          and cannot be used to reject work.
  *
  * @param[out] bounds Geographic bounds of the grid.
@@ -641,9 +642,36 @@ uint8_t Maps::trackWidthPx() const
 }
 
 /**
+ * @brief Pixel position of a track point in the grid.
+ *
+ * @details The projection is trigonometry in software, so it is done once per point and kept in it.
+ *          It depends only on the coordinates, which never change, so nothing has to invalidate it.
+ *
+ * @param point Track point; the caller holds the route mutex.
+ * @param[out] px Horizontal pixel relative to the grid.
+ * @param[out] py Vertical pixel relative to the grid.
+ */
+void Maps::trackPointPixel(wayPoint& point, int16_t& px, int16_t& py)
+{
+    if (point.worldX == 0 || point.worldY == 0)
+    {
+        const float worldSize = static_cast<float>(1u << TRACK_WORLD_ZOOM) * 256.0f;
+        point.worldX = static_cast<int32_t>((point.lon + 180.0f) / 360.0f * worldSize);
+        point.worldY = static_cast<int32_t>((1.0f - calcMercatorN(point.lat) / static_cast<float>(M_PI)) / 2.0f * worldSize);
+    }
+    const int shift = TRACK_WORLD_ZOOM - vectorZoom;
+    // Saturate instead of wrapping, as latLonToPixel() does.
+    const int32_t limit = 22000;
+    const int32_t x = (point.worldX >> shift) - static_cast<int32_t>(mapTlX * 256.0f);
+    const int32_t y = (point.worldY >> shift) - static_cast<int32_t>(mapTlY * 256.0f);
+    px = static_cast<int16_t>(std::max(-limit, std::min(limit, x)));
+    py = static_cast<int16_t>(std::max(-limit, std::min(limit, y)));
+}
+
+/**
  * @brief Walks the track segments the 2D and the pseudo-3D passes share.
  *
- * @details Culls index segments by geographic bounds —the pixel space of latLonToPixel() wraps
+ * @details Culls index segments by geographic bounds —the pixel space of the track saturates
  *          far from the origin, and without an index the whole track is one segment— and hands
  *          each pair of consecutive points to the caller, which only differs in how it maps and
  *          emits it.
@@ -697,13 +725,13 @@ void Maps::forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment)
         const int firstIdx = seg.startIdx > 0 ? seg.startIdx - 1 : 0;
         int16_t prevX = 0;
         int16_t prevY = 0;
-        latLonToPixel(navCtx.trackData[firstIdx].lat, navCtx.trackData[firstIdx].lon, prevX, prevY);
+        trackPointPixel(navCtx.trackData[firstIdx], prevX, prevY);
         const int endIdx = seg.endIdx < lastIdx ? seg.endIdx : lastIdx;
         for (int i = firstIdx + 1; i <= endIdx; i++)
         {
             int16_t curX = 0;
             int16_t curY = 0;
-            latLonToPixel(navCtx.trackData[i].lat, navCtx.trackData[i].lon, curX, curY);
+            trackPointPixel(navCtx.trackData[i], curX, curY);
             segment(prevX, prevY, curX, curY);
             prevX = curX;
             prevY = curY;
@@ -756,8 +784,9 @@ void Maps::drawTrack(MapCanvas& map, const ViewXform* view)
             int16_t y1 = 0;
             viewPoint(view, ax, ay, x0, y0);
             viewPoint(view, bx, by, x1, y1);
-            if ((x0 >= 0 && x0 < trackW && y0 >= 0 && y0 < trackH) ||
-                (x1 >= 0 && x1 < trackW && y1 >= 0 && y1 < trackH))
+            // A segment can cross the canvas with both ends outside it.
+            if (std::max(x0, x1) >= 0 && std::min(x0, x1) < trackW &&
+                std::max(y0, y1) >= 0 && std::min(y0, y1) < trackH)
             {
                 ribbonAdd((float)x0, (float)y0, trackHalf);
                 ribbonAdd((float)x1, (float)y1, trackHalf);
@@ -1061,7 +1090,11 @@ void Maps::mapRenderTask(void* pvParameters)
 #endif
                     xSemaphoreGiveRecursive(instance->mapMutex);
                     if (composed)
+                    {
                         triggerMapRedraw();
+                        // Frames slower than the requests chain with no block and starve the idle task.
+                        vTaskDelay(1);
+                    }
                     continue;
                 }
 
@@ -1241,7 +1274,8 @@ void Maps::restartRenderPass(bool zoomChanged)
  * @return True when the pass has to be dropped because the queue grew again.
  *
  * @details Releases the map mutex around the yield and takes it again, so the
- *          caller still owns it on return.
+ *          caller still owns it on return. Outside the P4 a pan frame the GUI asked
+ *          for is composed before releasing it.
  */
 bool Maps::drainPendingTiles()
 {
@@ -1250,7 +1284,21 @@ bool Maps::drainPendingTiles()
         if (!painted)
             return false;
         const int64_t yieldStartUs = esp_timer_get_time();
+        bool composed = false;
+#if !defined(CONFIG_IDF_TARGET_ESP32P4)
+        // The P4 composes on the GUI thread; here a pan would otherwise show only once the pass ends.
+        if (mapComposePending && !followGps && (xEventGroupGetBits(mapEventGroup) & MAP_EVENT_FREE))
+        {
+            mapComposePending = false;
+            composeMap();
+            xEventGroupSetBits(mapEventGroup, MAP_EVENT_DONE);
+            composed = true;
+        }
+#endif
         xSemaphoreGiveRecursive(mapMutex);
+        // Outside the mutex: it takes the LVGL lock, whose holder may be waiting for this one.
+        if (composed)
+            triggerMapRedraw();
         vTaskDelay(1);
         bool shouldAbort = xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE;
         const int64_t yieldEndUs = esp_timer_get_time();
@@ -1388,6 +1436,34 @@ void Maps::prepareVectorFrame()
     lastTileY = tileY;
 
     redrawMap = true;
+}
+
+/**
+ * @brief Hands the PMTiles memory of the map to a route search.
+ *
+ * @details Only without spare PSRAM. Keeps the map mutex until reclaimRouteMemory(), so nothing is decoded.
+ *
+ * @return True when the map is held and reclaimRouteMemory() has to follow on the same task.
+ */
+bool Maps::lendRouteMemory()
+{
+    if (hasSparePsram() || !mapSet.vectorMap || (!mapSet.pmtilesMap && !mvtBackend))
+        return false;
+
+    xSemaphoreTakeRecursive(mapMutex, portMAX_DELAY);
+    releaseMvtBuffers();
+    decoded3DCells = 0;
+    return true;
+}
+
+/**
+ * @brief Gives the map back after a route search and asks for a new frame.
+ */
+void Maps::reclaimRouteMemory()
+{
+    redrawMap = true;
+    xSemaphoreGiveRecursive(mapMutex);
+    triggerMapRedraw();
 }
 
 /**
@@ -1956,7 +2032,7 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
  *          Deliberately conservative, with half a tile of slack, so a scroll offset that
  *          changed between the prefetch and the paint cannot cull a tile that ends up
  *          visible. A rotated view reaches tiles outside this rectangle; those are prepared
- *          by prefetchRotatedTile() and, if one is still missing, decoded by the composition
+ *          by prefetchGridTile() and, if one is still missing, decoded by the composition
  *          on the frame it is first needed, so the rectangle is a preference and not a
  *          guarantee.
  *
@@ -2213,6 +2289,140 @@ bool Maps::measureTileLabel(TileLabel& label, int& tw, int& th)
 }
 
 /**
+ * @brief Mixes a label colour over one pixel.
+ *
+ * @param under Pixel in framebuffer byte order.
+ * @param color Label colour in native RGB565.
+ * @param alpha Coverage from 0 to 64.
+ * @return Mixed pixel in framebuffer byte order.
+ */
+static inline uint16_t blendLabelPixel(uint16_t under, uint16_t color, int32_t alpha)
+{
+    const uint16_t base = __builtin_bswap16(under);
+    const int32_t red = base >> 11;
+    const int32_t green = (base >> 5) & 0x3F;
+    const int32_t blue = base & 0x1F;
+    const int32_t mixedRed = red + (((int32_t)(color >> 11) - red) * alpha + 32) / 64;
+    const int32_t mixedGreen = green + (((int32_t)((color >> 5) & 0x3F) - green) * alpha + 32) / 64;
+    const int32_t mixedBlue = blue + (((int32_t)(color & 0x1F) - blue) * alpha + 32) / 64;
+    return __builtin_bswap16((uint16_t)((mixedRed << 11) | (mixedGreen << 5) | mixedBlue));
+}
+
+/**
+ * @brief Marks the start of a label pass, which fixes the masks that cannot be evicted during it.
+ */
+void Maps::startLabelFrame()
+{
+    labelMaskKeep = labelMaskFrame;
+    labelMaskFrame = labelMaskClock;
+}
+
+/**
+ * @brief Returns the coverage of a label, rendering it once and evicting the least recently used.
+ *
+ * @details The glyphs are rendered white on black in the label scratch, so the green channel
+ *          is the coverage. It does not depend on the colour, the position or the heading.
+ *
+ * @param label Label to look up.
+ * @param scale Text scale of the label.
+ * @param tw    Text width in pixels.
+ * @param th    Text height in pixels.
+ * @return tw by th coverage bytes, or nullptr when the label has to be drawn with the font.
+ */
+const uint8_t* Maps::labelMask(const TileLabel& label, float scale, int tw, int th)
+{
+    if (tw > LABEL_SPRITE_W || th > LABEL_SPRITE_H || !ensureLabelSprite())
+        return nullptr;
+    if (labelMasks.empty())
+    {
+        try
+        {
+            labelMasks.resize(hasSparePsram() ? LABEL_MASK_SLOTS : LABEL_MASK_SLOTS / 2);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return nullptr;
+        }
+    }
+
+    LabelMask* oldest = &labelMasks[0];
+    for (LabelMask& mask : labelMasks)
+    {
+        if (mask.alpha != nullptr && mask.size == label.width && mask.width == tw && mask.height == th &&
+            strcmp(mask.text, label.text) == 0)
+        {
+            mask.use = ++labelMaskClock;
+            return mask.alpha;
+        }
+        if (mask.use < oldest->use)
+            oldest = &mask;
+    }
+
+    // A mask used by this pass or the previous one stays: evicting it makes each later label miss in turn.
+    if (oldest->use > labelMaskKeep)
+        return nullptr;
+
+    const size_t pixels = (size_t)tw * (size_t)th;
+    uint8_t* const alpha = static_cast<uint8_t*>(heap_caps_malloc(pixels, MALLOC_CAP_SPIRAM));
+    if (alpha == nullptr)
+        return nullptr;
+
+    labelSprite.setBuffer(labelSpriteBuf, (int16_t)tw, (int16_t)th, 16);
+    labelSprite.fillSprite((uint16_t)TFT_BLACK);
+    labelSprite.setTextSize(scale);
+    labelSprite.setTextColor((uint16_t)TFT_WHITE, (uint16_t)TFT_BLACK);
+    labelSprite.setTextDatum(lgfx::top_left);
+    labelSprite.drawString(label.text, 0, 0);
+    const uint16_t* rendered = reinterpret_cast<const uint16_t*>(labelSpriteBuf);
+    for (size_t i = 0; i < pixels; i++)
+    {
+        const uint8_t green = (uint8_t)((__builtin_bswap16(rendered[i]) >> 5) & 0x3F);
+        alpha[i] = (uint8_t)(green + (green >> 5));
+    }
+
+    if (oldest->alpha != nullptr)
+        heap_caps_free(oldest->alpha);
+    oldest->alpha = alpha;
+    oldest->use = ++labelMaskClock;
+    oldest->width = (uint16_t)tw;
+    oldest->height = (uint16_t)th;
+    oldest->size = label.width;
+    strlcpy(oldest->text, label.text, sizeof(oldest->text));
+    return alpha;
+}
+
+/**
+ * @brief Blends a label coverage straight over the viewport, clipped to it.
+ *
+ * @param alpha Coverage of the label.
+ * @param tw    Width of the coverage.
+ * @param th    Height of the coverage.
+ * @param x     Left edge in the viewport.
+ * @param y     Top edge in the viewport.
+ * @param color Label colour in native RGB565.
+ */
+void Maps::blendLabel(const uint8_t* alpha, int tw, int th, int x, int y, uint16_t color)
+{
+    uint16_t* const dst = static_cast<uint16_t*>(mapSprite.getBuffer());
+    if (dst == nullptr)
+        return;
+    const int fromX = std::max(0, -x);
+    const int toX = std::min(tw, (int)mapScrWidth - x);
+    const int fromY = std::max(0, -y);
+    const int toY = std::min(th, (int)mapScrHeight - y);
+    for (int row = fromY; row < toY; row++)
+    {
+        const uint8_t* src = alpha + (size_t)row * (size_t)tw;
+        uint16_t* line = dst + (size_t)(y + row) * (size_t)mapScrWidth;
+        for (int column = fromX; column < toX; column++)
+        {
+            if (src[column] != 0)
+                line[x + column] = blendLabelPixel(line[x + column], color, src[column]);
+        }
+    }
+}
+
+/**
  * @brief Draws the labels of the visible tiles over the map, skipping overlaps.
  *
  * @details A rotated label that does not fit the scratch sprite is drawn upright. The sprite
@@ -2232,6 +2442,7 @@ void Maps::drawTileLabels(const ViewXform& view)
         return;
 
     placedLabelsCache.clear();
+    startLabelFrame();
     const float angleDeg = view.rotate ?
                            atan2f(view.sinA, view.cosA) * 180.0f / (float)M_PI : 0.0f;
 
@@ -2279,6 +2490,7 @@ void Maps::drawTileLabels(const ViewXform& view)
         if (labelCollides(boxX, boxY, boxW, boxH))
             return;
 
+        const uint8_t* mask = labelMask(label, scale, tw, th);
         if (rotated)
         {
             const uint16_t luma = (uint16_t)(((label.color >> 11) & 0x1F) * 77 +
@@ -2286,15 +2498,26 @@ void Maps::drawTileLabels(const ViewXform& view)
                                              (label.color & 0x1F) * 29);
             const uint16_t labelKey = (luma > 6368) ? TFT_BLACK : TFT_WHITE;
             labelSprite.setBuffer(labelSpriteBuf, (int16_t)tw, (int16_t)th, 16);
-            labelSprite.fillSprite(labelKey);
-            labelSprite.setTextSize(scale);
-            labelSprite.setTextColor(label.color, labelKey);
-            labelSprite.setTextDatum(lgfx::top_left);
-            labelSprite.drawString(label.text, 0, 0);
+            if (mask != nullptr)
+            {
+                uint16_t* const keyed = reinterpret_cast<uint16_t*>(labelSpriteBuf);
+                for (int i = 0; i < tw * th; i++)
+                    keyed[i] = (mask[i] == 0) ? labelKey : blendLabelPixel(labelKey, label.color, mask[i]);
+            }
+            else
+            {
+                labelSprite.fillSprite(labelKey);
+                labelSprite.setTextSize(scale);
+                labelSprite.setTextColor(label.color, labelKey);
+                labelSprite.setTextDatum(lgfx::top_left);
+                labelSprite.drawString(label.text, 0, 0);
+            }
             labelSprite.setPivot(tw / 2, th);
             mapSprite.setPivot(vx, vy);
             labelSprite.pushRotated(&mapSprite, angleDeg, labelKey);
         }
+        else if (mask != nullptr)
+            blendLabel(mask, tw, th, vx - (tw >> 1), vy - th, label.color);
         else
         {
             mapSprite.setTextColor(label.color);
@@ -2319,6 +2542,9 @@ void Maps::composeTileViewport()
 {
     const int16_t scrW = (int16_t)mapScrWidth;
     const int16_t scrH = (int16_t)mapScrHeight;
+
+    // The 2D view covers the sky band, which the 3D pass paints only once: it has to paint it again.
+    skyPainted = false;
 
     ViewXform view;
     buildViewXform(view);
@@ -2432,7 +2658,8 @@ static inline int32_t tileRunToBoundary(int32_t posQ, int32_t stepQ, int32_t cel
  *          fixed-point step, and the tile that owns it is read straight from the pool, with
  *          nearest neighbour, which is what the affine did by truncating the source
  *          coordinates. What the grid does not cover is painted in the same pass, so the
- *          caller does not clear the viewport first.
+ *          caller does not clear the viewport first. The viewport is walked in blocks, so
+ *          the tile rows a turned scanline crosses are still cached for the next one.
  *
  * @param view Rotation the caller built: pivot and the cosine and sine of the angle.
  */
@@ -2476,79 +2703,100 @@ void Maps::composeTileRotated(const ViewXform& view)
 
     const uint16_t paper = (uint16_t)TFT_WHITE;
 
-    for (int16_t y = 0; y < scrH; y++)
+    constexpr int32_t blockSide = 32;
+    const int32_t originQx = pivotQx - cosQ * halfW + centreQx;
+    const int32_t originQy = pivotQy + sinQ * halfW + centreQy;
+
+    for (int32_t top = 0; top < scrH; top += blockSide)
     {
-        const int32_t sy = (int32_t)y - halfH;
-        int32_t gx = pivotQx - cosQ * halfW + centreQx + sinQ * sy;
-        int32_t gy = pivotQy + sinQ * halfW + centreQy + cosQ * sy;
-        uint16_t* const row = dst + (size_t)y * (size_t)scrW;
-        int16_t x = 0;
-
-        while (x < scrW)
+        const int32_t bottom = std::min<int32_t>(top + blockSide, scrH);
+        for (int32_t left = 0; left < scrW; left += blockSide)
         {
-            const int32_t px = gx >> 16;
-            const int32_t py = gy >> 16;
-            if (px < 0 || px >= gridW || py < 0 || py >= gridH)
+            const int32_t right = std::min<int32_t>(left + blockSide, scrW);
+            for (int32_t y = top; y < bottom; y++)
             {
-                row[x++] = paper;
-                gx += cosQ;
-                gy -= sinQ;
-                continue;
-            }
+                const int32_t sy = y - halfH;
+                int32_t gx = originQx + sinQ * sy + cosQ * left;
+                int32_t gy = originQy + cosQ * sy - sinQ * left;
+                uint16_t* const row = dst + (size_t)y * (size_t)scrW;
+                int32_t x = left;
 
-            const uint16_t* const tile = cell[(py >> 8) * tilesGrid + (px >> 8)];
-            if (tile == nullptr)
-            {
-                row[x++] = paper;
-                gx += cosQ;
-                gy -= sinQ;
-                continue;
-            }
+                while (x < right)
+                {
+                    const int32_t px = gx >> 16;
+                    const int32_t py = gy >> 16;
+                    if (px < 0 || px >= gridW || py < 0 || py >= gridH)
+                    {
+                        row[x++] = paper;
+                        gx += cosQ;
+                        gy -= sinQ;
+                        continue;
+                    }
 
-            int32_t run = scrW - x;
-            const int32_t runX = tileRunToBoundary(gx, cosQ, 256 << 16);
-            const int32_t runY = tileRunToBoundary(gy, -sinQ, 256 << 16);
-            if (runX < run)
-                run = runX;
-            if (runY < run)
-                run = runY;
-            if (run <= 0)
-                run = 1;
+                    const uint16_t* const tile = cell[(py >> 8) * tilesGrid + (px >> 8)];
+                    if (tile == nullptr)
+                    {
+                        row[x++] = paper;
+                        gx += cosQ;
+                        gy -= sinQ;
+                        continue;
+                    }
 
-            for (int32_t i = 0; i < run; i++)
-            {
-                row[x] = tile[(((uint32_t)(gy >> 16) & 255u) << 8) | ((uint32_t)(gx >> 16) & 255u)];
-                x++;
-                gx += cosQ;
-                gy -= sinQ;
+                    // Most block rows end in the tile they start in, which needs no division.
+                    int32_t run = right - x;
+                    const int32_t lastX = (gx + cosQ * (run - 1)) >> 16;
+                    const int32_t lastY = (gy - sinQ * (run - 1)) >> 16;
+                    if ((lastX >> 8) != (px >> 8) || (lastY >> 8) != (py >> 8))
+                    {
+                        const int32_t runX = tileRunToBoundary(gx, cosQ, 256 << 16);
+                        const int32_t runY = tileRunToBoundary(gy, -sinQ, 256 << 16);
+                        if (runX < run)
+                            run = runX;
+                        if (runY < run)
+                            run = runY;
+                        if (run <= 0)
+                            run = 1;
+                    }
+
+                    for (int32_t i = 0; i < run; i++)
+                    {
+                        row[x] = tile[(((uint32_t)(gy >> 16) & 255u) << 8) | ((uint32_t)(gx >> 16) & 255u)];
+                        x++;
+                        gx += cosQ;
+                        gy -= sinQ;
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * @brief Decodes the nearest missing tile under a rotated viewport, off the paint.
+ * @brief Decodes the nearest missing tile of the grid, off the paint.
  *
  * @details The axis band follows the grid, but a rotated window reads tiles no axis band
  *          ever enters: the footprint is the window turned around the pivot. Those tiles used
  *          to be filled by the composition, inside the frame, one fill each, which is most of
  *          what "the rotation is slow" was. One tile per idle call, nearest to the pivot
  *          first, so a heading that moves two degrees at a time is always ahead of the paint
- *          and the window never waits.
+ *          and the window never waits. A straight view takes every cell of the grid,
+ *          nearest to the window first.
  *
- * @param view Rotation the paint is using.
- * @return True when a tile was prepared.
+ * @param view Mapping the paint is using.
  */
-bool Maps::prefetchRotatedTile(const ViewXform& view)
+void Maps::prefetchGridTile(const ViewXform& view)
 {
     if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(20)) != pdTRUE)
-        return false;
+        return;
 
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
     int bestGx = -1;
     int bestGy = -1;
     int32_t bestDist = INT32_MAX;
+    // Grid-canvas point the distances are taken from: the pivot, or the centre of the straight window.
+    const float fromX = view.rotate ? view.pivX : (float)(mapScrWidth / 2 - view.offX);
+    const float fromY = view.rotate ? view.pivY : (float)(mapScrHeight / 2 - view.offY);
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -2556,14 +2804,14 @@ bool Maps::prefetchRotatedTile(const ViewXform& view)
         {
             const uint32_t tileX = (uint32_t)(tlX + gx);
             const uint32_t tileY = (uint32_t)(tlY + gy);
-            if (!tileReachesRotated(view, gx, gy))
+            if (view.rotate && !tileReachesRotated(view, gx, gy))
                 continue;
             if (tileSlot(tileX, tileY, zoomLevel, false) >= 0)
                 continue;
             const float centreX = (float)(gx * mapTileSize + mapTileSize / 2);
             const float centreY = (float)(gy * mapTileSize + mapTileSize / 2);
-            const float dx = centreX - view.pivX;
-            const float dy = centreY - view.pivY;
+            const float dx = centreX - fromX;
+            const float dy = centreY - fromY;
             const int32_t dist = (int32_t)(dx * dx + dy * dy);
             if (dist < bestDist)
             {
@@ -2574,67 +2822,41 @@ bool Maps::prefetchRotatedTile(const ViewXform& view)
         }
     }
 
-    const bool staged = (bestGx >= 0) &&
-                        stageTile((uint32_t)(tlX + bestGx), (uint32_t)(tlY + bestGy), zoomLevel);
+    if (bestGx >= 0)
+        stageTile((uint32_t)(tlX + bestGx), (uint32_t)(tlY + bestGy), zoomLevel);
 
     xSemaphoreGiveRecursive(mapMutex);
-    return staged;
 }
 
 /**
- * @brief Predictively fills the next tile in the pool.
+ * @brief Fills a missing grid cell of the pool ahead of the frame that needs it.
  *
  * @details Runs only when the render queue is empty. With a rotated view it prepares the
- *          nearest tile of the footprint the rotation reads; straight, it prepares the
- *          leading edge tile of the next grid (Chebyshev radius tilesGrid/2 + 1) in the
- *          movement direction (GPS heading while following, drag velocity otherwise), so
- *          the next scroll crossing paints it from PSRAM instead of reading it from SD.
- *          In the 3D perspective the pool holds exactly the grid the pass samples, so the
- *          leading edge of the next one would evict a cell and force a storage read on the
- *          very next pass, every pass; the prefetch stands down while the 3D cache is
- *          active and a tile crossing is paid once, inside the pass that needs it.
+ *          nearest tile of the footprint the rotation reads. Straight, on boards with more
+ *          than 8 MB of PSRAM and a pool that holds the grid, it completes the grid, which
+ *          leaves the row or column ahead of a pan ready. Nothing outside the grid is
+ *          prepared: the pool never holds more slots than the grid has cells. The prefetch
+ *          stands down while the 3D view follows, and panned out of it only the grid is
+ *          completed.
  */
 void Maps::prefetchTile()
 {
     if (mapSet.vectorMap && !isNavTiled())
         return;
-    if (use3DCache)
+    if (use3DCache && followGps)
         return;
     if (!isMapFound || pendingTilesNotEmpty)
         return;
 
     ViewXform view;
     const bool rotated = buildViewXform(view);
-    if (rotated && prefetchRotatedTile(view))
+    const bool fillGrid = !rotated && hasSparePsram() && tilePoolSlots >= tilesGrid * tilesGrid;
+    // Panned out of the 3D view only the straight grid fill runs.
+    if (use3DCache && !fillGrid)
         return;
-
-    float dirTileX = 0.0f;
-    float dirTileY = 0.0f;
-    uint32_t centerTileX;
-    uint32_t centerTileY;
-
-    if (!resolveMoveDirection(dirTileX, dirTileY, centerTileX, centerTileY))
-        return;
-
-    const int32_t radius = (int32_t)tilesGrid / 2 + 1;
-    const int32_t stepX = (dirTileX > 0.0f) ? radius : ((dirTileX < 0.0f) ? -radius : 0);
-    const int32_t stepY = (dirTileY > 0.0f) ? radius : ((dirTileY < 0.0f) ? -radius : 0);
-    if (stepX == 0 && stepY == 0)
-        return;
-
-    const uint32_t maxIdx = (uint32_t(1u) << zoomLevel) - 1u;
-    const int64_t txi = (int64_t)centerTileX + stepX;
-    const int64_t tyi = (int64_t)centerTileY + stepY;
-    const uint32_t targetX = (uint32_t)std::min<int64_t>(std::max<int64_t>(txi, 0), maxIdx);
-    const uint32_t targetY = (uint32_t)std::min<int64_t>(std::max<int64_t>(tyi, 0), maxIdx);
-
-    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE)
-        return;
-
-    if (tileSlot(targetX, targetY, zoomLevel, false) < 0)
-        stageTile(targetX, targetY, zoomLevel);
-
-    xSemaphoreGiveRecursive(mapMutex);
+    // Only grid cells: a tile outside the grid would evict one of them, painted again inside the next compose.
+    if (rotated || fillGrid)
+        prefetchGridTile(view);
 }
 
 /**
@@ -3281,6 +3503,7 @@ void Maps::draw3DTileLabels(const P3DView& view)
         return;
 
     placedLabelsCache.clear();
+    startLabelFrame();
     const int16_t bandTop = view.clipTop;
 
     forEachTileLabel([&](TileLabel& label, int16_t gx, int16_t gy)
@@ -3309,9 +3532,15 @@ void Maps::draw3DTileLabels(const P3DView& view)
         if (labelCollides(boxX, boxY, (int16_t)tw, (int16_t)th))
             return;
 
-        mapSprite.setTextColor(label.color);
-        mapSprite.setTextDatum(lgfx::top_center);
-        mapSprite.drawString(label.text, vx, boxY);
+        const uint8_t* mask = labelMask(label, textScale, tw, th);
+        if (mask != nullptr)
+            blendLabel(mask, tw, th, boxX, boxY, label.color);
+        else
+        {
+            mapSprite.setTextColor(label.color);
+            mapSprite.setTextDatum(lgfx::top_center);
+            mapSprite.drawString(label.text, vx, boxY);
+        }
 
         if (placedLabelsCache.size() < placedLabelsCache.capacity())
             placedLabelsCache.push_back({boxX, boxY, (int16_t)tw, (int16_t)th});
@@ -3593,12 +3822,8 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
     scrolling = true;
 
     const int64_t panWaitStartUs = esp_timer_get_time();
-#if defined(EXTRA_LARGE_SCREEN)
-    const TickType_t panTakeTicks = pdMS_TO_TICKS(200);
-#else
-    const TickType_t panTakeTicks = pdMS_TO_TICKS(10);
-#endif
-    if (xSemaphoreTakeRecursive(mapMutex, panTakeTicks) != pdTRUE)
+    // Long enough to reach the gap between two tiles of a pass: giving up earlier piles the pan up into a jump.
+    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(200)) != pdTRUE)
     {
         ESP_LOGW(TAG, "PAN starve | pending %d,%d | wait %.1fms",
                  (int)pendingDx, (int)pendingDy,
@@ -3614,22 +3839,17 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
 
     if (dx != 0 || dy != 0)
     {
-        const int16_t threshold = 128;
-        float factorX = 1.0f;
-        float factorY = 1.0f;
-        
-        if (!navTiledScroll)
+        // Following leaves the viewed tile behind: the pan has to start where the map is.
+        if (Maps::followGps)
         {
-            if (abs(Maps::offsetX) > threshold / 2)
-                factorX = 1.0f - (float)abs(Maps::offsetX) / (float)tileWidth;
-            if (abs(Maps::offsetY) > threshold / 2)
-                factorY = 1.0f - (float)abs(Maps::offsetY) / (float)tileHeight;
+            const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
+            Maps::currentMapTile.zoom = Maps::zoomLevel;
+            Maps::currentMapTile.tilex = Maps::lon2tilex(gpsSnap.longitude, Maps::zoomLevel);
+            Maps::currentMapTile.tiley = Maps::lat2tiley(gpsSnap.latitude, Maps::zoomLevel);
+            anchorOffsetAt(gpsSnap.latitude, gpsSnap.longitude);
         }
-
-        int32_t stepX = (int32_t)((float)dx * factorX);
-        int32_t stepY = (int32_t)((float)dy * factorY);
-        Maps::offsetX += (int16_t)stepX;
-        Maps::offsetY += (int16_t)stepY;
+        Maps::offsetX += dx;
+        Maps::offsetY += dy;
         Maps::followGps = false;
     }
 
@@ -3940,10 +4160,10 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
     }
     int clampedMaxY = std::min(maxY, (int)surfaceH - 1);
     int bucketCount = clampedMaxY - minY + 1;
+    // resize() only sets the elements it adds: the older ones still index the previous polygon.
     if ((int)edgeBuckets.size() < bucketCount)
-        edgeBuckets.resize(bucketCount, -1);
-    else
-        std::fill(edgeBuckets.begin(), edgeBuckets.begin() + bucketCount, -1);
+        edgeBuckets.resize(bucketCount);
+    std::fill(edgeBuckets.begin(), edgeBuckets.begin() + bucketCount, -1);
     uint16_t count = (ringCount == 0) ? 1 : ringCount;
     uint16_t defaultEnds[1] = { (uint16_t)numPoints };
     const uint16_t* ends = (ringEnds == nullptr) ? defaultEnds : ringEnds;
@@ -4165,8 +4385,10 @@ void Maps::latLonToPixel(float lat, float lon, int16_t& px, int16_t& py)
     const float tx = (lon + 180.0f) / 360.0f * n;
     const float merc_n = calcMercatorN(lat);
     const float ty = (1.0f - merc_n / static_cast<float>(M_PI)) / 2.0f * n;
-    px = static_cast<int16_t>((tx - mapTlX) * 256.0f);
-    py = static_cast<int16_t>((ty - mapTlY) * 256.0f);
+    // Saturate instead of wrapping, leaving room for the pan offset and the rotation.
+    const float limit = 22000.0f;
+    px = static_cast<int16_t>(fmaxf(-limit, fminf(limit, (tx - mapTlX) * 256.0f)));
+    py = static_cast<int16_t>(fmaxf(-limit, fminf(limit, (ty - mapTlY) * 256.0f)));
 }
 
 /**
@@ -5049,6 +5271,53 @@ bool Maps::ground3DVisible(const P3DView& view, float x0, float y0, float x1, fl
 }
 
 /**
+ * @brief Per-vertex division of the 3D projection.
+ *
+ * @details Xtensa calls the library for '/': two Newton steps over recip0.s stay inline.
+ *
+ * @param num Dividend.
+ * @param den Divisor, never zero.
+ * @return Quotient.
+ */
+static inline float projectDivide(float num, float den)
+{
+#ifdef __XTENSA__
+    float r;
+    float e;
+    asm volatile("recip0.s %0, %2\n"
+                 "const.s %1, 1\n"
+                 "msub.s %1, %2, %0\n"
+                 "madd.s %0, %0, %1\n"
+                 "const.s %1, 1\n"
+                 "msub.s %1, %2, %0\n"
+                 "madd.s %0, %0, %1\n"
+                 : "=&f"(r), "=&f"(e) : "f"(den));
+    return num * r;
+#else
+    return num / den;
+#endif
+}
+
+/**
+ * @brief Per-vertex rounding to a pixel of the 3D projection.
+ *
+ * @details lroundf() is a library call; round.s differs only on exact halves, which go to even.
+ *
+ * @param x Value in pixels.
+ * @return Nearest integer.
+ */
+static inline int projectRound(float x)
+{
+#ifdef __XTENSA__
+    int r;
+    asm volatile("round.s %0, %1, 0" : "=a"(r) : "f"(x));
+    return r;
+#else
+    return (int)lroundf(x);
+#endif
+}
+
+/**
  * @brief Clips one ring against the near plane and projects it into the polygon buffers.
  *
  * @details Vertices that fall on the pixel of the previous one are dropped.
@@ -5074,9 +5343,9 @@ uint32_t Maps::project3DRing(const P3DView& view, const int16_t* coords, uint32_
 
     auto emit = [&](float u, float v)
     {
-        const float t = view.depth / (view.depth + v);
-        const int px = (int)lroundf(view.halfWidth + u * t * invCos);
-        const int py = (int)lroundf((float)view.horizonY + t * view.spanY);
+        const float t = projectDivide(view.depth, view.depth + v);
+        const int px = projectRound(view.halfWidth + u * t * invCos);
+        const int py = projectRound((float)view.horizonY + t * view.spanY);
         if (used > first && outX[used - 1] == px && outY[used - 1] == py)
             return;
         if (used >= limit)
@@ -5224,8 +5493,9 @@ void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
         for (uint32_t j = start; j < outEnds[r]; j++)
         {
             const uint32_t next = (j + 1 < outEnds[r]) ? j + 1 : start;
-            drawLineRaw(view.buffer, view.stride, px[j], py[j], px[next], py[next], rawOutline,
-                        view.width, view.height);
+            drawLineRaw(view.buffer + (uint32_t)view.clipTop * view.stride, view.stride,
+                        px[j], py[j] - view.clipTop, px[next], py[next] - view.clipTop,
+                        rawOutline, view.width, view.height - view.clipTop);
         }
         start = outEnds[r];
     }
@@ -5264,7 +5534,7 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
 
     auto toScreen = [&](float u, float v, float& px, float& py, float& half)
     {
-        const float t = view.depth / (view.depth + v);
+        const float t = projectDivide(view.depth, view.depth + v);
         px = view.halfWidth + u * t * invCos;
         py = (float)view.horizonY + t * view.spanY;
         half = fminf(24.0f, fmaxf(0.5f, groundWidth * 0.5f * t * invCos));
@@ -5285,8 +5555,11 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
         }
         else
         {
-            drawLineRaw(view.buffer, view.stride, (int16_t)lroundf(penX), (int16_t)lroundf(penY),
-                        (int16_t)lroundf(px), (int16_t)lroundf(py), rawColor, view.width, view.height);
+            // The sky above clipTop is painted once, so a thin line must not reach it.
+            drawLineRaw(view.buffer + (uint32_t)view.clipTop * view.stride, view.stride,
+                        (int16_t)projectRound(penX), (int16_t)(projectRound(penY) - view.clipTop),
+                        (int16_t)projectRound(px), (int16_t)(projectRound(py) - view.clipTop),
+                        rawColor, view.width, view.height - view.clipTop);
         }
         penX = px;
         penY = py;
