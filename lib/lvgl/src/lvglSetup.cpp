@@ -55,6 +55,8 @@ Maps mapView;
 
 /**
  * @brief LVGL round callback for T4-S3
+ *
+ * @param event LVGL event with the area to round.
  */
 static void lvglRounderCb(lv_event_t *event)
 {
@@ -544,10 +546,9 @@ uint8_t gpioGetBut()
 #endif
 
 /**
- * @brief Apply Custom Dark theme
+ * @brief Apply the custom dark theme styles to an object.
  *
- * @param th
- * @param obj
+ * @param obj LVGL object to style.
  */
 void applyModifyTheme(lv_theme_t *th, lv_obj_t *obj)
 {
@@ -568,12 +569,9 @@ void applyModifyTheme(lv_theme_t *th, lv_obj_t *obj)
 }
 
 /**
- * @brief Apply Custom Dark theme styles to the given object.
+ * @brief Create the custom dark theme and set it on the display.
  *
- * @details Assigns custom styles to various LVGL objects (button, switch, etc.)
- *
- * @param th  Pointer to the LVGL theme (unused).
- * @param obj Pointer to the LVGL object to style.
+ * @details Initializes the shared styles and chains a child theme that applies them through applyModifyTheme().
  */
 void modifyTheme()
 {
@@ -605,8 +603,6 @@ void modifyTheme()
 
 /**
  * @brief Setting up tick task for LVGL. Increments the LVGL tick counter.
- *
- * @param arg Pointer to optional argument (unused).
  */
 void lvglTickTask(void *arg)
 {
@@ -753,7 +749,6 @@ void loadMainScreen()
         lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
     }
     isMainScreen = true;
-    isScrolled = true;
     isSearchingSat = false;
     gpxAction = WPT_NONE;
 

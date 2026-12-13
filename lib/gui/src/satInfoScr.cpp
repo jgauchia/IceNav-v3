@@ -37,6 +37,9 @@ static void dopObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
 /**
  * @brief Observer callback for Altitude label
+ *
+ * @param observer Observer whose target is the altitude label.
+ * @param subject  Altitude in meters.
  */
 static void altSatObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {

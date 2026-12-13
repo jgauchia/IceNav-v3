@@ -157,7 +157,7 @@ float calcCourse(float lat1, float lon1, float lat2, float lon2)
 
     float y = sin_dLon * cos_lat2;
     float x = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dLon;
-    float course = atan2f(y, x) * (180.0f / M_PI);
+    float course = RAD2DEG(atan2f(y, x));
 
     if (course < 0.0f)
         course += 360.0f;

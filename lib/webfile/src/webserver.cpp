@@ -21,6 +21,9 @@
 
 /**
  * @brief Convert bytes to Human Readable Size
+ *
+ * @param bytes Size in bytes.
+ * @return Size with its unit (B, KB, MB or GB).
  */
 static std::string humanReadableSize(uint64_t bytes)
 {
@@ -38,6 +41,10 @@ static std::string humanReadableSize(uint64_t bytes)
 
 /**
  * @brief Extract numeric part from string
+ *
+ * @param str Text to read.
+ * @param pos Index of the first digit; advanced past the number.
+ * @return Value of the digits read.
  */
 static int extractNumber(const std::string& str, int& pos)
 {
@@ -52,6 +59,10 @@ static int extractNumber(const std::string& str, int& pos)
 
 /**
  * @brief Natural compare for sorting
+ *
+ * @param a First name.
+ * @param b Second name.
+ * @return True when a sorts before b.
  */
 static bool naturalCompare(const std::string& a, const std::string& b)
 {
@@ -79,6 +90,10 @@ static bool naturalCompare(const std::string& a, const std::string& b)
 
 /**
  * @brief Compare FileEntry for sorting
+ *
+ * @param a First entry.
+ * @param b Second entry.
+ * @return True when a sorts before b: folders first, then natural order.
  */
 static bool compareFileEntries(const FileEntry& a, const FileEntry& b)
 {
@@ -97,6 +112,8 @@ static void sortFileCache()
 
 /**
  * @brief Cache directory content
+ *
+ * @param dir Directory relative to the SD root.
  */
 static void cacheDirectoryContent(const std::string& dir)
 {
@@ -137,6 +154,12 @@ static void cacheDirectoryContent(const std::string& dir)
 
 /**
  * @brief Get query parameter value
+ *
+ * @param req HTTP request.
+ * @param param  Name of the parameter.
+ * @param value  Receives the value.
+ * @param maxLen Size of value in bytes.
+ * @return True when the parameter was found.
  */
 static bool getQueryParam(httpd_req_t *req, const char* param, char* value, size_t maxLen)
 {
@@ -159,6 +182,8 @@ static bool getQueryParam(httpd_req_t *req, const char* param, char* value, size
 
 /**
  * @brief URL decode string
+ *
+ * @param str Text to decode in place.
  */
 static void urlDecode(char* str)
 {
@@ -197,6 +222,10 @@ static void urlDecode(char* str)
 
 /**
  * @brief List files HTML generation
+ *
+ * @param ishtml True for the HTML table, false for plain text.
+ * @param page   Page of the listing, from 0.
+ * @return The listing.
  */
 static std::string listFiles(bool ishtml, int page)
 {
@@ -276,6 +305,9 @@ static std::string listFiles(bool ishtml, int page)
 
 /**
  * @brief Delete directory recursively
+ *
+ * @param dirPath Directory to delete.
+ * @return True when the directory and its content were deleted.
  */
 static bool deleteDirRecursive(const char *dirPath)
 {
@@ -357,6 +389,9 @@ static bool deleteDirRecursive(const char *dirPath)
 
 /**
  * @brief Create directories for upload
+ *
+ * @param filepath Path of the uploaded file, relative to the current directory.
+ * @return True when every directory of the path exists.
  */
 static bool createDirectories(const std::string& filepath)
 {
@@ -385,6 +420,9 @@ static bool createDirectories(const std::string& filepath)
 
 /**
  * @brief Replace template variables
+ *
+ * @param html Page template.
+ * @return Page with the firmware and storage variables filled in.
  */
 static std::string processTemplate(const char* html)
 {
@@ -416,6 +454,9 @@ static std::string processTemplate(const char* html)
 
 /**
  * @brief Root handler - serves main page
+ *
+ * @param req HTTP request.
+ * @return ESP_OK.
  */
 static esp_err_t rootHandler(httpd_req_t *req)
 {
@@ -427,6 +468,9 @@ static esp_err_t rootHandler(httpd_req_t *req)
 
 /**
  * @brief Status polling handler (replaces SSE)
+ *
+ * @param req HTTP request.
+ * @return ESP_OK.
  */
 static esp_err_t statusHandler(httpd_req_t *req)
 {
@@ -458,6 +502,9 @@ static esp_err_t statusHandler(httpd_req_t *req)
 
 /**
  * @brief List files handler
+ *
+ * @param req HTTP request.
+ * @return ESP_OK.
  */
 static esp_err_t listFilesHandler(httpd_req_t *req)
 {
@@ -476,6 +523,9 @@ static esp_err_t listFilesHandler(httpd_req_t *req)
 
 /**
  * @brief Change directory handler
+ *
+ * @param req HTTP request.
+ * @return ESP_OK, or ESP_FAIL on error.
  */
 static esp_err_t changeDirectoryHandler(httpd_req_t *req)
 {
@@ -523,7 +573,44 @@ static esp_err_t changeDirectoryHandler(httpd_req_t *req)
 }
 
 /**
+ * @brief Streams an open file to the client in 4 KB chunks and closes it.
+ *
+ * @param req  HTTP request.
+ * @param file Open file; it is always closed on return.
+ * @return ESP_OK when the whole file was sent.
+ */
+static esp_err_t sendFileChunked(httpd_req_t *req, FILE *file)
+{
+    char* chunk = (char*)heap_caps_malloc(4096, MALLOC_CAP_8BIT);
+    if (!chunk)
+    {
+        storage.close(file);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
+        return ESP_FAIL;
+    }
+
+    size_t read;
+    while ((read = storage.read(file, chunk, 4096)) > 0)
+    {
+        if (httpd_resp_send_chunk(req, chunk, read) != ESP_OK)
+        {
+            heap_caps_free(chunk);
+            storage.close(file);
+            return ESP_FAIL;
+        }
+    }
+
+    heap_caps_free(chunk);
+    storage.close(file);
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+/**
  * @brief File operations handler (download, delete)
+ *
+ * @param req HTTP request.
+ * @return ESP_OK, or ESP_FAIL on error.
  */
 static esp_err_t fileHandler(httpd_req_t *req)
 {
@@ -569,29 +656,7 @@ static esp_err_t fileHandler(httpd_req_t *req)
         std::string disposition = "attachment; filename=\"" + filename + "\"";
         httpd_resp_set_hdr(req, "Content-Disposition", disposition.c_str());
 
-        char* chunk = (char*)heap_caps_malloc(4096, MALLOC_CAP_8BIT);
-        if (!chunk)
-        {
-            storage.close(file);
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-            return ESP_FAIL;
-        }
-
-        size_t read;
-        while ((read = storage.read(file, chunk, 4096)) > 0)
-        {
-            if (httpd_resp_send_chunk(req, chunk, read) != ESP_OK)
-            {
-                heap_caps_free(chunk);
-                storage.close(file);
-                return ESP_FAIL;
-            }
-        }
-
-        heap_caps_free(chunk);
-        storage.close(file);
-        httpd_resp_send_chunk(req, NULL, 0);
-        return ESP_OK;
+        return sendFileChunked(req, file);
     }
     else if (strcmp(fileAction, "delete") == 0)
     {
@@ -612,6 +677,9 @@ static esp_err_t fileHandler(httpd_req_t *req)
 
 /**
  * @brief List all files in a folder recursively, one path per line
+ *
+ * @param req HTTP request.
+ * @return ESP_OK, or ESP_FAIL on error.
  */
 static esp_err_t listFolderHandler(httpd_req_t *req)
 {
@@ -670,6 +738,9 @@ static esp_err_t listFolderHandler(httpd_req_t *req)
 
 /**
  * @brief Reboot handler
+ *
+ * @param req HTTP request.
+ * @return ESP_OK.
  */
 static esp_err_t rebootHandler(httpd_req_t *req)
 {
@@ -683,6 +754,10 @@ static esp_err_t rebootHandler(httpd_req_t *req)
 
 /**
  * @brief Send PNG image from SPIFFS
+ *
+ * @param req HTTP request.
+ * @param imageFile Path of the image in SPIFFS.
+ * @return ESP_OK, or ESP_FAIL when the image is missing.
  */
 static esp_err_t sendSpiffsImage(httpd_req_t *req, const char *imageFile)
 {
@@ -721,6 +796,10 @@ static esp_err_t sendSpiffsImage(httpd_req_t *req, const char *imageFile)
 
 /**
  * @brief Send JS file from SPIFFS
+ *
+ * @param req HTTP request.
+ * @param jsFile Path of the script in SPIFFS.
+ * @return ESP_OK, or ESP_FAIL on error.
  */
 static esp_err_t sendSpiffsJS(httpd_req_t *req, const char *jsFile)
 {
@@ -733,29 +812,7 @@ static esp_err_t sendSpiffsJS(httpd_req_t *req, const char *jsFile)
 
     httpd_resp_set_type(req, "application/javascript");
 
-    char* chunk = (char*)heap_caps_malloc(4096, MALLOC_CAP_8BIT);
-    if (!chunk)
-    {
-        storage.close(file);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_FAIL;
-    }
-
-    size_t read;
-    while ((read = storage.read(file, chunk, 4096)) > 0)
-    {
-        if (httpd_resp_send_chunk(req, chunk, read) != ESP_OK)
-        {
-            heap_caps_free(chunk);
-            storage.close(file);
-            return ESP_FAIL;
-        }
-    }
-
-    heap_caps_free(chunk);
-    storage.close(file);
-    httpd_resp_send_chunk(req, NULL, 0);
-    return ESP_OK;
+    return sendFileChunked(req, file);
 }
 
 // Image handlers
@@ -834,6 +891,12 @@ static esp_err_t jszipHandler(httpd_req_t *req) { return sendSpiffsJS(req, "/spi
 
 /**
  * @brief Find byte sequence in buffer (like memmem but portable)
+ *
+ * @param haystack    Buffer to search.
+ * @param haystackLen Bytes in haystack.
+ * @param needle      Sequence to find.
+ * @param needleLen   Bytes in needle.
+ * @return First match, or NULL.
  */
 static uint8_t* findBytes(uint8_t* haystack, size_t haystackLen, const uint8_t* needle, size_t needleLen)
 {
@@ -866,6 +929,9 @@ struct ScreenRefreshGuard
 
 /**
  * @brief File upload handler - supports multiple files in single request
+ *
+ * @param req HTTP request.
+ * @return ESP_OK, or ESP_FAIL on error.
  */
 static esp_err_t uploadHandler(httpd_req_t *req)
 {
@@ -1089,6 +1155,9 @@ static esp_err_t uploadHandler(httpd_req_t *req)
 
 /**
  * @brief 404 handler
+ *
+ * @param req HTTP request.
+ * @return ESP_FAIL.
  */
 static esp_err_t notFoundHandler(httpd_req_t *req, httpd_err_code_t err)
 {
@@ -1098,6 +1167,9 @@ static esp_err_t notFoundHandler(httpd_req_t *req, httpd_err_code_t err)
 
 /**
  * @brief Set status for polling
+ *
+ * @param message Text for the web client.
+ * @param refresh True to ask the client to reload the file list.
  */
 void setWebStatus(const char* message, bool refresh)
 {
@@ -1231,6 +1303,8 @@ public:
 
 /**
  * @brief Provides the HTTP file server implementation as the Layer-1 .
+ *
+ * @return The file server.
  */
 IFileServer &fileServer()
 {

@@ -662,58 +662,6 @@ bool Storage::rmdir(const char *path)
 }
 
 /**
- * @brief Reads a block from a file offset under the SD mutex.
- *
- * @details Buffers outside internal RAM are filled through the DMA bounce buffer.
- *
- * @param file Open file.
- * @param offset Offset in bytes.
- * @param buffer Destination buffer.
- * @param size Bytes to read.
- * @return Bytes read.
- */
-size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
-{
-    if (!file || !buffer)
-        return 0;
-    size_t totalRead = 0;
-    if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        ESP_LOGW(TAG, "seekAndRead: mutex timeout (off=%ld %u B)", offset, (unsigned)size);
-        return 0;
-    }
-    if (esp_ptr_internal(buffer))
-    {
-        fseek(file, offset, SEEK_SET);
-        totalRead = fread(buffer, 1, size, file);
-    }
-    else if (dmaBuffer)
-    {
-        long alignedOffset = offset - (offset % SD_SECTOR_SIZE);
-        size_t prefix = (size_t)(offset - alignedOffset);
-        fseek(file, alignedOffset, SEEK_SET);
-
-        size_t firstSkip = prefix;
-        while (totalRead < size)
-        {
-            size_t want = size - totalRead + firstSkip;
-            size_t toRead = (want > DMA_BUF_SIZE) ? DMA_BUF_SIZE : want;
-            size_t r = fread(dmaBuffer, 1, toRead, file);
-            if (r <= firstSkip)
-                break;
-            size_t usable = r - firstSkip;
-            if (usable > size - totalRead)
-                usable = size - totalRead;
-            memcpy(buffer + totalRead, dmaBuffer + firstSkip, usable);
-            totalRead += usable;
-            firstSkip = 0;
-        }
-    }
-    xSemaphoreGive(sdMutex);
-    return totalRead;
-}
-
-/**
  * @brief Read from a file using the VFS descriptor directly.
  *
  * @details Bypasses the stdio FILE buffer so the whole request reaches FatFs in one call,

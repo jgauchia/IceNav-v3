@@ -103,6 +103,10 @@ bool RouteReader::load(const char* path)
 
 /**
  * @brief Absolute global edge index for a cell-local edge offset.
+ *
+ * @param cellIdx Cell index.
+ * @param relEdge Edge offset inside the cell.
+ * @return Global edge index.
  */
 uint32_t RouteReader::edgeGlobalOffset(uint32_t cellIdx, uint32_t relEdge) const
 {
@@ -115,6 +119,10 @@ uint32_t RouteReader::edgeGlobalOffset(uint32_t cellIdx, uint32_t relEdge) const
  * @brief Global edge index for a node-local edge offset.
  *
  * Resolves the owning cell of global node gi, then adds the local edge offset.
+ *
+ * @param gi      Global node index.
+ * @param relEdge Edge offset of the node.
+ * @return Global edge index.
  */
 uint32_t RouteReader::edgeGlobalForNode(uint32_t gi, uint32_t relEdge) const
 {
@@ -129,6 +137,11 @@ uint32_t RouteReader::edgeGlobalForNode(uint32_t gi, uint32_t relEdge) const
  *
  * The table is sorted by via_node at load time; only the small range of entries
  * sharing viaNode is scanned (typically 1-2 entries per intersection).
+ *
+ * @param viaNode Node of the turn.
+ * @param inEdge  Edge that arrives.
+ * @param outEdge Edge that leaves.
+ * @return True when the turn is forbidden.
  */
 bool RouteReader::isTurnForbidden(uint32_t viaNode, uint32_t inEdge, uint32_t outEdge) const
 {
@@ -147,6 +160,9 @@ bool RouteReader::isTurnForbidden(uint32_t viaNode, uint32_t inEdge, uint32_t ou
  * @brief Return the cellIndex index for the cell owning global node gi.
  *
  * Uses binary search on node_offset (cellIndex is sorted ascending by it).
+ *
+ * @param gi Global node index.
+ * @return Index in cellIndex of the owning cell.
  */
 uint32_t RouteReader::cellForNode(uint32_t gi) const
 {

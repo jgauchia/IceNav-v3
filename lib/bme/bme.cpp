@@ -250,7 +250,7 @@ bool BME280_Driver::readAll(float &temp, float &pres, float &humi)
  * @details Uses barometric formula to estimate altitude from current pressure
  *          reading compared to sea level reference pressure.
  *
- * @param seaLevelPressure Reference sea level pressure in Pascals (default 101325 Pa).
+ * @param pressure Measured pressure in Pascals (Pa).
  * @return Estimated altitude in meters.
  */
 float BME280_Driver::readAltitude(float pressure)

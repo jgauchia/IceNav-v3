@@ -201,6 +201,8 @@ public:
 
 /**
  * @brief Provides the S3 sensors facade as the Layer-1 .
+ *
+ * @return The S3 sensors facade.
  */
 ISensors &sensors()
 {

@@ -54,6 +54,8 @@ private:
 
 /**
  * @brief Provides the S3 input implementation as the Layer-1 .
+ *
+ * @return The S3 input implementation.
  */
 IInput &input()
 {

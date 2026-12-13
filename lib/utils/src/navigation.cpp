@@ -19,8 +19,6 @@ LV_IMG_DECLARE(slleft);
 LV_IMG_DECLARE(slright);
 LV_IMG_DECLARE(tleft);
 LV_IMG_DECLARE(tright);
-LV_IMG_DECLARE(uleft);
-LV_IMG_DECLARE(uright);
 LV_IMG_DECLARE(finish);
 LV_IMG_DECLARE(outtrack);
 
@@ -145,6 +143,8 @@ int findClosestTrackPoint(float userLat, float userLon, const TrackVector& track
  * @param distToTrack Distance to the closest track point
  * @param state Navigation state to update
  * @param closestIdx Index of the closest track point
+ *
+ * @param config Navigation thresholds.
  */
 void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx, const NavConfig& config)
 {
@@ -186,17 +186,14 @@ void advanceTurnIndex(const std::vector<TurnPoint>& turns, NavState& state, int 
 /**
  * @brief Find the next valid turn point
  *
- * @details Searches for the next valid turn point, skipping suspiciously distant ones.
+ * @details Starts at state.nextTurnIdx and skips the turns already behind closestIdx.
  *
- * @param track Vector of track waypoints
  * @param turns Vector of detected turn points
- * @param userLat Current user latitude
- * @param userLon Current user longitude
+ * @param closestIdx Index of the closest track point.
  * @param state Navigation state
  * @return Index of the next valid turn, or -1 if none found
  */
-int findNextValidTurn(const TrackVector& track, const std::vector<TurnPoint>& turns, 
-                      float userLat, float userLon, int closestIdx, NavState& state, const NavConfig& config)
+int findNextValidTurn(const std::vector<TurnPoint>& turns, int closestIdx, NavState& state)
 {
     for (int i = state.nextTurnIdx; i < turns.size(); ++i)
     {
@@ -274,8 +271,6 @@ float projectOnSegment(float pLat, float pLon, float aLat, float aLon, float bLa
  *
  * @param userLat             Current latitude (degrees).
  * @param userLon             Current longitude (degrees).
- * @param userHeading         Current heading (in degrees).
- * @param speed_kmh           Current speed in km/h.
  * @param track               Vector of GPX track waypoints.
  * @param turns               Vector of detected turn points (with indices and angles).
  * @param state               Persistent navigation state including current/last track and turn indices.
@@ -284,7 +279,7 @@ float projectOnSegment(float pLat, float pLon, float aLat, float aLon, float bLa
  * @param config              Navigation configuration parameters.
  */
 void updateNavigation(
-    float userLat, float userLon, float userHeading, float speed_kmh,
+    float userLat, float userLon,
     const TrackVector& track,
     const std::vector<TurnPoint>& turns,
     NavState& state,
@@ -303,9 +298,7 @@ void updateNavigation(
     float pLat = track[closestIdx].lat;
     float pLon = track[closestIdx].lon;
 
-    // Check segments around closestIdx to find the real projection
-    float bestLat = pLat;
-    float bestLon = pLon;
+    // Check segments around closestIdx to find the real distance to the track
     float minDistSq = calcDistSq(uLatRad, uLonRad, DEG2RAD(pLat), DEG2RAD(pLon));
 
     // Check previous segment
@@ -316,11 +309,7 @@ void updateNavigation(
         float dSq = projectOnSegment(userLat, userLon, track[closestIdx - 1].lat, track[closestIdx - 1].lon,
                                    track[closestIdx].lat, track[closestIdx].lon, tLat, tLon);
         if (dSq < minDistSq)
-        {
             minDistSq = dSq;
-            bestLat = tLat;
-            bestLon = tLon;
-        }
     }
 
     // Check next segment
@@ -331,16 +320,10 @@ void updateNavigation(
         float dSq = projectOnSegment(userLat, userLon, track[closestIdx].lat, track[closestIdx].lon,
                                    track[closestIdx + 1].lat, track[closestIdx + 1].lon, tLat, tLon);
         if (dSq < minDistSq)
-        {
             minDistSq = dSq;
-            bestLat = tLat;
-            bestLon = tLon;
-        }
     }
 
-    float distToTrack = sqrtf(minDistSq) * EARTH_RADIUS; 
-    state.projLat = bestLat;
-    state.projLon = bestLon;
+    float distToTrack = sqrtf(minDistSq) * EARTH_RADIUS;
 
     // Handle off-track condition
     if (distToTrack > config.offTrackThreshold) 
@@ -401,7 +384,7 @@ void updateNavigation(
     }
 
     // Find next valid turn
-    int nextEventIdx = findNextValidTurn(track, turns, userLat, userLon, closestIdx, state, config);
+    int nextEventIdx = findNextValidTurn(turns, closestIdx, state);
 
     if (nextEventIdx == -1)
     {

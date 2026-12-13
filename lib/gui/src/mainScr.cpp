@@ -24,7 +24,6 @@ static const char *zoomInIconFile = "/gfx/zoomin.bin";
 static const char *zoomOutIconFile = "/gfx/zoomout.bin";
 
 bool isMainScreen = false;
-bool isScrolled = true;      
 bool isScrollingMap = false;  
 bool canScrollMap = false;   
 uint8_t activeTile = 0;
@@ -33,9 +32,6 @@ uint8_t gpxAction = WPT_NONE;
 lv_timer_t *mapInertiaTimer = NULL;
 
 extern uint32_t DOUBLE_TOUCH_EVENT;
-#ifdef ENABLE_COMPASS
-    extern Compass compass;
-#endif
 extern Gps gps;
 extern wayPoint loadWpt;
 
@@ -82,11 +78,7 @@ static constexpr float MAP_INERTIA_PERIOD_MAX_MS = 40.0f; /**< Upper clamp for t
 #endif
 
 /**
- * @brief Update compass screen event
- *
- * @details Updates the compass screen UI elements (heading, coordinates, altitude, speed, sunrise/sunset) with current GPS and heading data when the relevant event is triggered.
- *
- * @param event LVGL event pointer.
+ * @brief Updates the sunrise and sunset labels of the compass screen.
  */
 static void updateCompassScr(lv_observer_t *observer, lv_subject_t *subject)
 {
@@ -281,7 +273,7 @@ static void asyncMapUpdateCb(void * user_data)
 
     lv_obj_set_pos(mapImage, 0, 0);
     if (mapSet.showClimb)
-        navCtx.climbAnalyzer.updatePosition(currentLat, currentLon, navSet.simNavigation, gps.getSimulationIndex(), navCtx.trackData);
+        navCtx.climbAnalyzer.updatePosition(currentLat, currentLon, navCtx.trackData);
 
     if (mapSet.showMapSpeed)
         lv_label_set_text_fmt(mapSpeedLabel, "%3d", gpsSnap.speed);
@@ -837,7 +829,6 @@ static void map3dObserverCb(lv_observer_t *observer, lv_subject_t *subject)
  */
 static void getActTile(lv_event_t *event)
 {
-    isScrolled = true;
     mapView.redrawMap = true;
     if (activeTile == MAP)
     {
@@ -860,13 +851,12 @@ static void getActTile(lv_event_t *event)
 /**
  * @brief Tile start scrolling event
  *
- * @details Handles the beginning of a tile scroll event by resetting scroll and map redraw flags.
+ * @details Stops map redraws while the tileview scrolls.
  *
  * @param event LVGL event pointer.
  */
 static void scrollTile(lv_event_t *event)
 {
-    isScrolled = false;
     mapView.redrawMap = false;
 }
 

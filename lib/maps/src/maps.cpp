@@ -28,9 +28,6 @@
 
 #include "../../images/src/waypoint.h"
 
-#ifdef ENABLE_COMPASS
-    extern Compass compass;
-#endif
 extern Gps gps;
 extern Storage storage;
 static const char* TAG = "MAPS";
@@ -3190,6 +3187,10 @@ bool Maps::project3DPoint(const P3DView& view, float gx, float gy, int16_t& sx, 
 
 /**
  * @brief Screen half width of the track, from its ground half width and the local scale.
+ *
+ * @param groundHalf Half width on the ground.
+ * @param scale      Screen pixels per ground pixel at that point.
+ * @return Half width in screen pixels, from 0.5 to 7.5.
  */
 static float p3dHalfWidth(float groundHalf, float scale)
 {
@@ -3203,6 +3204,10 @@ static float p3dHalfWidth(float groundHalf, float scale)
 
 /**
  * @brief Sets the normal of a ribbon vertex from the direction of its neighbours.
+ *
+ * @param v  Vertex to update.
+ * @param dx Direction X.
+ * @param dy Direction Y.
  */
 static void ribbonNormal(RibbonVertex& v, float dx, float dy)
 {
@@ -5774,7 +5779,14 @@ static bool ppaFillRows(uint16_t* buffer, uint32_t stride, int width, int first,
     fill.out.fill_cm = PPA_FILL_COLOR_MODE_RGB565;
     fill.fill_block_w = block;
     fill.fill_block_h = rows;
-    fill.fill_color_val = raw;
+    // The PPA reads the fill colour as ARGB8888 and converts it to the RGB565 output: widening each
+    // channel of the raw value to 8 bits makes that conversion give back the same bits.
+    color_pixel_argb8888_data_t argb = {};
+    argb.r = (uint8_t)((raw >> 11) << 3);
+    argb.g = (uint8_t)(((raw >> 5) & 0x3F) << 2);
+    argb.b = (uint8_t)((raw & 0x1F) << 3);
+    argb.a = 0xFF;
+    fill.fill_argb_color = argb;
     fill.mode = PPA_TRANS_MODE_BLOCKING;
     const esp_err_t fillErr = ppa_do_fill(client, &fill);
     if (fillErr != ESP_OK)
@@ -6334,6 +6346,11 @@ uint8_t* Maps::allocCacheBuffer(size_t tileSize, size_t& outCapacity)
         data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
         if (data)
             outCapacity = bufferSize;
+        else
+            ESP_LOGW(TAG, "tile buffer %u B not allocated: psram free %u largest %u",
+                     (unsigned)bufferSize,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
     }
     return data;
 }
@@ -6365,6 +6382,8 @@ void Maps::storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t
  * @param screenX  Horizontal pixel offset of this tile in the sprite.
  * @param screenY  Vertical pixel offset of this tile in the sprite.
  * @param zoom     Current zoom level.
+ * @param clipW    Width of the culling area in pixels; 0 uses tileWidth.
+ * @param clipH    Height of the culling area in pixels; 0 uses tileHeight.
  */
 void Maps::decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW, int16_t clipH)
 {

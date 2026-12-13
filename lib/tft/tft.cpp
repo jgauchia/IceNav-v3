@@ -22,6 +22,8 @@ extern Storage storage;
 
 /**
  * @brief Turn on TFT (Wake up Mode) for ILI9488
+ *
+ * @param brightness Backlight level to restore.
  */
 void tftOn(uint8_t brightness)
 {
@@ -51,7 +53,7 @@ void touchCalibrate()
 
     if (f != NULL)
     {
-        if (!repeatCalib && storage.read(f, (char *)calData, 16))
+        if (!repeatCalib && storage.read(f, (char *)calData, 16) == 16)
             calDataOK = 1;
         storage.close(f);
         if (repeatCalib)

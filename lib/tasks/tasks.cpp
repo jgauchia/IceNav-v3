@@ -104,8 +104,6 @@ static struct
  *          and updates the global GPS fix structure. Handles optional NMEA output to
  *          serial console and ensures thread-safe access using gpsMutex. The task runs
  *          on core 0 with high priority to ensure real-time GPS data processing.
- *
- * @param pvParameters Task parameters (unused in current implementation)
  */
 void gpsTask(void *pvParameters)
 {
@@ -274,8 +272,6 @@ void initGpsTask()
  *          generation. Runs on core 1 with 11KB stack size. Peak usage measured
  *          at ~33KB with screenshot (scshot); 11KB provides 25% margin. The task
  *          processes commands at 60ms intervals to maintain responsive user interaction.
- *
- * @param param Task parameters (unused in current implementation)
  */
 #ifndef DISABLE_CLI
 void cliTask(void *param) 
@@ -332,8 +328,6 @@ static int getBatteryLevel(int v)
  *          The compass is sampled at a high rate (50Hz) for UI fluidity, while
  *          the battery and BME are sampled slowly (~1.5s).
  *          Sensor readings are suspended during map scrolling to free up the I2C bus.
- *
- * @param pvParameters Task parameters (unused)
  */
 void sensorTask(void *pvParameters)
 {
@@ -384,8 +378,8 @@ void sensorTask(void *pvParameters)
             if (sensors().hasAmbient())
             {
                 AmbientData ambient;
-                sensors().readAmbient(ambient);
-                if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+                if (sensors().readAmbient(ambient) && sensorMutex != NULL &&
+                    xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
                 {
                     globalSensorData.temperature = ambient.temperature;
                     globalSensorData.pressure    = ambient.pressure;
@@ -503,8 +497,6 @@ void initSensorTask()
  * @details Handles the LVGL timer handler and UI refresh logic. It runs on core 1
  *          with high priority to ensure smooth user interaction. Includes adaptive
  *          sleep logic to save power when the UI is inactive or the device is stationary.
- *
- * @param pvParameters Task parameters (unused)
  */
 void guiTask(void *pvParameters)
 {
@@ -550,8 +542,6 @@ extern Maps mapView;
  *          on the GUI thread guarantees the update is applied even when the GUI
  *          task is busy rendering a map frame, where a short mutex timeout from
  *          a background task would silently drop it.
- *
- * @param userData Unused user data pointer required by lv_async_call.
  */
 static void applyRerouteUiCb(void *userData)
 {
@@ -569,8 +559,6 @@ static void applyRerouteUiCb(void *userData)
  *          runs turn-by-turn navigation updates at 10 Hz when a track is loaded and
  *          the vehicle is moving. Route calculation (A*) and navigation updates both
  *          run on core 1 alongside the GUI task; see NavContext for the track locking rule.
- *
- * @param pvParameters Task parameters (unused)
  */
 void navTask(void *pvParameters)
 {
@@ -838,7 +826,6 @@ void navTask(void *pvParameters)
                         applyProfileNavParams(navConfig);
                         if (isTrackLoaded)
                             updateNavigation(navSnap.latitude, navSnap.longitude,
-                                             navSnap.heading,  navSnap.speed,
                                              navCtx.trackData, navCtx.turnPoints, navCtx.navState,
                                              20, 200, navConfig);
                         xSemaphoreGive(lvgl_mutex);

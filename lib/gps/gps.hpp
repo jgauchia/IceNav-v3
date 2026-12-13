@@ -108,7 +108,6 @@ class Gps
         long detectRate(int rxPin);
         long autoBaud();
         long openAutoBaud();
-        int  getSimulationIndex() const { return simulationIndex; }
         void resetSimulation() { simulationIndex = 0; segmentProgress = 0.0f; lastSimulationTime = 0; smoothedLat = 0.0f; smoothedLon = 0.0f; }
 
         /**

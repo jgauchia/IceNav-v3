@@ -18,7 +18,6 @@
 static const char *TAG = "GPXSCREEN";
 
 extern Maps mapView;
-extern Storage storage;
 extern Gps gps;
 extern wayPoint loadWpt;
 extern bool isWaypointOpt;

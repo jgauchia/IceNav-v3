@@ -217,6 +217,8 @@ public:
 
 /**
  * @brief Provides the P4 sensors facade as the Layer-1 .
+ *
+ * @return The P4 sensors facade.
  */
 ISensors &sensors()
 {
