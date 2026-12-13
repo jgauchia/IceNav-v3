@@ -33,3 +33,4 @@ static lv_obj_t *list3DMap;            /**< List row container for the 3D Map op
 
 static void mapSettingsEvents(lv_event_t *event);
 void createMapSettingsScr();
+void refreshMapSettingsScr();

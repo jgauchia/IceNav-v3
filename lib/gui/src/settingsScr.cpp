@@ -73,12 +73,13 @@ static void compassCalib(lv_event_t *event)
 /**
  * @brief Map Setting
  *
- * @details Handles the map settings event by loading the map settings screen.
+ * @details Rescans the SD card maps and loads the map settings screen.
  *
  * @param event LVGL event pointer.
  */
 static void mapSettings(lv_event_t *event)
 {
+    refreshMapSettingsScr();
     lv_screen_load(mapSettingsScreen);
 }
 

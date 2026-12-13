@@ -60,10 +60,20 @@ IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of 
             |_______ 🗺️ Z<zoom>.pmtiles
             |_______ ...
 
-The extracts are generated with the [tools/pmtiles-extract.py](../tools/pmtiles-extract.py) script, which needs the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI and downloads only the tiles around your area; the [PMTiles Extracts](../README.md#pmtiles-extracts) section of the README covers its options. On the device, choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset vectMap on` and `kset pmtiles on` from the CLI; both take effect on the next reboot. The archives go up to **zoom 15**: the basemap builds end there, so z16 and z17 have no PMTiles file.
+The extracts are generated with the [tools/pmtiles-extract.py](../tools/pmtiles-extract.py) script, which needs the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI and downloads only the tiles around your area; the [PMTiles Extracts](../README.md#pmtiles-extracts) section of the README covers its options. On the device, choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot. The archives go up to **zoom 15**: the basemap builds end there, so z16 and z17 have no PMTiles file.
 
 > [!NOTE]
 > The same **32 KB cluster size** tip of the vectorized maps applies here: one archive is read in many small seeks, and the cluster size is what decides how many sectors each one costs.
+
+## Map type and zoom detection
+
+At boot, and every time **Settings → Map** is opened, IceNav lists the `MAP`, `NAVMAP` and `PMTILES` folders and builds the map choices from what it finds:
+
+- **Map Type** lists only the map types present on the card. With none, it shows a disabled **NO MAP** entry and the default zoom controls are disabled too.
+- The **minimum and maximum zoom** of each type come from its folder and file names, and the zoom buttons, on the map and in the settings, skip the missing levels.
+- A zoom level counts only when its name matches exactly, in any case: a number for the `MAP` folders (`MAP/15`), `Z<zoom>.nav` and `Z<zoom>.pmtiles` for the packs. Renaming one, for example `MAP/17_off` or `Z8.nav.off`, leaves that level out without deleting it.
+- If the stored map type is not on the card, the first one found (PNG, VECTOR, PMTILES) is used and saved. If the stored default zoom does not exist, the closest lower level is used, or the lowest one when there is none below, and saved.
+- Each map type reads only its own files: a PMTiles zoom without its archive stays empty and never shows the `NAVMAP` pack.
 
 ## SD A* Route File structure
 
