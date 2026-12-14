@@ -11,7 +11,7 @@
 #include <cstring>
 
 #include "esp_heap_caps.h"
-#include "esp_log.h"
+#include "esp32-hal-log.h"
 
 #include <lgfx/utility/lgfx_miniz.h>
 
@@ -65,8 +65,8 @@ uint8_t                  PmtilesReader::activeSlot          = 0;
 bool                     PmtilesReader::activeCached        = false;
 uint32_t                 PmtilesReader::slotUseCounter      = 0;
 
-/// Inflate state kept off the render task stack: miniz carries a 32 KB window
-/// inside the decompressor and the task stack is smaller than that.
+/// Inflate state kept off the render task stack: its Huffman tables take about 11 KB,
+/// more than the whole task stack.
 static lgfx_tinfl_decompressor* inflateState = nullptr;
 
 /**
@@ -89,7 +89,7 @@ static void* allocPsramFirst(size_t bytes)
  * @details The gzip wrapper is stripped here and the raw deflate stream is handed
  *          to the miniz copy bundled with LovyanGFX, which is already built for
  *          both S3 and P4. The decompressor lives in RAM, not on the stack: its
- *          window alone is 32 KB. The CRC and length trailer are not verified:
+ *          Huffman tables alone take about 11 KB. The CRC and length trailer are not verified:
  *          the SD copy is checked against the archive before it is used.
  *
  * @param src         Compressed bytes, gzip header included.
