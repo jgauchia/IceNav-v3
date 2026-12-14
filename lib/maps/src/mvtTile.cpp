@@ -307,17 +307,11 @@ static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defa
  * @param tileY     Global tile row.
  * @param zoom      Zoom level.
  * @param outSize   Output: inflated size.
- * @param readUs    Accumulator for the storage read, or null.
- * @param inflateUs Accumulator for the inflation, or null.
  * @return Pointer to the inflated tile, or nullptr.
  */
-uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs, uint32_t* inflateUs)
+uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize)
 {
     outSize = 0;
-    if (readUs != nullptr)
-        *readUs = 0;
-    if (inflateUs != nullptr)
-        *inflateUs = 0;
     if (!PmtilesReader::isOpen())
         return nullptr;
 
@@ -349,7 +343,7 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
             return nullptr;
     }
 
-    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize, readUs, inflateUs))
+    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
     {
         ESP_LOGW(TAG, "z%u tile %u,%u: %s (scratch %u B)", (unsigned)zoom, (unsigned)tileX,
                  (unsigned)tileY, PmtilesReader::lastError(), (unsigned)mvtTileBufferSize);

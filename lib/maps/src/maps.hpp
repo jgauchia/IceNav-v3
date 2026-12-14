@@ -146,7 +146,7 @@ private:
     void apply3DPerspective(uint16_t heading);
     void preloadTiles(int8_t dirX, int8_t dirY);
     bool renderVectorViewport(float centerLat, float centerLon, uint8_t zoom);
-    uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize, uint32_t* readUs = nullptr, uint32_t* inflateUs = nullptr);
+    uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
     bool ensureMvtBuffers();
     bool ensureMvtScratch();
     void growMvtScratch(size_t bytes);

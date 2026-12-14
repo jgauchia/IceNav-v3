@@ -11,7 +11,6 @@
 #include <cstring>
 
 #include "esp_heap_caps.h"
-#include "esp_timer.h"
 #include "esp_log.h"
 
 #include <lgfx/utility/lgfx_miniz.h>
@@ -776,12 +775,9 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
  * @param out         Output buffer.
  * @param outCapacity Capacity of the output buffer.
  * @param outSize     Output: inflated size.
- * @param readUs      Accumulator for the storage read, or null.
- * @param inflateUs   Accumulator for the inflation, or null.
  * @return True on success.
  */
-bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize,
-                             uint32_t* readUs, uint32_t* inflateUs)
+bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize)
 {
     outSize = 0;
     failure = Failure::Other;
@@ -789,16 +785,11 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
         return false;
     if (!ensureCompressedBuffer(length))
         return false;
-    const int64_t readMarkUs = esp_timer_get_time();
-    const bool readOk = storage.seekAndReadDirect(packFile, (long)offset, compressedBuffer, length) == length;
-    if (readUs != nullptr)
-        *readUs += (uint32_t)(esp_timer_get_time() - readMarkUs);
-    if (!readOk)
+    if (storage.seekAndReadDirect(packFile, (long)offset, compressedBuffer, length) != length)
     {
         errorText = "tile read failed";
         return false;
     }
-    const int64_t inflateMarkUs = esp_timer_get_time();
     if (tileCompression == PMTILES_COMP_NONE)
     {
         if (length > outCapacity)
@@ -809,14 +800,9 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
         }
         memcpy(out, compressedBuffer, length);
         outSize = length;
-        if (inflateUs != nullptr)
-            *inflateUs += (uint32_t)(esp_timer_get_time() - inflateMarkUs);
         return true;
     }
-    const bool inflated = gunzip(compressedBuffer, length, out, outCapacity, outSize);
-    if (inflateUs != nullptr)
-        *inflateUs += (uint32_t)(esp_timer_get_time() - inflateMarkUs);
-    return inflated;
+    return gunzip(compressedBuffer, length, out, outCapacity, outSize);
 }
 
 /**

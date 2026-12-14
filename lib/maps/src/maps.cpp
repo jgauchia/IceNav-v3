@@ -1928,9 +1928,7 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         resetMvtArena();
 
     size_t dataSize = 0;
-    uint32_t mvtRead = 0;
-    uint32_t mvtInflate = 0;
-    uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize, &mvtRead, &mvtInflate) :
+    uint8_t* data = mvtBackend ? loadMvtTile(tileX, tileY, zoom, dataSize) :
                                  vectorCacheLookupOrLoad(tileX, tileY, zoom, dataSize);
     if (!data || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
     {
