@@ -32,12 +32,6 @@ extern Gps gps;
 extern Storage storage;
 static const char* TAG = "MAPS";
 
-// V4 A/B: 1 = 32-bit span stores, 0 = historical 16-bit loop.
-// Build the baseline with -DMAPS_FILL_POLY_WRITE32=0.
-#ifndef MAPS_FILL_POLY_WRITE32
-#define MAPS_FILL_POLY_WRITE32 1
-#endif
-
 static uint32_t passCounter = 0;
 static uint32_t totalUs = 0;
 static uint32_t tpaintUs = 0;
@@ -4320,7 +4314,6 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
                 {
                     uint16_t* row = buf + (uint32_t)yy * stride + xStart;
                     int len = xEnd - xStart;
-#if MAPS_FILL_POLY_WRITE32
                     // The row base is only 2-byte aligned: one leading 16-bit store
                     // aligns the row, and the odd tail closes it inside the span.
                     typedef uint32_t __attribute__((may_alias)) SpanWord;
@@ -4336,11 +4329,6 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
                     p += wideCount * 2;
                     if (p < pEnd)
                         *p = rawColor;
-#else
-                    uint16_t* end = row + len;
-                    while (row < end)
-                        *row++ = rawColor;
-#endif
                 }
                 else
                     map.drawFastHLine(xStart, yy, xEnd - xStart, color);
