@@ -102,6 +102,7 @@ namespace lgfx
             {
                 if (_refresh_done_sem)
                     xSemaphoreTake(_refresh_done_sem, pdMS_TO_TICKS(100));
+                swapArmed = false;
             }
 
             esp_lcd_panel_handle_t panelHandle(void) const { return _disp_panel_handle; }
@@ -126,11 +127,15 @@ namespace lgfx
                 return true;
             }
 
-            void waitPresentedSwap()
+            /// Drops a stale frame-done give and marks the presented buffer as not yet on screen.
+            void armSwapWait()
             {
                 xSemaphoreTake(_refresh_done_sem, 0);
-                xSemaphoreTake(_refresh_done_sem, pdMS_TO_TICKS(100));
+                swapArmed = true;
             }
+
+            /// True from armSwapWait() until waitDisplay() sees the frame boundary.
+            bool swapPending() const { return swapArmed; }
 
             uint8_t lastPresentedIndex() const { return _last_presented; }
 
@@ -138,6 +143,7 @@ namespace lgfx
             SemaphoreHandle_t _refresh_done_sem = nullptr;
             void *_fbs[2] = {nullptr, nullptr};
             uint8_t _last_presented = 0;
+            volatile bool swapArmed = false;
 
             // LovyanGFX 1.3.0 hard-codes one DPI framebuffer in Panel_DSI.
             // Shadow its protected initializer here to run the same setup with

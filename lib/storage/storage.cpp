@@ -34,6 +34,12 @@ Storage storage;
  */
 namespace 
 {
+	/**
+	 * @brief Formats a byte count with its unit.
+	 *
+	 * @param size Size in bytes.
+	 * @return Text with two decimals and unit.
+	 */
 	std::string formatSize(uint64_t size)
 	{
 		static const char *suffixes[] = {"B","KB","MB","GB","TB"};
@@ -656,68 +662,6 @@ bool Storage::rmdir(const char *path)
 }
 
 /**
- * @brief Set the file position indicator
- *
- * @param file FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of fseek (0 on success, nonzero on error)
- */
-int Storage::seek(FILE *file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = fseek(file, offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
-}
-
-size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
-{
-    if (!file || !buffer)
-        return 0;
-    size_t totalRead = 0;
-    if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        ESP_LOGW(TAG, "seekAndRead: mutex timeout (off=%ld %u B)", offset, (unsigned)size);
-        return 0;
-    }
-    if (esp_ptr_internal(buffer))
-    {
-        fseek(file, offset, SEEK_SET);
-        totalRead = fread(buffer, 1, size, file);
-    }
-    else if (dmaBuffer)
-    {
-        long alignedOffset = offset - (offset % SD_SECTOR_SIZE);
-        size_t prefix = (size_t)(offset - alignedOffset);
-        fseek(file, alignedOffset, SEEK_SET);
-
-        size_t firstSkip = prefix;
-        while (totalRead < size)
-        {
-            size_t want = size - totalRead + firstSkip;
-            size_t toRead = (want > DMA_BUF_SIZE) ? DMA_BUF_SIZE : want;
-            size_t r = fread(dmaBuffer, 1, toRead, file);
-            if (r <= firstSkip)
-                break;
-            size_t usable = r - firstSkip;
-            if (usable > size - totalRead)
-                usable = size - totalRead;
-            memcpy(buffer + totalRead, dmaBuffer + firstSkip, usable);
-            totalRead += usable;
-            firstSkip = 0;
-        }
-    }
-    xSemaphoreGive(sdMutex);
-    return totalRead;
-}
-
-/**
  * @brief Read from a file using the VFS descriptor directly.
  *
  * @details Bypasses the stdio FILE buffer so the whole request reaches FatFs in one call,
@@ -776,27 +720,6 @@ size_t Storage::readDirect(FILE* file, uint8_t* buffer, size_t size)
 size_t Storage::readDirect(FILE* file, char* buffer, size_t size)
 {
 	return readDirect(file, reinterpret_cast<uint8_t*>(buffer), size);
-}
-
-/**
- * @brief Set the file position using the VFS descriptor directly.
- *
- * @param file   FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of lseek (resulting offset on success, -1 on error)
- */
-int Storage::seekDirect(FILE* file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = (int)lseek(fileno(file), offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
 }
 
 /**

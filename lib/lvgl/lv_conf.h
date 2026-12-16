@@ -229,6 +229,45 @@
         #define  LV_DRAW_SW_ASM_CUSTOM_INCLUDE ""
     #endif
 
+    /** Map image (RGB565_SWAPPED) into the RGB565 framebuffer: copy and byte swap in one pass. */
+    #ifndef __ASSEMBLY__
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        int icenavBlendSwapped(void * dest, int destStride, const void * src, int srcStride,
+                               int width, int height);
+        int icenavBlendHalf(void * dest, int destStride, int width, int height, int color, int opa);
+        int icenavBlendHalfMasked(void * dest, int destStride, const void * mask, int maskStride,
+                                  int width, int height, int color);
+        int icenavBlendHalfSwapped(void * dest, int destStride, int width, int height, int color, int opa);
+        int icenavBlendHalfMaskedSwapped(void * dest, int destStride, const void * mask, int maskStride,
+                                         int width, int height, int color);
+        #ifdef __cplusplus
+        }
+        #endif
+    #endif
+    #if defined(CONFIG_IDF_TARGET_ESP32P4)
+        #define LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565(dsc) \
+            icenavBlendSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->src_buf, (dsc)->src_stride, \
+                               (dsc)->dest_w, (dsc)->dest_h)
+    #endif
+
+    /** Half opacity fills, as the controls over the map use: two pixels per word, same output. */
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_OPA(dsc) \
+        icenavBlendHalf((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->dest_w, (dsc)->dest_h, \
+                        lv_color_to_u16((dsc)->color), (dsc)->opa)
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_MASK(dsc) \
+        icenavBlendHalfMasked((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->mask_buf, (dsc)->mask_stride, \
+                              (dsc)->dest_w, (dsc)->dest_h, lv_color_to_u16((dsc)->color))
+
+    /** The same fills when the framebuffer holds byte-swapped pixels, as on the parallel panels. */
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_SWAPPED_WITH_OPA(dsc) \
+        icenavBlendHalfSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->dest_w, (dsc)->dest_h, \
+                               lv_color_to_u16((dsc)->color), (dsc)->opa)
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_SWAPPED_WITH_MASK(dsc) \
+        icenavBlendHalfMaskedSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->mask_buf, (dsc)->mask_stride, \
+                                     (dsc)->dest_w, (dsc)->dest_h, lv_color_to_u16((dsc)->color))
+
     /** Enable drawing complex gradients in software: linear at an angle, radial or conical */
     #define LV_USE_DRAW_SW_COMPLEX_GRADIENTS    0
 #endif

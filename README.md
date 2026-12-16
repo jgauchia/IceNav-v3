@@ -11,7 +11,7 @@
 </div>
 
 * Note: Under development (experimental features under devel branch)
-* There is the possibility to use two types of maps: Rendered Maps or Tiles (large files), and Vector Maps (small files).
+* There is the possibility to use three types of maps: Rendered Maps or Tiles (large files), Vector Maps (small files) and PMTiles basemaps (one archive per zoom level).
 * Recommended to use an ESP32-S3 or ESP32-P4 with PSRAM and a screen with a parallel bus for optimal performance, although SPI screens also yield good results.
 
 <div align="center">
@@ -110,7 +110,7 @@ To do this, simply include the following Build Flags in the required env in plat
 ```-DINVERT_BOOT_PIN``` (if the button signal is inverted, e.g. Waveshare P4 boards) <br>
 
 > [!IMPORTANT]
-> Currently, this project can run on any board with an ESP32S3 and at least a 320x480 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
+> Currently, this project can run on any board with an ESP32S3 or ESP32P4, PSRAM and at least a 320x240 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
 > Any help or contribution is always welcome
 
 
@@ -173,7 +173,27 @@ See **hal.hpp** for pinouts configuration
 
 ## SD Card File Structure
 
-IceNav reads every map, route, track and waypoint from the SD card. The [SD Card File Structure](docs/sd-card-file-structure.md) document describes the folder layout of each data type — rendered tiles, vectorized maps, A* routes, GPX tracks and waypoints — and how to generate the map and route files.
+IceNav reads every map, route, track and waypoint from the SD card. The [SD Card File Structure](docs/sd-card-file-structure.md) document describes the folder layout of each data type — rendered tiles, vectorized maps, PMTiles basemaps, A* routes, GPX tracks and waypoints — and how to generate the map and route files.
+
+## PMTiles Extracts
+
+IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of [Protomaps](https://protomaps.com/) basemaps, one archive per zoom level, with no conversion on a computer. The [tools/pmtiles-extract.py](tools/pmtiles-extract.py) script builds them: it computes the tile block around your area with the same grid the map uses, so the extract always covers the screen plus a ring of pan room, and calls the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI once per zoom level.
+
+```bash
+# once: the extracting CLI, from the Go toolchain or the release binaries
+go install github.com/protomaps/go-pmtiles/pmtiles@latest
+mv ~/go/bin/pmtiles ~/bin/
+
+# dry run: prints the grid, the source of the day and one command per zoom
+python3 tools/pmtiles-extract.py --bbox=0.15,40.52,3.34,42.87 --screen=800
+
+# extract zooms 6 to 15 into ./pmtiles
+python3 tools/pmtiles-extract.py --pmtiles ~/bin/pmtiles --outdir pmtiles --run
+```
+
+`--bbox` is `min_lon,min_lat,max_lon,max_lat` and `--screen` the largest screen dimension, which decides the grid (3×3 on a 320×480 S3, 5×5 on a 480×800 P4); `--zooms` takes `6-15` or `6,7,9-11`, `--center` moves the tile the map boots at, and without `--run` nothing is downloaded. The source is the daily build `build.protomaps.com/YYYYMMDD.pmtiles` with the previous two days as fallback, and `--date`, `--src` or the `PMTILES` environment variable pin one day, a mirror or a local file. The basemap builds stop at zoom 15.
+
+Copy the contents of the output folder to the SD card as `PMTILES` and choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot. Decoding needs at least **8 MB of PSRAM**: the feature arena and the tile scratch of the densest zooms do not fit in less. Reference size for a region the size of Catalonia, zooms 6 to 15: 411.2 MB, the largest archive 192.3 MB.
 
 ## Mass Copy Script for Map Tiles
 
@@ -223,14 +243,11 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 > After this, load the icons and assets with:
 > 
 > ```bash
-> pio run --target uploadfs
+> pio run -e environment --target uploadfs
 > ```
 
 > [!TIP]
 > Optional, firmware upgrade is possible from SD Card, please see [PR #259](https://github.com/jgauchia/IceNav-v3/pull/259) for detailed instructions
-
-> [!TIP]
-> Optional, for map debugging with specific coordinates, or when you are in indoors, you are able to set the defaults coordinates, on two ways:
 
 ### Via Docker
 
@@ -250,7 +267,7 @@ Then, for build the project or default firmware, you only needs to run the next 
 ./docker_build run -e TDECK_ESP32S3
 ```
 
-For build and upload to your device you should specific the port, for instance:
+For build and upload to your device you should specify the port, for instance:
 
 ```bash
 PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
@@ -258,10 +275,12 @@ PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
 
 After build and upload. If you want, you can remove the hidden directories `.platformio` and `.cache` for free space in your disk.
 
-## Using the builtin CLI
+## Default coordinates
+
+Optionally, for map debugging at a specific position, or when you are indoors, you can set the default coordinates in two ways.
 
 >
-> Using the next commands to set your default coordinates, for instance:
+> **Using the builtin CLI**, for instance:
 >
 > ```bash
 > klist
@@ -269,7 +288,7 @@ After build and upload. If you want, you can remove the hidden directories `.pla
 > kset defLON 13.4049
 > ```
 > 
-> **Using enviroment variables**:
+> **Using environment variables**:
 >
 > Export your coordinates before to build and upload, for instance:
 > 
@@ -320,6 +339,8 @@ scshot:         screenshot to SD or sending a PC
 webfile:        enable/disable Web file server
 wipe:           wipe preferences to factory default
 ```
+
+The map type is a user preference, not a command: `kset mapType 0` for PNG tiles, `1` for the `NAVMAP/Z{zoom}.nav` vector packs and `2` for the `PMTILES/Z{zoom}.pmtiles` archives, applied on the next reboot. If that type is not on the SD card, the first one found is used and saved. `vectMap` and `pmtiles` are still written for older firmware, but `mapType` is the key that is read.
 
 For more details about these commands, see [CLI documentation](docs/cli.md).
 

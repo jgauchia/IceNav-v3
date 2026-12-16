@@ -11,8 +11,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-static const char* TAG = "SETTINGS";
-
 MAP mapSet;
 NAVIGATION navSet;
 
@@ -52,7 +50,6 @@ uint16_t sunPosY        = 0;    /**< Sunrise/sunset widget position Y */
 bool     enableWeb      = true; /**< Enable or disable web file server */
 bool     showMapToolBar = false;/**< Show Map Toolbar */
 int8_t   tempOffset     = 0;    /**< BME Temperature offset */
-bool     calculateDST   = false;/**< Daylight Saving Time calculation flag */
 bool     nmeaDebugTileEnabled = false; /**< Show the NMEA debug tile */
 
 
@@ -60,7 +57,111 @@ extern Battery battery;
 #ifdef ENABLE_COMPASS
     extern Compass compass;
 #endif
-extern Gps gps;
+
+/**
+ * @brief Read the stored map type.
+ *
+ * @details Without a valid mapType key, the type comes from the legacy vectMap/pmtiles keys.
+ *
+ * @param valid Set to true when a valid mapType key was read.
+ * @return Stored map type.
+ */
+static MapKind storedMapKind(bool &valid)
+{
+    valid = false;
+    if (cfg.isKey(CONFKEYS::KMAP_TYPE))
+    {
+        uint32_t stored = cfg.getUInt(PKEYS::KMAP_TYPE, 0);
+        if (stored < MAP_KIND_COUNT)
+        {
+            valid = true;
+            return (MapKind)stored;
+        }
+    }
+    if (!cfg.getBool(PKEYS::KMAP_VECTOR, false))
+        return MapKind::Png;
+    return cfg.getBool(PKEYS::KMAP_PMTILES, false) ? MapKind::Pmtiles : MapKind::Vector;
+}
+
+/**
+ * @brief Save the map type in mapType and in the legacy vectMap/pmtiles keys.
+ *
+ * @param kind Map type to save.
+ */
+void saveMapKind(MapKind kind)
+{
+    cfg.saveUInt(PKEYS::KMAP_TYPE, (uint8_t)kind);
+    cfg.saveBool(PKEYS::KMAP_VECTOR, kind != MapKind::Png);
+    cfg.saveBool(PKEYS::KMAP_PMTILES, kind == MapKind::Pmtiles);
+}
+
+/**
+ * @brief Map type in use, from the vectorMap and pmtilesMap flags.
+ *
+ * @return Active map type.
+ */
+MapKind activeMapKind()
+{
+    if (!mapSet.vectorMap)
+        return MapKind::Png;
+    return mapSet.pmtilesMap ? MapKind::Pmtiles : MapKind::Vector;
+}
+
+/**
+ * @brief Step one zoom level up or down, skipping the levels the active map type lacks.
+ *
+ * @details Without that map type on the SD card it steps by one inside minZoom-maxZoom.
+ *
+ * @param level Current zoom level.
+ * @param up True to zoom in, false to zoom out.
+ * @return New zoom level, or the same one at the limit.
+ */
+uint8_t stepMapZoom(uint8_t level, bool up)
+{
+    MapKind kind = activeMapKind();
+    if (isMapKindAvailable(kind))
+        return up ? nextZoomOf(kind, level) : prevZoomOf(kind, level);
+    if (up)
+        return level < maxZoom ? level + 1 : level;
+    return level > minZoom ? level - 1 : level;
+}
+
+/**
+ * @brief Pick the map type and zoom range from the maps on the SD card.
+ *
+ * @details A stored type or default zoom missing on the SD card is replaced and saved. Without any map the
+ *          stored values are kept and the range stays 6-17.
+ */
+static void loadMapKindAndZoom()
+{
+    scanMapCatalog();
+    bool kindValid = false;
+    MapKind kind = storedMapKind(kindValid);
+    bool anyMap = hasAnyMapKind();
+    if (anyMap && !isMapKindAvailable(kind))
+    {
+        kind = firstAvailableMapKind();
+        kindValid = false;
+    }
+    if (anyMap && !kindValid)
+        saveMapKind(kind);
+    mapSet.vectorMap = kind != MapKind::Png;
+    mapSet.pmtilesMap = kind == MapKind::Pmtiles;
+
+    minZoom = 6;
+    maxZoom = 17;
+    defaultZoom = cfg.getUInt(PKEYS::KDEF_ZOOM, defZoom);
+    uint8_t storedZoom = defaultZoom;
+    if (anyMap)
+    {
+        minZoom = minZoomOf(kind);
+        maxZoom = maxZoomOf(kind);
+        defaultZoom = fitZoomOf(kind, storedZoom);
+        if (defaultZoom != storedZoom)
+            cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
+    }
+    zoom = defaultZoom;
+}
 
 /**
  * @brief Load stored preferences
@@ -82,7 +183,6 @@ void loadPreferences()
     mapSet.showMapCompass = cfg.getBool(PKEYS::KMAP_COMPASS, true);
     mapSet.compassRotation = cfg.getBool(PKEYS::KMAP_COMP_ROT, true);
     mapSet.showMapSpeed = cfg.getBool(PKEYS::KMAP_SPEED, true);
-    mapSet.vectorMap = cfg.getBool(PKEYS::KMAP_VECTOR, false);
     mapSet.showMapScale = cfg.getBool(PKEYS::KMAP_SCALE, true);
     mapSet.showClimb = cfg.getBool(PKEYS::KMAP_CLIMB, false);
     mapSet.map3D = cfg.getBool(PKEYS::KMAP_3D, false);
@@ -101,10 +201,7 @@ void loadPreferences()
     sunPosX = cfg.getInt(PKEYS::KSUN_X, 170);
     sunPosY = cfg.getInt(PKEYS::KSUN_Y, TFT_HEIGHT - (170 * scale));
     defBright = cfg.getUInt(PKEYS::KDEF_BRIGT, 254);
-    minZoom = 6;
-    maxZoom = 17;
-    defaultZoom = cfg.getUInt(PKEYS::KDEF_ZOOM, defZoom);
-    zoom = defaultZoom;
+    loadMapKindAndZoom();
     GPS_TX = cfg.getUInt(PKEYS::KGPS_TX, GPS_TX);
     GPS_RX = cfg.getUInt(PKEYS::KGPS_RX, GPS_RX);
     enableWeb = cfg.getBool(PKEYS::KWEB_FILE, enableWeb);
@@ -127,7 +224,6 @@ void loadPreferences()
     #endif
 
     battery.setBatteryLevels(cfg.getFloat(PKEYS::KVMAX_BATT, 4.2f), cfg.getFloat(PKEYS::KVMIN_BATT, 3.6f));
-    // printSettings();
 }
 
 /**
@@ -213,8 +309,6 @@ void saveGPSUpdateRate(uint16_t gpsUpdateRate)
  */
 void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY)
 {
-    const char *strX = "X";
-    const char *strY = "Y";
     char widgetX[30];
     char widgetY[30];
     snprintf(widgetX, sizeof(widgetX), "%sX", widget);
@@ -222,28 +316,4 @@ void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY)
 
     cfg.saveInt(widgetX, posX);
     cfg.saveInt(widgetY, posY);
-}
-
-/**
- * @brief Utility to show all settings
- *
- * @details Prints all configuration keys, indicating if their values are custom or default, and displays their current values.
- */
-void printSettings()
-{
-    ESP_LOGV(TAG, "%11s \t%s \t%s", "KEYNAME", "DEFINED", "VALUE");
-    ESP_LOGV(TAG, "%11s \t%s \t%s", "=======", "=======", "=====");
-
-    for (int i = 0; i < KCOUNT; i++)
-    {
-        if (i == PKEYS::KUSER)
-            continue;
-        String key = cfg.getKey((CONFKEYS)i);
-        bool isDefined = cfg.isKey(key);
-        String defined = isDefined ? "custom " : "default";
-        String value = "";
-        if (isDefined)
-            value = cfg.getValue(key);
-        ESP_LOGV(TAG, "%11s \t%s \t%s", key.c_str(), defined.c_str(), value.c_str());
-    }
 }

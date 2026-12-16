@@ -156,9 +156,7 @@ void setup()
         loadMainScreen();
     }
     else
-    {
         resumeSatSearch();
-    }
     vTaskResume(guiTaskHandle);
     forceMapRedraw();
 }

@@ -346,6 +346,12 @@ void wcli_scshot(char *args, Stream *response)
  */
 extern const char *diagSnapshotMemory();
 
+/**
+ * @brief CLI command: print a memory snapshot and append it to DIAG.log when an SD card is mounted.
+ *
+ * @param args Command arguments (unused).
+ * @param response Output stream of the CLI.
+ */
 void wcli_mem(char *args, Stream *response)
 {
     response->print(diagSnapshotMemory());
@@ -388,7 +394,7 @@ void wcli_klist(char *args, Stream *response)
         String value = "";
         if (isDefined) 
             value = cfg.getValue(key);
-        response->printf("%11s \t%s \t%s \r\n", key, defined.c_str(), value.c_str());
+        response->printf("%11s \t%s \t%s \r\n", key.c_str(), defined.c_str(), value.c_str());
     }
 }
 
@@ -404,7 +410,7 @@ void wcli_kset(char *args, Stream *response)
     String key = operands.first();
     String v = operands.second();
     if (cfg.saveAuto(key,v))
-        response->printf("saved key %s\t: %s\r\n", key, v);
+        response->printf("saved key %s\t: %s\r\n", key.c_str(), v.c_str());
 }
 
 /**

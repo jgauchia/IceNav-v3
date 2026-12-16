@@ -21,6 +21,17 @@
 
 static const char *TAG = "LVGL";
 
+/**
+ * @brief Heading change that earns a repaint during a two-finger rotation.
+ *
+ * @details A rotated frame is composed per pixel and costs tens of milliseconds on both
+ *          boards, while the touch is read every few milliseconds: asking for a repaint on
+ *          every read queues frames faster than they can be painted and the gesture stretches
+ *          instead of turning. The angle keeps accumulating on every read, so the view still
+ *          tracks the fingers; only the repaint waits until the turn is worth one.
+ */
+static constexpr float ROTATE_REDRAW_DEGREES = 2.0f;
+
 extern void triggerMapRedraw();
 
 volatile bool twoFingerGesture = false; /**< True while two touch points are reported; suppresses single-finger scroll during pinch/rotate. */
@@ -44,6 +55,8 @@ Maps mapView;
 
 /**
  * @brief LVGL round callback for T4-S3
+ *
+ * @param event LVGL event with the area to round.
  */
 static void lvglRounderCb(lv_event_t *event)
 {
@@ -65,6 +78,7 @@ static void lvglRounderCb(lv_event_t *event)
  *
  * @details Updates the specified area of the display with the provided pixel map.
  * 			Flush callback for an LVGL display driver, and utilizes DMA for fast image transfer.
+ *          On DSI panels (DIRECT mode) only the last flush of a frame presents it, with the full frame area.
  *
  * @param disp   Pointer to the LVGL display driver.
  * @param area   Area of the display to update.
@@ -72,8 +86,24 @@ static void lvglRounderCb(lv_event_t *event)
  */
 void IRAM_ATTR displayFlush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+#ifdef PANEL_BUS_DSI
+    // DIRECT flushes every dirty area; only the last one presents the finished frame.
+    if (!lv_display_flush_is_last(disp))
+    {
+        lv_display_flush_ready(disp);
+        return;
+    }
+    DisplayArea flushArea = { 0, 0, (int32_t)lv_display_get_horizontal_resolution(disp) - 1,
+                              (int32_t)lv_display_get_vertical_resolution(disp) - 1 };
+#else
     DisplayArea flushArea = { area->x1, area->y1, area->x2, area->y2 };
+#endif
     display().flush(flushArea, reinterpret_cast<uint16_t*>(px_map));
+#ifdef PANEL_BUS_DSI
+    // The swap is still pending: LVGL waits for it in displayFlushWait() before it draws again.
+    if (static_cast<PANEL_TYPE *>(tft.getPanel())->swapPending())
+        return;
+#endif
     lv_display_flush_ready(disp);
 }
 
@@ -116,12 +146,19 @@ static bool bindDsiPanelBuffers()
     }
     const uint32_t size = (uint32_t)TFT_WIDTH * TFT_HEIGHT * lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
     if (panel->lastPresentedIndex() == 0)
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb1, (lv_color_t *)fb0, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     else
-        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display_drv, (lv_color_t *)fb0, (lv_color_t *)fb1, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     return true;
 }
 
+/**
+ * @brief Binds the LVGL draw buffers that match the rotation.
+ *
+ * @details Without rotation the panel framebuffers are used; otherwise two PSRAM buffers.
+ *
+ * @param rotation Display rotation.
+ */
 static void bindBuffersForRotation(lv_display_rotation_t rotation)
 {
     if (rotation == LV_DISPLAY_ROTATION_0)
@@ -188,8 +225,10 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
     static unsigned long lastTime = 0;
     
     // Variables for drag detection
-    static int16_t startX = -1, startY = -1;
+    static int16_t startX = -1;
+    static int16_t startY = -1;
     static bool isDrag = false;
+    static float lastRotRedrawHeading = 0.0f;
     const int DRAG_THRESHOLD = 30; // Increased threshold to 30px
 
     int count = 0;
@@ -226,6 +265,14 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
         pinchActive = false;
         prevValid = false;
         lastZoomDir = ZOOM_NONE;
+        if (twoFingerGesture && mapView.manualHeading != lastRotRedrawHeading)
+        {
+            // Whatever the threshold swallowed during the gesture lands in the last frame, so
+            // the map settles on the angle the fingers left it at.
+            lastRotRedrawHeading = mapView.manualHeading;
+            mapView.redrawMap = true;
+            triggerMapRedraw();
+        }
         rotationLocked = false;
         zoomLocked = false;
         twoFingerGesture = false;
@@ -364,8 +411,17 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
                         mapView.manualHeading -= rotDelta;
                         if (mapView.manualHeading >= 360.0f) mapView.manualHeading -= 360.0f;
                         if (mapView.manualHeading <    0.0f) mapView.manualHeading += 360.0f;
-                        mapView.redrawMap = true;
-                        triggerMapRedraw();
+                        float turned = mapView.manualHeading - lastRotRedrawHeading;
+                        if (turned < 0.0f)
+                            turned = -turned;
+                        if (turned > 180.0f)
+                            turned = 360.0f - turned;
+                        if (turned >= ROTATE_REDRAW_DEGREES)
+                        {
+                            lastRotRedrawHeading = mapView.manualHeading;
+                            mapView.redrawMap = true;
+                            triggerMapRedraw();
+                        }
                     }
                 }
                 if (!rotationLocked)
@@ -490,10 +546,9 @@ uint8_t gpioGetBut()
 #endif
 
 /**
- * @brief Apply Custom Dark theme
+ * @brief Apply the custom dark theme styles to an object.
  *
- * @param th
- * @param obj
+ * @param obj LVGL object to style.
  */
 void applyModifyTheme(lv_theme_t *th, lv_obj_t *obj)
 {
@@ -514,12 +569,9 @@ void applyModifyTheme(lv_theme_t *th, lv_obj_t *obj)
 }
 
 /**
- * @brief Apply Custom Dark theme styles to the given object.
+ * @brief Create the custom dark theme and set it on the display.
  *
- * @details Assigns custom styles to various LVGL objects (button, switch, etc.)
- *
- * @param th  Pointer to the LVGL theme (unused).
- * @param obj Pointer to the LVGL object to style.
+ * @details Initializes the shared styles and chains a child theme that applies them through applyModifyTheme().
  */
 void modifyTheme()
 {
@@ -551,8 +603,6 @@ void modifyTheme()
 
 /**
  * @brief Setting up tick task for LVGL. Increments the LVGL tick counter.
- *
- * @param arg Pointer to optional argument (unused).
  */
 void lvglTickTask(void *arg)
 {
@@ -575,6 +625,9 @@ void initLVGL()
     initSharedStyles();
 
     display_drv = lv_display_create(TFT_WIDTH, TFT_HEIGHT);
+    #ifdef PANEL_SWAPPED_RENDER
+        lv_display_set_color_format(display_drv, LV_COLOR_FORMAT_RGB565_SWAPPED);
+    #endif
     lv_display_set_flush_cb(display_drv, displayFlush);
     lv_display_set_flush_wait_cb(display_drv, displayFlushWait);
 
@@ -583,6 +636,8 @@ void initLVGL()
     #endif
     
     size_t DRAW_BUF_SIZE = 0;
+    // Bytes of one buffer pixel: lv_color_t is RGB888, not the format LVGL draws in.
+    const size_t pixelBytes = lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
     lv_color_t *drawBuf1 = nullptr;
     lv_color_t *drawBuf2 = nullptr;
 
@@ -591,43 +646,45 @@ void initLVGL()
 
         #ifdef T4_S3
             // T4_S3: Use half screen buffer to save PSRAM for the 1024x1024 map canvas
-            DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t) / 2);
+            DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * pixelBytes / 2);
         #elif defined(PANEL_BUS_DSI)
-            DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * lv_color_format_get_size(LV_COLOR_FORMAT_NATIVE);
+            DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * pixelBytes;
         #else
             if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) >= 4000000)
                 // >4Mb PSRAM
-                DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t);
+                DRAW_BUF_SIZE = TFT_WIDTH * TFT_HEIGHT * pixelBytes;
             else
                 // 2Mb PSRAM
-                DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * sizeof(lv_color_t) / 8);
+                DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT * pixelBytes / 8);
         #endif
 
         #ifdef PANEL_BUS_DSI
             if (!bindDsiPanelBuffers())
                 ESP_LOGE(TAG, "DSI: failed to bind the two panel framebuffers");
         #else
-            ESP_LOGV(TAG, "LVGL: allocating %u bytes PSRAM for draw buffers", DRAW_BUF_SIZE * 2);
+            ESP_LOGV(TAG, "LVGL: allocating %u bytes PSRAM per draw buffer", DRAW_BUF_SIZE);
             drawBuf1 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
-            drawBuf2 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
+            // A second buffer only helps while the transfer still reads the first one after flush returns.
+            #if !defined(PANEL_BUS_PARALLEL8) && !defined(PANEL_BUS_PARALLEL16) && !defined(SPI_SHARED)
+                drawBuf2 = (lv_color_t *)heap_caps_aligned_alloc(64, DRAW_BUF_SIZE, MALLOC_CAP_SPIRAM);
+            #endif
             lv_display_set_buffers(display_drv, drawBuf1, drawBuf2, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
         #endif
     #else
-        DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT / 10) * sizeof(lv_color_t);
+        DRAW_BUF_SIZE = (TFT_WIDTH * TFT_HEIGHT / 10) * pixelBytes;
         ESP_LOGV(TAG, "LVGL: allocating %u bytes SRAM for draw buffer", DRAW_BUF_SIZE);
         drawBuf1 = (lv_color_t *)heap_caps_malloc(DRAW_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         lv_display_set_buffers(display_drv, drawBuf1, NULL, DRAW_BUF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
     #endif
 
-    // DSI presentation uses full frames for direct double-buffer page flips.
+    // DSI presentation draws only the dirty areas into the full-frame buffers and page flips them.
     #ifdef PANEL_BUS_DSI
-        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_render_mode(display_drv, LV_DISPLAY_RENDER_MODE_DIRECT);
     #endif
 
     #ifdef TOUCH_INPUT
         lv_indev_t *indev_drv = lv_indev_create();
         lv_indev_set_type(indev_drv, LV_INDEV_TYPE_POINTER);
-        // lv_indev_set_long_press_time(indev_drv, 1500);
         lv_indev_set_read_cb(indev_drv, touchRead);
     #endif
 
@@ -692,17 +749,8 @@ void loadMainScreen()
         lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
     }
     isMainScreen = true;
-    isScrolled = true;
     isSearchingSat = false;
     gpxAction = WPT_NONE;
-
-    if (lv_display_get_rotation(display_drv) != LV_DISPLAY_ROTATION_0)
-    {
-#ifndef PANEL_BUS_DSI
-        display().setRotation(0);
-#endif
-        lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
-    }
 
     lv_obj_remove_flag(menuBtn,LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(optionsScrim, LV_OBJ_FLAG_HIDDEN);

@@ -104,8 +104,6 @@ static struct
  *          and updates the global GPS fix structure. Handles optional NMEA output to
  *          serial console and ensures thread-safe access using gpsMutex. The task runs
  *          on core 0 with high priority to ensure real-time GPS data processing.
- *
- * @param pvParameters Task parameters (unused in current implementation)
  */
 void gpsTask(void *pvParameters)
 {
@@ -274,8 +272,6 @@ void initGpsTask()
  *          generation. Runs on core 1 with 11KB stack size. Peak usage measured
  *          at ~33KB with screenshot (scshot); 11KB provides 25% margin. The task
  *          processes commands at 60ms intervals to maintain responsive user interaction.
- *
- * @param param Task parameters (unused in current implementation)
  */
 #ifndef DISABLE_CLI
 void cliTask(void *param) 
@@ -332,8 +328,6 @@ static int getBatteryLevel(int v)
  *          The compass is sampled at a high rate (50Hz) for UI fluidity, while
  *          the battery and BME are sampled slowly (~1.5s).
  *          Sensor readings are suspended during map scrolling to free up the I2C bus.
- *
- * @param pvParameters Task parameters (unused)
  */
 void sensorTask(void *pvParameters)
 {
@@ -384,8 +378,8 @@ void sensorTask(void *pvParameters)
             if (sensors().hasAmbient())
             {
                 AmbientData ambient;
-                sensors().readAmbient(ambient);
-                if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+                if (sensors().readAmbient(ambient) && sensorMutex != NULL &&
+                    xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
                 {
                     globalSensorData.temperature = ambient.temperature;
                     globalSensorData.pressure    = ambient.pressure;
@@ -452,8 +446,8 @@ void sensorTask(void *pvParameters)
                 float gy = 0.0f;
                 float gz = 0.0f;
                 float imuTemp = 0.0f;
-                mpu.readAll(ax, ay, az, gx, gy, gz, imuTemp);
-                if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+                if (mpu.readAll(ax, ay, az, gx, gy, gz, imuTemp) &&
+                    sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
                 {
                     globalSensorData.accelX = ax;
                     globalSensorData.accelY = ay;
@@ -490,7 +484,7 @@ void sensorTask(void *pvParameters)
 /**
  * @brief Initialize sensor processing task
  *
- * @details Creates and starts the sensor task on core 0 with 3KB stack and priority 1.
+ * @details Creates and starts the sensor task on core 0 with 4KB stack and priority 1.
  */
 void initSensorTask()
 {
@@ -503,8 +497,6 @@ void initSensorTask()
  * @details Handles the LVGL timer handler and UI refresh logic. It runs on core 1
  *          with high priority to ensure smooth user interaction. Includes adaptive
  *          sleep logic to save power when the UI is inactive or the device is stationary.
- *
- * @param pvParameters Task parameters (unused)
  */
 void guiTask(void *pvParameters)
 {
@@ -529,7 +521,7 @@ void guiTask(void *pvParameters)
 /**
  * @brief Initialize GUI management task
  *
- * @details Creates and starts the GUI task on core 1 with 9.5KB stack and priority 3.
+ * @details Creates and starts the GUI task on core 1 with 12KB stack and priority 3.
  *          This ensures that UI updates and touch events are processed with the
  *          highest application priority.
  */
@@ -544,17 +536,17 @@ extern Maps mapView;
  * @brief Applies the post-reroute UI state on the GUI thread.
  *
  * @details Scheduled with lv_async_call from navTask once a route calculation
- *          finishes: clears the rerouting flag, refreshes the navigation tile,
+ *          finishes: clears the rerouting flag, hides the climb panel until the
+ *          next position update, refreshes the navigation tile,
  *          reveals the turn-by-turn widget and refreshes the map tile. Running
  *          on the GUI thread guarantees the update is applied even when the GUI
  *          task is busy rendering a map frame, where a short mutex timeout from
  *          a background task would silently drop it.
- *
- * @param userData Unused user data pointer required by lv_async_call.
  */
 static void applyRerouteUiCb(void *userData)
 {
     lv_subject_set_int(&subject_rerouting, 0);
+    lv_subject_set_int(&subject_climb_active, 0);
     lv_obj_send_event(navTile, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
     lv_obj_send_event(mapTile, LV_EVENT_REFRESH, NULL);
@@ -566,9 +558,7 @@ static void applyRerouteUiCb(void *userData)
  * @details Handles route recalculation when rerouteRequested is set, then continuously
  *          runs turn-by-turn navigation updates at 10 Hz when a track is loaded and
  *          the vehicle is moving. Route calculation (A*) and navigation updates both
- *          run on core 1 alongside the GUI task; routeMutex protects shared track data.
- *
- * @param pvParameters Task parameters (unused)
+ *          run on core 1 alongside the GUI task; see NavContext for the track locking rule.
  */
 void navTask(void *pvParameters)
 {
@@ -647,6 +637,7 @@ void navTask(void *pvParameters)
             RouterResult res = RouterResult::NO_PATH;
             if (navCtx.wptNavActive.load() || rejoinTrack)
             {
+                const bool mapHeld = mapView.lendRouteMemory();
                 try
                 {
                     res = router.route(gpsSnap.latitude, gpsSnap.longitude,
@@ -656,6 +647,8 @@ void navTask(void *pvParameters)
                 {
                     ESP_LOGW(TAG, "Not enough PSRAM for the route; keeping the current one");
                 }
+                if (mapHeld)
+                    mapView.reclaimRouteMemory();
             }
 
             if (res == RouterResult::OK)
@@ -668,8 +661,9 @@ void navTask(void *pvParameters)
                     // climb profile over the merged path.
                     int approachLen = (int)newRoute.size() - 1;
 
-                    if (xSemaphoreTake(navCtx.routeMutex, pdMS_TO_TICKS(500)) == pdTRUE)
+                    if (xSemaphoreTake(lvgl_mutex, portMAX_DELAY) == pdTRUE)
                     {
+                        xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
                         // Re-validate the rejoin point: the GUI may have loaded
                         // another track while the route was being calculated.
                         if (navCtx.trkNavActive.load() && rejoinIdx < navCtx.trackData.size() &&
@@ -724,53 +718,61 @@ void navTask(void *pvParameters)
                             }
                         }
                         xSemaphoreGive(navCtx.routeMutex);
+                        xSemaphoreGive(lvgl_mutex);
                     }
                 }
                 else
                 {
-                    try
+                    if (xSemaphoreTake(lvgl_mutex, portMAX_DELAY) == pdTRUE)
                     {
-                        isTrackLoaded = false;
-                        navCtx.trackData.clear();
-                        navCtx.trackData.shrink_to_fit();
-                        navCtx.trackIndex.clear();
-                    }
-                    catch (const std::bad_alloc&)
-                    {
-                        ESP_LOGW(TAG, "Not enough memory while releasing the previous route");
-                    }
-
-                    if (xSemaphoreTake(navCtx.routeMutex, pdMS_TO_TICKS(500)) == pdTRUE)
-                    {
-                        try
+                        xSemaphoreTake(navCtx.routeMutex, portMAX_DELAY);
+                        // Drop the route if the GUI loaded something else while it was calculated.
+                        if (navCtx.wptNavActive.load() &&
+                            navCtx.routeDstLat == dstLat && navCtx.routeDstLon == dstLon)
                         {
-                            navCtx.trackData = std::move(newRoute);
-
-                            if (!navCtx.trackData.empty())
+                            try
                             {
-                                navCtx.trackData[0].accumDist = 0.0f;
-                                for (size_t i = 1; i < navCtx.trackData.size(); ++i)
-                                {
-                                    float d = calcDist(navCtx.trackData[i-1].lat, navCtx.trackData[i-1].lon,
-                                                       navCtx.trackData[i].lat,   navCtx.trackData[i].lon);
-                                    navCtx.trackData[i].accumDist = navCtx.trackData[i-1].accumDist + d;
-                                }
+                                isTrackLoaded = false;
+                                navCtx.trackData.clear();
+                                navCtx.trackData.shrink_to_fit();
+                                navCtx.trackIndex.clear();
+                            }
+                            catch (const std::bad_alloc&)
+                            {
+                                ESP_LOGW(TAG, "Not enough memory while releasing the previous route");
                             }
 
-                            GPXParser gpxTmp;
-                            navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(10.0f, 5, 45.0f, 3, navCtx.trackData);
-                            navCtx.navState   = NavState{};
-                            gps.resetSimulation();
-                            resetNavigationUI();
-                            isTrackLoaded = !navCtx.trackData.empty();
-                        }
-                        catch (const std::bad_alloc&)
-                        {
-                            ESP_LOGW(TAG, "Not enough memory for the new route; navigation aids cleared");
-                            navCtx.trackIndex.clear();
-                            navCtx.turnPoints.clear();
+                            try
+                            {
+                                navCtx.trackData = std::move(newRoute);
+
+                                if (!navCtx.trackData.empty())
+                                {
+                                    navCtx.trackData[0].accumDist = 0.0f;
+                                    for (size_t i = 1; i < navCtx.trackData.size(); ++i)
+                                    {
+                                        float d = calcDist(navCtx.trackData[i-1].lat, navCtx.trackData[i-1].lon,
+                                                           navCtx.trackData[i].lat,   navCtx.trackData[i].lon);
+                                        navCtx.trackData[i].accumDist = navCtx.trackData[i-1].accumDist + d;
+                                    }
+                                }
+
+                                GPXParser gpxTmp;
+                                navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(10.0f, 5, 45.0f, 3, navCtx.trackData);
+                                navCtx.navState   = NavState{};
+                                gps.resetSimulation();
+                                resetNavigationUI();
+                                isTrackLoaded = !navCtx.trackData.empty();
+                            }
+                            catch (const std::bad_alloc&)
+                            {
+                                ESP_LOGW(TAG, "Not enough memory for the new route; navigation aids cleared");
+                                navCtx.trackIndex.clear();
+                                navCtx.turnPoints.clear();
+                            }
                         }
                         xSemaphoreGive(navCtx.routeMutex);
+                        xSemaphoreGive(lvgl_mutex);
                     }
                 }
 
@@ -795,7 +797,12 @@ void navTask(void *pvParameters)
             if (navSet.simNavigation)
             {
                 float oldLat = gps.getSnapshot().latitude;
-                gps.simFakeGPS(navCtx.trackData, 40, 500);
+                if (xSemaphoreTake(navCtx.routeMutex, pdMS_TO_TICKS(100)) == pdTRUE)
+                {
+                    if (isTrackLoaded)
+                        gps.simFakeGPS(navCtx.trackData, 40, 500);
+                    xSemaphoreGive(navCtx.routeMutex);
+                }
                 Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
                 if (gpsSnap.latitude != oldLat && lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
                 {
@@ -817,10 +824,10 @@ void navTask(void *pvParameters)
                     if (lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(50)) == pdTRUE)
                     {
                         applyProfileNavParams(navConfig);
-                        updateNavigation(navSnap.latitude, navSnap.longitude,
-                                         navSnap.heading,  navSnap.speed,
-                                         navCtx.trackData, navCtx.turnPoints, navCtx.navState,
-                                         20, 200, navConfig);
+                        if (isTrackLoaded)
+                            updateNavigation(navSnap.latitude, navSnap.longitude,
+                                             navCtx.trackData, navCtx.turnPoints, navCtx.navState,
+                                             20, 200, navConfig);
                         xSemaphoreGive(lvgl_mutex);
 
                         // Auto-reroute on sustained off-track: travelled distance
@@ -875,7 +882,7 @@ void navTask(void *pvParameters)
 /**
  * @brief Initialize navigation task
  *
- * @details Creates and starts the nav task on core 1 with 3KB stack and priority 1.
+ * @details Creates and starts the nav task on core 1 with 6KB stack and priority 2.
  */
 void initNavTask()
 {

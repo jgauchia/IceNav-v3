@@ -7,6 +7,7 @@
  */
 
 #include "mapSettingsScr.hpp"
+#include <cstring>
 
 lv_obj_t *mapSettingsScreen; /**< Map Settings Screen. */
 
@@ -17,6 +18,86 @@ extern lv_obj_t *scaleWidget;
 extern lv_obj_t *zoomLabel;
 
 extern Maps mapView;
+
+static MapKind listedKinds[MAP_KIND_COUNT]; /**< Map type shown at each dropdown position */
+static uint8_t listedCount = 0;             /**< Map types shown in the dropdown */
+
+/**
+ * @brief Fill the map type dropdown with the map types found on the SD card.
+ *
+ * @details Without any map type it shows a disabled "NO MAP" entry.
+ */
+static void fillMapTypeList()
+{
+    char options[32] = "";
+    uint16_t selected = 0;
+    MapKind active = activeMapKind();
+    listedCount = 0;
+    for (uint8_t kind = 0; kind < MAP_KIND_COUNT; kind++)
+    {
+        if (!isMapKindAvailable((MapKind)kind))
+            continue;
+        if ((MapKind)kind == active)
+            selected = listedCount;
+        if (listedCount > 0)
+            strlcat(options, "\n", sizeof(options));
+        strlcat(options, mapKindName((MapKind)kind), sizeof(options));
+        listedKinds[listedCount] = (MapKind)kind;
+        listedCount++;
+    }
+
+    if (listedCount == 0)
+    {
+        lv_dropdown_set_options(mapType, "NO MAP");
+        lv_obj_add_state(mapType, LV_STATE_DISABLED);
+        return;
+    }
+    lv_dropdown_set_options(mapType, options);
+    lv_dropdown_set_selected(mapType, selected);
+    lv_obj_remove_state(mapType, LV_STATE_DISABLED);
+}
+
+/**
+ * @brief Enable or disable the default zoom buttons and spinbox.
+ *
+ * @param enabled True to enable them, false to disable them.
+ */
+static void setZoomControlsEnabled(bool enabled)
+{
+    lv_obj_t *controls[] = {zoomBtnUp, zoomLevel, zoomBtnDown};
+    for (lv_obj_t *control : controls)
+    {
+        if (enabled)
+            lv_obj_remove_state(control, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(control, LV_STATE_DISABLED);
+    }
+}
+
+/**
+ * @brief Rescan the SD card and update the map type list and the default zoom range.
+ *
+ * @details Without any map type the default zoom controls are disabled.
+ */
+void refreshMapSettingsScr()
+{
+    scanMapCatalog();
+    fillMapTypeList();
+    setZoomControlsEnabled(listedCount > 0);
+    MapKind kind = activeMapKind();
+    if (!isMapKindAvailable(kind))
+        return;
+    minZoom = minZoomOf(kind);
+    maxZoom = maxZoomOf(kind);
+    uint8_t fitted = fitZoomOf(kind, defaultZoom);
+    if (fitted != defaultZoom)
+    {
+        defaultZoom = fitted;
+        cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
+    }
+    lv_spinbox_set_range(zoomLevel, minZoom, maxZoom);
+    lv_spinbox_set_value(zoomLevel, defaultZoom);
+}
 
 /**
  * @brief Handles events for map settings UI elements, updating configuration, UI visibility, and persistent storage as needed.
@@ -32,7 +113,7 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (needReboot)
         {
-            cfg.saveBool(PKEYS::KMAP_VECTOR, mapSet.vectorMap);
+            saveMapKind(activeMapKind());
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
             lv_obj_delete(mapSettingsScreen);
             showRestartScr();
@@ -45,8 +126,8 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_LONG_PRESSED_REPEAT)
         {
-            lv_spinbox_increment(zoomLevel);
-            defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+            defaultZoom = stepMapZoom(defaultZoom, true);
+            lv_spinbox_set_value(zoomLevel, defaultZoom);
             zoom = defaultZoom;
             lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
@@ -57,8 +138,8 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_LONG_PRESSED_REPEAT)
         {
-            lv_spinbox_decrement(zoomLevel);
-            defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+            defaultZoom = stepMapZoom(defaultZoom, false);
+            lv_spinbox_set_value(zoomLevel, defaultZoom);
             zoom = defaultZoom;
             lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
@@ -67,11 +148,16 @@ static void mapSettingsEvents(lv_event_t *event)
 
     if (obj == mapType)
     {
-        mapSet.vectorMap = lv_dropdown_get_selected(obj) == 1;
-        minZoom = 6;
-        maxZoom = 17;
+        MapKind kind = listedKinds[lv_dropdown_get_selected(obj)];
+        mapSet.vectorMap = kind != MapKind::Png;
+        mapSet.pmtilesMap = kind == MapKind::Pmtiles;
+        saveMapKind(kind);
+        minZoom = minZoomOf(kind);
+        maxZoom = maxZoomOf(kind);
+        defaultZoom = fitZoomOf(kind, defaultZoom);
+        cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
         lv_spinbox_set_range(zoomLevel, minZoom, maxZoom);
-        defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+        lv_spinbox_set_value(zoomLevel, defaultZoom);
         zoom = defaultZoom;
         lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
         needReboot = true;
@@ -134,6 +220,7 @@ static void mapSettingsEvents(lv_event_t *event)
         mapView.updateMap();
     }
 
+
     if (obj == mapType)
     {
         if (mapSet.vectorMap)
@@ -161,8 +248,7 @@ void createMapSettingsScr()
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
     lv_obj_set_style_text_font(list, fontOptions, 0);
     mapType = lv_dropdown_create(list);
-    lv_dropdown_set_options(mapType, "PNG\nVECTOR");
-    lv_dropdown_set_selected(mapType, mapSet.vectorMap ? 1 : 0);
+    fillMapTypeList();
     lv_obj_t *item = lv_dropdown_get_list(mapType);
     lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_align_to(mapType, list, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -304,4 +390,5 @@ void createMapSettingsScr()
     lv_obj_center(label);
     lv_obj_align(btnBack, LV_ALIGN_BOTTOM_MID, 0, -10);
     lv_obj_add_event_cb(btnBack, mapSettingsEvents, LV_EVENT_CLICKED, NULL);
+    setZoomControlsEnabled(listedCount > 0);
 }

@@ -26,10 +26,4 @@
  */
 using MapCanvas = TFT_eSprite;
 
-/**
- * @brief Parent device a MapCanvas is attached to.
- *
- * @details Lets the map renderer create canvases without referencing the
- *          board-specific global display object. Each backend supplies its own.
- */
 LovyanGFX *mapCanvasParent();

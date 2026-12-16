@@ -10,4 +10,4 @@
 #include "routeReader.hpp"
 #include "globalGpxDef.h"
 
-TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst_node, float maxSpeedKmh = 130.0f);
+TrackVector astarRoute(const RouteReader& graph, uint32_t srcNode, uint32_t dstNode, float maxSpeedKmh = 130.0f);

@@ -53,8 +53,6 @@ class GPXParser
 
         template <typename T>
         bool editTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& oldValue, const T& newValue);
-        template <typename T>
-        bool insertTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& value);
 
         static std::map<std::string, std::vector<std::string>> getTagElementList(const char* tag, const char* element, const std::string& folderPath);
         bool deleteTagByName(const char* tag, const char* name);
@@ -69,17 +67,8 @@ class GPXParser
         bool loadTrackImpl(TrackVector& trackData);
 };
 
-/**
-* @brief Rebuilds the spatial segment index of a track vector into navCtx.trackIndex.
-*
-* @details Splits the track into fixed-size segments with padded bounding boxes
-*          for the hierarchical global search in findClosestTrackPoint. Must be
-*          called again whenever the point vector is rebuilt (approach route
-*          prepended, rejoin route merged), since every point index shifts.
-*
-* @param trackData Vector of track points to index.
-*/
 void buildTrackIndex(TrackVector& trackData);
+void releaseWaypoint(wayPoint& wp);
 
 /**
 * @brief Edit a tag, attribute, or element in the GPX file.
@@ -109,7 +98,8 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         return false;
     }
     
-    std::ostringstream oldValueStream, newValueStream;
+    std::ostringstream oldValueStream;
+    std::ostringstream newValueStream;
     oldValueStream << oldValue;
     newValueStream << newValue;
     std::string oldValueStr = oldValueStream.str();
@@ -135,7 +125,7 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         else if (element)
         {
             tinyxml2::XMLElement* childElement = tagElement->FirstChildElement(element);
-            if (childElement && childElement->GetText() && oldValueStr == childElement->GetText())
+            if (childElement && oldValueStr == (childElement->GetText() ? childElement->GetText() : ""))
             {
                 childElement->SetText(newValueStr.c_str());
                 result = doc.SaveFile(filePath.c_str());
@@ -152,71 +142,4 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
     ESP_LOGE(TAGGPX, "Attribute/Element '%s' with value '%s' not found for tag '%s' in file: %s",
             attribute ? attribute : element, oldValueStr.c_str(), tag, filePath.c_str());
     return false;
-}
- 
-/**
-* @brief Insert a tag, attribute, or element in the GPX file.
-* 
-* @param tag XML tag name.
-* @param attribute XML attribute name (can be nullptr).
-* @param element XML element name (can be nullptr).
-* @param value Value to insert.
-* @return true if the insert was successful, false otherwise.
-*/
-template <typename T>
-bool GPXParser::insertTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& value)
-{
-    tinyxml2::XMLDocument doc;
-    tinyxml2::XMLError result = doc.LoadFile(filePath.c_str());
-    if (result != tinyxml2::XML_SUCCESS)
-    {
-        ESP_LOGE(TAGGPX, "Failed to load file: %s", filePath.c_str());
-        return false;
-    }
-
-    tinyxml2::XMLElement* root = doc.RootElement();
-    if (!root)
-    {
-        ESP_LOGE(TAGGPX, "Failed to get root element in file: %s", filePath.c_str());
-        return false;
-    }
-
-    tinyxml2::XMLElement* tagElement = root->FirstChildElement(tag);
-    if (!tagElement)
-    {
-        ESP_LOGE(TAGGPX, "Tag '%s' not found in file: %s", tag, filePath.c_str());
-        return false;
-    }
-
-    std::ostringstream valueStream;
-    valueStream << value;
-    std::string valueStr = valueStream.str();
-
-    if (attribute)
-        tagElement->SetAttribute(attribute, valueStr.c_str());
-    else if (element)
-    {
-        tinyxml2::XMLElement* childElement = tagElement->FirstChildElement(element);
-        if (!childElement)
-        {
-            childElement = doc.NewElement(element);
-            if (!childElement)
-            {
-                ESP_LOGE(TAGGPX, "Failed to create new element '%s'", element);
-                return false;
-            }
-            tagElement->InsertEndChild(childElement);
-        }
-        childElement->SetText(valueStr.c_str());
-    }
-
-    result = doc.SaveFile(filePath.c_str());
-    if (result != tinyxml2::XML_SUCCESS)
-    {
-        ESP_LOGE(TAGGPX, "Failed to save file after inserting attribute/element: %s", filePath.c_str());
-        return false;
-    }
-
-    ESP_LOGI(TAGGPX, "Successfully inserted attribute/element '%s' into tag '%s'", attribute ? attribute : element, tag);
-    return true; 
 }

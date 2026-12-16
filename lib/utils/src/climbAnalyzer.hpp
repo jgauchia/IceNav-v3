@@ -38,7 +38,7 @@ public:
     const std::vector<ClimbSegment>& segments() const { return detectedSegments; }
     void clear();
 
-    void updatePosition(float lat, float lon, bool simMode, int simIndex, const TrackVector& track);
+    void updatePosition(float lat, float lon, const TrackVector& track);
 
 private:
     std::vector<ClimbSegment> detectedSegments;

@@ -17,7 +17,6 @@
 #include "esp_system.h"
 
 static const char* WEB_TAG = "WebServer";
-static const char* hostname = "icenav";
 
 // Global state
 static std::string oldDir = "";
