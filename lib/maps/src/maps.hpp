@@ -152,10 +152,11 @@ private:
     void growMvtScratch(size_t bytes);
     bool ensureMvtArena();
     void releaseMvtBuffers();
-    void releaseMvtMemory();
+    void releaseMvtMemory(bool keepArena = false);
     bool reserveMvtArenaBlock();
     bool takeMvtArenaBlock();
     void resetMvtArena();
+    void shiftMvtCells(int32_t dx, int32_t dy, uint32_t keepCells);
     void decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom);
 
 public:

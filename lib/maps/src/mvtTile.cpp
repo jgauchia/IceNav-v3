@@ -561,9 +561,72 @@ void Maps::resetMvtArena()
 }
 
 /**
- * @brief Release the MVT working buffers at the end of a pass.
+ * @brief Keep the 3D cells that stay in the grid after its origin moves and drop the rest.
+ *
+ * @details Payloads slide to the start of the arena in pool order, so a write never passes a read and no
+ *          block is added.
+ *
+ * @param dx        Columns the grid origin moved.
+ * @param dy        Rows the grid origin moved.
+ * @param keepCells Cells to keep, as bits of the new grid.
  */
-void Maps::releaseMvtMemory()
+void Maps::shiftMvtCells(int32_t dx, int32_t dy, uint32_t keepCells)
+{
+    const int16_t shiftX = (int16_t)(dx * mapTileSize);
+    const int16_t shiftY = (int16_t)(dy * mapTileSize);
+    resetMvtArena();
+
+    size_t kept = 0;
+    for (size_t i = 0; i < featurePool.size(); i++)
+    {
+        FeatureRef feat = featurePool[i];
+        const int32_t cellX = feat.tileOffsetX / mapTileSize - dx;
+        const int32_t cellY = feat.tileOffsetY / mapTileSize - dy;
+        if (cellX < 0 || cellY < 0 || cellX >= tilesGrid || cellY >= tilesGrid)
+            continue;
+        if ((keepCells & (1u << (cellY * tilesGrid + cellX))) == 0)
+            continue;
+
+        bool fits = true;
+        while (fits && mvtArenaUsed + feat.payloadSize > mvtArenaSize)
+            fits = takeMvtArenaBlock();
+        if (!fits)
+            continue;
+
+        uint8_t* dest = mvtArena + mvtArenaUsed;
+        memmove(dest, feat.ptr, feat.payloadSize);
+        mvtArenaUsed += feat.payloadSize;
+        feat.ptr = dest;
+        feat.tileOffsetX = (int16_t)(feat.tileOffsetX - shiftX);
+        feat.tileOffsetY = (int16_t)(feat.tileOffsetY - shiftY);
+        featurePool[kept] = feat;
+        kept++;
+    }
+    featurePool.resize(kept);
+
+    // MVT emits no casing, so priority and kind rebuild each layer in its old order.
+    for (int i = 0; i < 16; i++)
+    {
+        layers[i].clear();
+        layersCasing[i].clear();
+        layersText[i].clear();
+    }
+    for (size_t i = 0; i < kept; i++)
+    {
+        const FeatureRef& feat = featurePool[i];
+        if (feat.geomType == NavGeomType::Text)
+            layersText[feat.priority].push_back((uint16_t)i);
+        else
+            layers[feat.priority].push_back((uint16_t)i);
+    }
+}
+
+/**
+ * @brief Release the MVT working buffers at the end of a pass.
+ *
+ * @param keepArena Keeps the arena blocks and their cursor, which the 3D layers still point into.
+ */
+void Maps::releaseMvtMemory(bool keepArena)
 {
     // Blocks are only taken as the pass needs them, so the peak is the last one.
     if (mvtBlockCount > 0 && mvtBlockIndex > 0)
@@ -580,18 +643,21 @@ void Maps::releaseMvtMemory()
                  (unsigned)total, (unsigned)mvtBlockCount);
     }
 
-    for (uint8_t block = 0; block < MVT_ARENA_BLOCK_COUNT; block++)
+    if (!keepArena)
     {
-        if (mvtBlocks[block])
-            heap_caps_free(mvtBlocks[block]);
-        mvtBlocks[block] = nullptr;
-        mvtBlockBytes[block] = 0;
+        for (uint8_t block = 0; block < MVT_ARENA_BLOCK_COUNT; block++)
+        {
+            if (mvtBlocks[block])
+                heap_caps_free(mvtBlocks[block]);
+            mvtBlocks[block] = nullptr;
+            mvtBlockBytes[block] = 0;
+        }
+        mvtBlockCount = 0;
+        mvtBlockIndex = 0;
+        mvtArena = nullptr;
+        mvtArenaSize = 0;
+        mvtArenaUsed = 0;
     }
-    mvtBlockCount = 0;
-    mvtBlockIndex = 0;
-    mvtArena = nullptr;
-    mvtArenaSize = 0;
-    mvtArenaUsed = 0;
 
     if (mvtTileBuffer)
         heap_caps_free(mvtTileBuffer);
