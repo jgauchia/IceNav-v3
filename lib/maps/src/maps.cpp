@@ -1450,11 +1450,15 @@ void Maps::reclaimRouteMemory()
 /**
  * @brief Releases the backend memory and closes the pass timing.
  *
+ * @details While the 3D view follows, the MVT arena that holds its cells is kept for the next frame.
+ *
  * @param passStartUs Timestamp taken before the first tile was painted.
  */
 void Maps::closeVectorPass(int64_t passStartUs)
 {
-    if (mvtBackend)
+    if (mvtBackend && use3DCache && followGps && decoded3DCells != 0)
+        releaseMvtMemory(true);
+    else if (mvtBackend)
     {
         releaseMvtBuffers();
         decoded3DCells = 0;
@@ -3572,10 +3576,14 @@ void Maps::apply3DPerspective(uint16_t heading)
     const int32_t tlY = (int32_t)mapTlY;
 
     const uint8_t* cell[TILE_POOL_MAX_SLOTS] = {};
-    if (!p3dCellTableMatches(tlX, tlY) || !p3dCellTableHoldsKeys())
-        build3DCellTable(tlX, tlY);
-    for (int i = 0; i < tilesGrid * tilesGrid; i++)
-        cell[i] = p3dCellPtr[i];
+    // The MVT terrain reads no cell: filling the table would paint 2D tiles and wipe the decoded 3D cells.
+    if (!(vectorBackendOpen && mvtBackend))
+    {
+        if (!p3dCellTableMatches(tlX, tlY) || !p3dCellTableHoldsKeys())
+            build3DCellTable(tlX, tlY);
+        for (int i = 0; i < tilesGrid * tilesGrid; i++)
+            cell[i] = p3dCellPtr[i];
+    }
 
     const int gpsTileX = (int)navArrowPosition.posX;
     const int gpsTileY = (int)navArrowPosition.posY;
@@ -5851,8 +5859,10 @@ void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t pap
  * @brief Draws the pseudo-3D terrain from the geometry of the native pack.
  *
  * @details Tiles that reach the viewport decode into the shared layers; a tile the pack lacks stays sky.
- *          On the MVT backend each tile is inflated and decoded into the arena, which closeVectorPass() releases.
- *          The layers are reused while the grid origin and the zoom hold. Called under mapMutex.
+ *          On the MVT backend each tile is inflated and decoded into the arena, which closeVectorPass() keeps
+ *          while the 3D view follows.
+ *          The layers are reused while the grid origin and the zoom hold; on MVT a cell coming into view is
+ *          added alone, and a new origin keeps the cells still in view. Called under mapMutex.
  *
  * @param view Mapping of the pass.
  * @param tlX  Tile column of the grid origin.
@@ -5874,9 +5884,43 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         }
     }
 
-    const bool reuse = decoded3DCells != 0 && (wanted & ~decoded3DCells) == 0 &&
-                       tlX == decoded3DTlX && tlY == decoded3DTlY && zoomLevel == decoded3DZoom;
-    if (!reuse)
+    // Crossing into the next tile keeps the cells still in view: re-decoding them was most of the crossing.
+    if (mvtBackend && decoded3DCells != 0 && zoomLevel == decoded3DZoom &&
+        (tlX != decoded3DTlX || tlY != decoded3DTlY))
+    {
+        const int32_t dx = tlX - decoded3DTlX;
+        const int32_t dy = tlY - decoded3DTlY;
+        uint32_t keepCells = 0;
+        for (int gy = 0; gy < tilesGrid; gy++)
+        {
+            for (int gx = 0; gx < tilesGrid; gx++)
+            {
+                const uint32_t bit = 1u << (gy * tilesGrid + gx);
+                const int32_t oldX = gx + dx;
+                const int32_t oldY = gy + dy;
+                if ((wanted & bit) == 0 || oldX < 0 || oldY < 0 || oldX >= tilesGrid || oldY >= tilesGrid)
+                    continue;
+                if (decoded3DCells & (1u << (oldY * tilesGrid + oldX)))
+                    keepCells |= bit;
+            }
+        }
+        if (keepCells != 0)
+        {
+            shiftMvtCells(dx, dy, keepCells);
+            decoded3DCells = keepCells;
+            decoded3DTlX = tlX;
+            decoded3DTlY = tlY;
+        }
+    }
+
+    const bool sameGrid = decoded3DCells != 0 && tlX == decoded3DTlX && tlY == decoded3DTlY &&
+                          zoomLevel == decoded3DZoom;
+    const bool reuse = sameGrid && (wanted & ~decoded3DCells) == 0;
+    // A cell turning into view adds only itself: re-decoding the grid costs one inflate per cell.
+    const bool append = mvtBackend && sameGrid && !reuse;
+    const uint32_t decodeCells = append ? (wanted & ~decoded3DCells) : wanted;
+
+    if (!reuse && !append)
     {
         decoded3DCells = 0;
         featurePool.clear();
@@ -5905,7 +5949,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         for (int gx = 0; gx < tilesGrid; gx++)
         {
             const uint32_t bit = 1u << (gy * tilesGrid + gx);
-            if ((wanted & bit) == 0)
+            if ((decodeCells & bit) == 0)
                 continue;
 
             const int16_t originX = (int16_t)(gx * mapTileSize);
@@ -5935,7 +5979,15 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         }
     }
 
-    if (!reuse && !missing)
+    if (mvtBackend && !reuse)
+    {
+        // A missing tile is retried alone on the next frame instead of re-decoding the grid.
+        decoded3DCells |= decodeCells & ~missingBits;
+        decoded3DTlX = tlX;
+        decoded3DTlY = tlY;
+        decoded3DZoom = zoomLevel;
+    }
+    else if (!reuse && !missing)
     {
         decoded3DCells = wanted;
         decoded3DTlX = tlX;
@@ -5965,7 +6017,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         rectCount++;
     }
     // The rectangles come from every decoded tile, which on reuse are more than the ones wanted now.
-    const uint32_t groundCells = reuse ? decoded3DCells : (wanted & ~missingBits);
+    const uint32_t groundCells = (reuse || mvtBackend) ? decoded3DCells : (wanted & ~missingBits);
     const bool groundFromRect = rectCount > 0 && rectSameColor &&
                                 rectCount == (uint32_t)__builtin_popcount(groundCells);
     const uint16_t groundColor = groundFromRect ? rectColor : mapFillColor;
