@@ -17,6 +17,7 @@
 
 #include "mapVars.h"
 #include "storage.hpp"
+#include "tileWorker.hpp"
 #include "varint.hpp"
 
 extern Storage storage;
@@ -65,6 +66,21 @@ uint8_t                  PmtilesReader::activeSlot          = 0;
 bool                     PmtilesReader::activeCached        = false;
 uint32_t                 PmtilesReader::slotUseCounter      = 0;
 
+/// Free PSRAM block a read ahead leaves behind when it has to grow the compressed buffer: the inflated
+/// tile and the arena take theirs later, and an 8 MB board has no room to spare.
+static constexpr size_t READ_AHEAD_SPARE_BYTES = 768 * 1024;
+static constexpr size_t SD_SECTOR_BYTES = 512;
+
+static FILE* readAheadFile = nullptr;
+static uint64_t readAheadOffset = 0;
+static uint32_t readAheadLength = 0;
+static size_t readAheadRequest = 0;
+static volatile bool readAheadOk = false;
+static bool inflateAheadAsked = false;
+static uint8_t* inflateAheadTarget = nullptr;
+static size_t inflateAheadCapacity = 0;
+static volatile size_t inflateAheadSize = 0;
+
 /// Inflate state kept off the render task stack: its Huffman tables take about 11 KB,
 /// more than the whole task stack.
 static lgfx_tinfl_decompressor* inflateState = nullptr;
@@ -81,6 +97,22 @@ static void* allocPsramFirst(size_t bytes)
     if (!p)
         p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return p;
+}
+
+/**
+ * @brief Inflated size a gzip member announces in its last four bytes.
+ *
+ * @param data   Bytes that end where the member ends.
+ * @param length Number of bytes, four at least.
+ * @return Inflated size.
+ */
+static size_t gzipSize(const uint8_t* data, size_t length)
+{
+    const uint8_t* trailer = data + length - 4;
+    return (size_t)trailer[0]
+         | ((size_t)trailer[1] << 8)
+         | ((size_t)trailer[2] << 16)
+         | ((size_t)trailer[3] << 24);
 }
 
 /**
@@ -185,6 +217,7 @@ bool PmtilesReader::gunzip(const uint8_t* src, size_t srcLength, uint8_t* dst, s
  */
 bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<Entry>& out)
 {
+    dropReadAhead();
     if (length == 0 || length > PMTILES_DIR_BUFFER)
     {
         errorText = "directory too large";
@@ -206,10 +239,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
         size_t capacity = PMTILES_DIR_START_BUFFER;
         if (length >= 18)
         {
-            const size_t isize = (size_t)compressedBuffer[length - 4]
-                               | ((size_t)compressedBuffer[length - 3] << 8)
-                               | ((size_t)compressedBuffer[length - 2] << 16)
-                               | ((size_t)compressedBuffer[length - 1] << 24);
+            const size_t isize = gzipSize(compressedBuffer, (size_t)length);
             if (isize > 0 && isize <= PMTILES_DIR_BUFFER)
                 capacity = isize;
         }
@@ -223,7 +253,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
                 return false;
             capacity = (capacity * 2 > PMTILES_DIR_BUFFER) ? PMTILES_DIR_BUFFER : capacity * 2;
         }
-        ESP_LOGI(TAG, "directory %u B compressed, %u B inflated in a %u B buffer",
+        ESP_LOGD(TAG, "directory %u B compressed, %u B inflated in a %u B buffer",
                  (unsigned)length, (unsigned)dataLength, (unsigned)capacity);
         data = inflateBuffer;
     }
@@ -450,6 +480,7 @@ bool PmtilesReader::openPack(uint8_t zoom)
     if (opened && zoomLevel == zoom)
         return true;
 
+    dropReadAhead();
     saveActiveSlot();
 
     for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
@@ -459,7 +490,7 @@ bool PmtilesReader::openPack(uint8_t zoom)
         if (!activeCached)
             closeActivePack();
         loadActiveSlot(i);
-        ESP_LOGI(TAG, "Reuse z%u: %u root entries", (unsigned)zoom, (unsigned)rootEntries.size());
+        ESP_LOGD(TAG, "Reuse z%u: %u root entries", (unsigned)zoom, (unsigned)rootEntries.size());
         return true;
     }
 
@@ -549,7 +580,7 @@ bool PmtilesReader::openPack(uint8_t zoom)
     leafValid = false;
     zoomLevel = zoom;
     opened = true;
-    ESP_LOGI(TAG, "Open %s: z%u-%u, %u root entries", path, (unsigned)archiveMinZoom,
+    ESP_LOGD(TAG, "Open %s: z%u-%u, %u root entries", path, (unsigned)archiveMinZoom,
              (unsigned)archiveMaxZoom, (unsigned)rootEntries.size());
 
     if (rootEntries.size() <= PMTILES_ROOT_CACHE_MAX_ENTRIES)
@@ -567,6 +598,7 @@ bool PmtilesReader::openPack(uint8_t zoom)
  */
 void PmtilesReader::closePack()
 {
+    dropReadAhead();
     for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
         clearSlot(i);
 
@@ -629,14 +661,13 @@ size_t PmtilesReader::inflatedSize(uint64_t offset, uint32_t length)
     if (length < 18)
         return 0;
 
+    if (readAheadReady(offset, length))
+        return gzipSize(compressedBuffer, length);
+
     uint8_t trailer[4];
     if (storage.seekAndReadDirect(packFile, (long)(offset + length - 4), trailer, sizeof(trailer)) != sizeof(trailer))
         return 0;
-    const size_t size = (size_t)trailer[0]
-                      | ((size_t)trailer[1] << 8)
-                      | ((size_t)trailer[2] << 16)
-                      | ((size_t)trailer[3] << 24);
-    return size;
+    return gzipSize(trailer, sizeof(trailer));
 }
 
 /**
@@ -783,13 +814,19 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
     failure = Failure::Other;
     if (!opened || !out || length == 0)
         return false;
-    if (!ensureCompressedBuffer(length))
-        return false;
-    if (storage.seekAndReadDirect(packFile, (long)offset, compressedBuffer, length) != length)
+    if (!readAheadReady(offset, length))
     {
-        errorText = "tile read failed";
-        return false;
+        if (!ensureCompressedBuffer(length))
+            return false;
+        if (storage.seekAndReadDirect(packFile, (long)offset, compressedBuffer, length) != length)
+        {
+            errorText = "tile read failed";
+            return false;
+        }
     }
+    const size_t inflatedAhead = (out == inflateAheadTarget) ? inflateAheadSize : 0;
+    readAheadLength = 0;
+    inflateAheadSize = 0;
     if (tileCompression == PMTILES_COMP_NONE)
     {
         if (length > outCapacity)
@@ -802,7 +839,123 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
         outSize = length;
         return true;
     }
+
+    if (inflatedAhead > 0)
+    {
+        failure = Failure::None;
+        outSize = inflatedAhead;
+        return true;
+    }
     return gunzip(compressedBuffer, length, out, outCapacity, outSize);
+}
+
+/**
+ * @brief Reads from the SD the tile startReadAhead() asked for.
+ *
+ * @param argument Unused.
+ */
+void PmtilesReader::readAheadJob(void* argument)
+{
+    readAheadOk = storage.seekAndReadDirect(readAheadFile, (long)readAheadOffset, compressedBuffer,
+                                            readAheadRequest) >= readAheadLength;
+}
+
+/**
+ * @brief Inflates the tile the previous job read.
+ *
+ * @details A tile that does not fit, or fails, is left to readTile(), which grows the buffer or reports the reason.
+ *
+ * @param argument Unused.
+ */
+void PmtilesReader::inflateAheadJob(void* argument)
+{
+    size_t size = 0;
+    if (readAheadOk && gzipSize(compressedBuffer, readAheadLength) <= inflateAheadCapacity &&
+        !gunzip(compressedBuffer, readAheadLength, inflateAheadTarget, inflateAheadCapacity, size))
+        size = 0;
+    inflateAheadSize = size;
+}
+
+/**
+ * @brief Starts reading a tile into the compressed buffer while the caller works on the previous one.
+ *
+ * @details The previous tile has to be inflated already. Asks for whole sectors, so the end of the tile comes in
+ *          the same SD command. Does nothing when memory is short: readTile() then reads the tile itself.
+ *
+ * @param offset Absolute offset of the compressed tile.
+ * @param length Compressed length.
+ */
+void PmtilesReader::startReadAhead(uint64_t offset, uint32_t length)
+{
+    dropReadAhead();
+    if (!isOpen() || length == 0)
+        return;
+
+    const size_t skip = (size_t)(offset % SD_SECTOR_BYTES);
+    const size_t sectors = (skip + length + SD_SECTOR_BYTES - 1) / SD_SECTOR_BYTES;
+    const size_t request = sectors * SD_SECTOR_BYTES - skip;
+    if (compressedCapacity < request)
+    {
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < request * 2 + READ_AHEAD_SPARE_BYTES)
+            return;
+        if (!ensureCompressedBuffer(request))
+            return;
+    }
+
+    readAheadFile = packFile;
+    readAheadOffset = offset;
+    readAheadLength = length;
+    readAheadRequest = request;
+    readAheadOk = false;
+    inflateAheadAsked = false;
+    if (!TileWorker::post(readAheadJob, nullptr))
+        readAheadLength = 0;
+}
+
+/**
+ * @brief Inflates the tile being read ahead, once its read ends, while the caller paints.
+ *
+ * @details Does nothing without a read ahead. The caller leaves the buffer alone until the next call that takes a
+ *          tile, changes the archive or releases the buffers: all of them wait for this one.
+ *
+ * @param out         Buffer the next readTile() will ask for.
+ * @param outCapacity Capacity of that buffer.
+ */
+void PmtilesReader::startInflateAhead(uint8_t* out, size_t outCapacity)
+{
+    if (readAheadLength == 0 || inflateAheadAsked || out == nullptr || tileCompression != PMTILES_COMP_GZIP)
+        return;
+
+    inflateAheadTarget = out;
+    inflateAheadCapacity = outCapacity;
+    inflateAheadAsked = TileWorker::post(inflateAheadJob, nullptr);
+}
+
+/**
+ * @brief Waits for the work in flight and tells whether the compressed buffer holds a tile.
+ *
+ * @details For any other tile, the inflated one is forgotten too: its buffer is about to change.
+ *
+ * @param offset Absolute offset of the compressed tile.
+ * @param length Compressed length.
+ * @return True when that tile was read ahead and is in the buffer.
+ */
+bool PmtilesReader::readAheadReady(uint64_t offset, uint32_t length)
+{
+    TileWorker::wait();
+    const bool ready = length != 0 && readAheadLength == length && readAheadOffset == offset && readAheadOk;
+    if (!ready)
+        inflateAheadSize = 0;
+    return ready;
+}
+
+/**
+ * @brief Waits for the work in flight and forgets its tile, before the buffer or the archive change.
+ */
+void PmtilesReader::dropReadAhead()
+{
+    readAheadReady(0, 0);
+    readAheadLength = 0;
 }
 
 /**
@@ -820,6 +973,7 @@ bool PmtilesReader::reserveTileBuffer(size_t capacity)
 {
     if (compressedBuffer && compressedCapacity >= capacity)
         return true;
+    dropReadAhead();
     uint8_t* resized = static_cast<uint8_t*>(allocPsramFirst(capacity));
     if (!resized)
         return false;
@@ -840,6 +994,7 @@ bool PmtilesReader::ensureCompressedBuffer(size_t bytes)
 {
     if (compressedBuffer && compressedCapacity >= bytes)
         return true;
+    dropReadAhead();
     size_t capacity = bytes + (bytes / 4) + 1024;
     uint8_t* resized = static_cast<uint8_t*>(allocPsramFirst(capacity));
     if (!resized)
@@ -889,6 +1044,7 @@ bool PmtilesReader::ensureInflateBuffer(size_t bytes)
  */
 void PmtilesReader::releaseBuffers()
 {
+    dropReadAhead();
     if (compressedBuffer)
         heap_caps_free(compressedBuffer);
     compressedBuffer = nullptr;

@@ -8,6 +8,7 @@
 
 #include "maps.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "esp_heap_caps.h"
@@ -202,16 +203,44 @@ static const MvtStyleRule MVT_STYLE[] =
     {"places",     "neighbourhood",  rgb565(102, 102, 102),   0, 12, 13, MvtKind::Text},
 };
 
+/// A decoded vertex, in tile units.
+struct MvtPoint
+{
+    int32_t x;
+    int32_t y;
+};
+
+/// Position inside the geometry of a feature while its commands are read.
+struct MvtPath
+{
+    int32_t cursorX = 0;            /**< Last vertex read, in layer units. */
+    int32_t cursorY = 0;
+    int32_t lastPixelX = INT32_MIN; /**< Pixel of the last vertex kept. No vertex reaches INT32_MIN. */
+    int32_t lastPixelY = INT32_MIN;
+    uint32_t pointCount = 0;        /**< Vertices kept in mvtPoints. */
+    bool truncated = false;         /**< A vertex did not fit. */
+};
+
 /// Geometry scratch reused across features of the same pass. Kept in PSRAM: at
 /// the renderer's point ceiling it is 64 KB, too much internal SRAM on the S3.
-static std::vector<int32_t, PsramAllocator<int32_t>> mvtPointsX;
-static std::vector<int32_t, PsramAllocator<int32_t>> mvtPointsY;
+static std::vector<MvtPoint, PsramAllocator<MvtPoint>> mvtPoints;
 static std::vector<uint16_t, PsramAllocator<uint16_t>> mvtRingEnds;
+
+/// What the decoder reads from an attribute.
+enum class MvtKeyUse : uint8_t
+{
+    None,
+    Class,
+    Detail,
+    Name,
+    MinZoom
+};
 
 /// Layer dictionaries. Static because a tile with hundreds of values does not
 /// fit on the render task stack next to the decode call.
 static const uint8_t* mvtKeySlices[128];
 static size_t mvtKeyLengths[128];
+static MvtKeyUse mvtKeyUses[128];
 static const uint8_t* mvtValueSlices[512];
 static size_t mvtValueLengths[512];
 
@@ -241,6 +270,183 @@ static bool writeVarint(uint8_t*& dst, uint8_t* dstEnd, uint32_t value)
     if (dst >= dstEnd)
         return false;
     *dst++ = (uint8_t)value;
+    return true;
+}
+
+/**
+ * @brief Read a varint of any length and keep its low 32 bits.
+ *
+ * @param p     Cursor, advanced past the varint.
+ * @param end   End of the buffer.
+ * @param value Output value.
+ * @return True when a complete varint was read.
+ */
+static __attribute__((noinline)) bool readLongVarint(const uint8_t*& p, const uint8_t* end, uint32_t& value)
+{
+    uint64_t wide = 0;
+    if (!readVarint(p, end, wide))
+        return false;
+    value = (uint32_t)wide;
+    return true;
+}
+
+/**
+ * @brief Read a varint that is expected to take one or two bytes.
+ *
+ * @param p     Cursor, advanced past the varint.
+ * @param end   End of the buffer.
+ * @param value Output value, its low 32 bits.
+ * @return True when a complete varint was read.
+ */
+static inline bool readShortVarint(const uint8_t*& p, const uint8_t* end, uint32_t& value)
+{
+    if (end - p >= 2)
+    {
+        const uint32_t low = p[0];
+        if (low < 0x80)
+        {
+            value = low;
+            p += 1;
+            return true;
+        }
+        const uint32_t high = p[1];
+        if (high < 0x80)
+        {
+            value = (low & 0x7F) | (high << 7);
+            p += 2;
+            return true;
+        }
+    }
+
+    // Copies, so the caller keeps its cursor and value in registers.
+    const uint8_t* cursor = p;
+    uint32_t wide = 0;
+    if (!readLongVarint(cursor, end, wide))
+        return false;
+    p = cursor;
+    value = wide;
+    return true;
+}
+
+/**
+ * @brief Read the vertices of one MoveTo or LineTo command into mvtPoints.
+ *
+ * @details A vertex on the pixel of the previous one draws nothing at 256 px and is dropped, so a dense
+ *          ring stays whole. A ring over the budget is closed where it stops.
+ *
+ * @param geom         Geometry cursor, advanced past the vertices.
+ * @param geomEnd      End of the geometry.
+ * @param commandCount Vertices of the command.
+ * @param extent       Layer extent.
+ * @param path         Position inside the feature, updated.
+ * @return False when the geometry ends before the command.
+ */
+static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const uint8_t* geomEnd, uint32_t commandCount, uint32_t extent,
+                                                    MvtPath& path)
+{
+    // At extent 4096 scaling is the identity, and the division costs a __divdi3 per vertex.
+    const bool nativeExtent = (extent == 4096);
+    const uint8_t* cursor = geom;
+    int32_t cursorX = path.cursorX;
+    int32_t cursorY = path.cursorY;
+    int32_t lastPixelX = path.lastPixelX;
+    int32_t lastPixelY = path.lastPixelY;
+    MvtPoint* next = mvtPoints.data() + path.pointCount;
+    const MvtPoint* pointsEnd = mvtPoints.data() + MVT_MAX_POINTS;
+
+    for (uint32_t left = commandCount; left > 0; left--)
+    {
+        uint32_t deltaX = 0;
+        uint32_t deltaY = 0;
+        if (!readShortVarint(cursor, geomEnd, deltaX) || !readShortVarint(cursor, geomEnd, deltaY))
+            return false;
+        cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
+        cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
+
+        int32_t scaledX = cursorX;
+        int32_t scaledY = cursorY;
+        if (!nativeExtent)
+        {
+            scaledX = (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
+            scaledY = (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
+        }
+
+        const int32_t pixelX = scaledX >> 4;
+        const int32_t pixelY = scaledY >> 4;
+        if (pixelX == lastPixelX && pixelY == lastPixelY)
+            continue;
+        if (next == pointsEnd)
+        {
+            path.truncated = true;
+            continue;
+        }
+        next->x = scaledX;
+        next->y = scaledY;
+        next++;
+        lastPixelX = pixelX;
+        lastPixelY = pixelY;
+    }
+
+    geom = cursor;
+    path.cursorX = cursorX;
+    path.cursorY = cursorY;
+    path.lastPixelX = lastPixelX;
+    path.lastPixelY = lastPixelY;
+    path.pointCount = (uint32_t)(next - mvtPoints.data());
+    return true;
+}
+
+/**
+ * @brief Write a slice of mvtPoints as deltas in zigzag varints, and its bounding box in pixels.
+ *
+ * @details The box is clamped to the tile at the end: clamping keeps the order, so the result is the
+ *          same as clamping every vertex.
+ *
+ * @param dst        Destination cursor, advanced past the vertices.
+ * @param dstEnd     End of the destination.
+ * @param firstPoint First vertex of the slice.
+ * @param count      Vertices of the slice, at least one.
+ * @param box        Output: left, top, right and bottom pixels.
+ * @return True when every vertex fitted.
+ */
+static __attribute__((noinline)) bool writeMvtPoints(uint8_t*& dst, uint8_t* dstEnd, uint32_t firstPoint,
+                                                     uint32_t count, uint8_t* box)
+{
+    const MvtPoint* point = mvtPoints.data() + firstPoint;
+    uint8_t* write = dst;
+    int32_t lastX = 0;
+    int32_t lastY = 0;
+    int32_t minX = INT16_MAX;
+    int32_t minY = INT16_MAX;
+    int32_t maxX = INT16_MIN;
+    int32_t maxY = INT16_MIN;
+
+    for (uint32_t left = count; left > 0; left--)
+    {
+        const int32_t x = point->x;
+        const int32_t y = point->y;
+        point++;
+        const int32_t deltaX = x - lastX;
+        const int32_t deltaY = y - lastY;
+        lastX = x;
+        lastY = y;
+        if (!writeVarint(write, dstEnd, ((uint32_t)deltaX << 1) ^ (uint32_t)(deltaX >> 31)) ||
+            !writeVarint(write, dstEnd, ((uint32_t)deltaY << 1) ^ (uint32_t)(deltaY >> 31)))
+            return false;
+
+        const int32_t pixelX = (int16_t)(x >> 4);
+        const int32_t pixelY = (int16_t)(y >> 4);
+        minX = std::min(minX, pixelX);
+        maxX = std::max(maxX, pixelX);
+        minY = std::min(minY, pixelY);
+        maxY = std::max(maxY, pixelY);
+    }
+
+    dst = write;
+    box[0] = (uint8_t)std::clamp<int32_t>(minX, 0, 255);
+    box[1] = (uint8_t)std::clamp<int32_t>(minY, 0, 255);
+    box[2] = (uint8_t)std::clamp<int32_t>(maxX, 0, 255);
+    box[3] = (uint8_t)std::clamp<int32_t>(maxY, 0, 255);
     return true;
 }
 
@@ -284,11 +490,13 @@ static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cl
  * @param layer       Layer name of the MVT feature.
  * @param layerLen    Length of the layer name.
  * @param defaultRule Output: the default rule, zeroed when the layer has none.
+ * @param hasText     Output: true when a rule of the layer draws labels.
  * @return True when the layer appears in the style table.
  */
-static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defaultRule)
+static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defaultRule, bool& hasText)
 {
     bool found = false;
+    hasText = false;
     for (const MvtStyleRule& rule : MVT_STYLE)
     {
         if (strlen(rule.layer) != layerLen || strncmp(rule.layer, layer, layerLen) != 0)
@@ -296,8 +504,48 @@ static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defa
         found = true;
         if (rule.cls == nullptr)
             defaultRule = rule;
+        if (rule.kind == MvtKind::Text)
+            hasText = true;
     }
     return found;
+}
+
+/**
+ * @brief Tell whether a detailed kind is kept off the map.
+ *
+ * @details Sidewalks and crossings run less than a pixel away from a street that is drawn over them, so
+ *          only loose pieces of them showed.
+ *
+ * @param detail Detailed kind.
+ * @param length Length of the detailed kind.
+ * @return True when the feature is not drawn.
+ */
+static bool isHiddenDetail(const char* detail, size_t length)
+{
+    return length == 8 && (strncmp(detail, "sidewalk", 8) == 0 || strncmp(detail, "crossing", 8) == 0);
+}
+
+/**
+ * @brief Tell what the decoder reads from an attribute, once per layer instead of once per feature.
+ *
+ * @param name     Attribute name.
+ * @param length   Length of the attribute name.
+ * @param hasText  True when the layer draws labels, the only ones that use the name and its zoom.
+ * @return Use of the attribute.
+ */
+static MvtKeyUse classifyKey(const char* name, size_t length, bool hasText)
+{
+    if ((length == 5 && strncmp(name, "class", 5) == 0) ||
+        (length == 4 && strncmp(name, "kind", 4) == 0) ||
+        (length == 8 && strncmp(name, "subclass", 8) == 0))
+        return MvtKeyUse::Class;
+    if (length == 11 && strncmp(name, "kind_detail", 11) == 0)
+        return MvtKeyUse::Detail;
+    if (hasText && length == 4 && strncmp(name, "name", 4) == 0)
+        return MvtKeyUse::Name;
+    if (hasText && length == 8 && strncmp(name, "min_zoom", 8) == 0)
+        return MvtKeyUse::MinZoom;
+    return MvtKeyUse::None;
 }
 
 /**
@@ -659,12 +907,13 @@ void Maps::releaseMvtMemory(bool keepArena)
         mvtArenaUsed = 0;
     }
 
+    // First the reader: it may still be inflating into the tile buffer.
+    PmtilesReader::releaseBuffers();
+
     if (mvtTileBuffer)
         heap_caps_free(mvtTileBuffer);
     mvtTileBuffer = nullptr;
     mvtTileBufferSize = 0;
-
-    PmtilesReader::releaseBuffers();
 }
 
 /**
@@ -710,10 +959,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
     if (!ensureMvtBuffers())
         return;
 
-    if (mvtPointsX.capacity() == 0)
+    if (mvtPoints.empty())
     {
-        mvtPointsX.reserve(MVT_MAX_POINTS);
-        mvtPointsY.reserve(MVT_MAX_POINTS);
+        mvtPoints.resize(MVT_MAX_POINTS);
         mvtRingEnds.reserve(MVT_MAX_POINTS / 4);
     }
 
@@ -803,10 +1051,15 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                 }
 
                 MvtStyleRule defaultRule = {};
+                bool layerHasText = false;
                 const bool layerKnown = (layerName != nullptr) &&
-                                        layerHasRules(layerName, layerNameLength, defaultRule);
+                                        layerHasRules(layerName, layerNameLength, defaultRule, layerHasText);
                 if (layerKnown)
+                {
                     memset(mvtValueRule, MVT_RULE_UNSET, sizeof(mvtValueRule));
+                    for (uint16_t i = 0; i < keyCount; i++)
+                        mvtKeyUses[i] = classifyKey(reinterpret_cast<const char*>(keySlices[i]), keyLengths[i], layerHasText);
+                }
                 // The basemap encodes every layer at extent 4096, where scaling a
                 // coordinate to the tile is the identity and the division costs a
                 // __divdi3 per point.
@@ -880,32 +1133,33 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             const char* textPointer = nullptr;
                             size_t textLength = 0;
                             uint8_t textMinZoom = 0xFF;
+                            bool hidden = false;
 
                             if (tags != nullptr && tagsLength > 0)
                             {
                                 const uint8_t* tagCursor = tags;
                                 const uint8_t* tagEnd = tags + tagsLength;
-                                uint64_t tagValue = 0;
-                                uint32_t keyIndex = 0;
-                                bool haveKey = false;
                                 while (tagCursor < tagEnd)
                                 {
-                                    if (!readVarint(tagCursor, tagEnd, tagValue))
+                                    uint32_t keyIndex = 0;
+                                    uint32_t valueIndex = 0;
+                                    if (!readShortVarint(tagCursor, tagEnd, keyIndex) ||
+                                        !readShortVarint(tagCursor, tagEnd, valueIndex))
                                         break;
-                                    if (!haveKey)
+                                    if (keyIndex >= keyCount || valueIndex >= valueCount)
+                                        continue;
+                                    const MvtKeyUse keyUse = mvtKeyUses[keyIndex];
+                                    if (keyUse == MvtKeyUse::None)
+                                        continue;
+                                    if (keyUse == MvtKeyUse::Class && mvtValueRule[valueIndex] != MVT_RULE_UNSET)
                                     {
-                                        keyIndex = (uint32_t)tagValue;
-                                        haveKey = true;
+                                        if (mvtValueRule[valueIndex] != MVT_RULE_NONE)
+                                            rule = MVT_STYLE[mvtValueRule[valueIndex]];
                                         continue;
                                     }
-                                    haveKey = false;
-                                    if (keyIndex >= keyCount || tagValue >= valueCount)
-                                        continue;
 
-                                    const char* name = reinterpret_cast<const char*>(keySlices[keyIndex]);
-                                    const size_t nameLength = keyLengths[keyIndex];
-                                    const uint8_t* value = valueSlices[tagValue];
-                                    const uint8_t* valueEnd = value + valueLengths[tagValue];
+                                    const uint8_t* value = valueSlices[valueIndex];
+                                    const uint8_t* valueEnd = value + valueLengths[valueIndex];
 
                                     const uint8_t* stringCursor = value;
                                     uint64_t valueKey = 0;
@@ -918,9 +1172,10 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     // be read before the string-only path below drops it. It lets a
                                     // capital show at z6 without labelling every village, and it never
                                     // pulls a label later than the class rule does.
-                                    if (valueWire == 0 && valueField >= 4 && valueField <= 6 &&
-                                        nameLength == 8 && strncmp(name, "min_zoom", 8) == 0)
+                                    if (keyUse == MvtKeyUse::MinZoom)
                                     {
+                                        if (valueWire != 0 || valueField < 4 || valueField > 6)
+                                            continue;
                                         uint64_t placeMinZoom = 0;
                                         // The basemap packs it as sint_value, so it arrives zigzagged.
                                         if (readVarint(stringCursor, valueEnd, placeMinZoom))
@@ -940,35 +1195,31 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     if (stringLength > (uint64_t)(valueEnd - stringCursor))
                                         continue;
 
-                                    const bool isClass = (nameLength == 5 && strncmp(name, "class", 5) == 0) ||
-                                                         (nameLength == 4 && strncmp(name, "kind", 4) == 0) ||
-                                                         (nameLength == 8 && strncmp(name, "subclass", 8) == 0);
-                                    if (isClass)
+                                    if (keyUse == MvtKeyUse::Detail)
                                     {
-                                        uint8_t ruleIndex = mvtValueRule[(uint16_t)tagValue];
-                                        if (ruleIndex == MVT_RULE_UNSET)
-                                        {
-                                            const int16_t found = findStyleIndex(layerName, layerNameLength,
-                                                                                reinterpret_cast<const char*>(stringCursor),
-                                                                                (size_t)stringLength);
-                                            ruleIndex = (found < 0) ? MVT_RULE_NONE : (uint8_t)found;
-                                            mvtValueRule[(uint16_t)tagValue] = ruleIndex;
-                                        }
-                                        if (ruleIndex != MVT_RULE_NONE)
-                                            rule = MVT_STYLE[ruleIndex];
+                                        hidden = isHiddenDetail(reinterpret_cast<const char*>(stringCursor), (size_t)stringLength);
+                                        continue;
                                     }
-                                    if (nameLength == 4 && strncmp(name, "name", 4) == 0)
+                                    if (keyUse == MvtKeyUse::Name)
                                     {
                                         textPointer = reinterpret_cast<const char*>(stringCursor);
                                         textLength = (size_t)stringLength;
+                                        continue;
                                     }
+
+                                    const int16_t found = findStyleIndex(layerName, layerNameLength,
+                                                                        reinterpret_cast<const char*>(stringCursor),
+                                                                        (size_t)stringLength);
+                                    mvtValueRule[valueIndex] = (found < 0) ? MVT_RULE_NONE : (uint8_t)found;
+                                    if (found >= 0)
+                                        rule = MVT_STYLE[found];
                                 }
                             }
 
                             uint8_t effectiveMinZoom = rule.minZoom;
                             if (rule.kind == MvtKind::Text && textMinZoom < effectiveMinZoom)
                                 effectiveMinZoom = textMinZoom;
-                            if (rule.layer == nullptr || zoom < effectiveMinZoom || rule.kind == MvtKind::None)
+                            if (hidden || rule.layer == nullptr || zoom < effectiveMinZoom || rule.kind == MvtKind::None)
                             {
                                 styleDropped++;
                                 featureCursor += length2;
@@ -982,11 +1233,6 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     geomDropped++;
                                     featureCursor += length2;
                                     continue;
-                                }
-                                if (!mvtPointsX.empty())
-                                {
-                                    mvtPointsX.clear();
-                                    mvtPointsY.clear();
                                 }
                                 int32_t cursorX = 0;
                                 int32_t cursorY = 0;
@@ -1052,12 +1298,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
 
                             const NavGeomType navType = (geomType == 3) ? NavGeomType::Polygon : NavGeomType::LineString;
                             const bool isPolygon = (navType == NavGeomType::Polygon);
-                            bool featureTruncated = false;
-                            bool ringSkipped = false;
                             bool emittedAny = false;
+                            MvtPath path;
 
-                            mvtPointsX.clear();
-                            mvtPointsY.clear();
                             mvtRingEnds.clear();
 
                             // Writes one feature from a slice of the decoded points.
@@ -1078,45 +1321,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 uint8_t* payload = mvtArena + mvtArenaUsed;
                                 uint8_t* payloadEnd = mvtArena + mvtArenaSize;
                                 uint8_t* write = payload;
-                                int32_t lastX = 0;
-                                int32_t lastY = 0;
-                                int16_t minPx = 255;
-                                int16_t minPy = 255;
-                                int16_t maxPx = 0;
-                                int16_t maxPy = 0;
-                                bool writeOk = true;
-
-                                for (uint16_t i = 0; i < sliceCount && writeOk; i++)
-                                {
-                                    const int32_t scaledX = mvtPointsX[sliceStart + i];
-                                    const int32_t scaledY = mvtPointsY[sliceStart + i];
-                                    const int32_t deltaX = scaledX - lastX;
-                                    const int32_t deltaY = scaledY - lastY;
-                                    lastX = scaledX;
-                                    lastY = scaledY;
-
-                                    writeOk = writeVarint(write, payloadEnd, ((uint32_t)deltaX << 1) ^ (uint32_t)(deltaX >> 31)) &&
-                                              writeVarint(write, payloadEnd, ((uint32_t)deltaY << 1) ^ (uint32_t)(deltaY >> 31));
-
-                                    int16_t px = (int16_t)(scaledX >> 4);
-                                    int16_t py = (int16_t)(scaledY >> 4);
-                                    if (px < 0)
-                                        px = 0;
-                                    if (px > 255)
-                                        px = 255;
-                                    if (py < 0)
-                                        py = 0;
-                                    if (py > 255)
-                                        py = 255;
-                                    if (px < minPx)
-                                        minPx = px;
-                                    if (px > maxPx)
-                                        maxPx = px;
-                                    if (py < minPy)
-                                        minPy = py;
-                                    if (py > maxPy)
-                                        maxPy = py;
-                                }
+                                uint8_t box[4] = {};
+                                bool writeOk = writeMvtPoints(write, payloadEnd, sliceStart, sliceCount, box);
 
                                 if (writeOk && ringCount > 0)
                                 {
@@ -1147,7 +1353,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     const uint16_t poolIndex = (uint16_t)featurePool.size();
                                     featurePool.push_back({payload, navType, payloadSize, sliceCount,
                                                            screenX, screenY, rule.color, rule.width, false,
-                                                           (uint8_t)minPx, (uint8_t)minPy, (uint8_t)maxPx, (uint8_t)maxPy,
+                                                           box[0], box[1], box[2], box[3],
                                                            rule.priority});
                                     layers[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
@@ -1162,22 +1368,14 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             // feature: every ring past the cap used to be dropped.
                             auto flushSlice = [&]() -> bool
                             {
-                                const uint16_t sliceCount = (uint16_t)mvtPointsX.size();
+                                const uint16_t sliceCount = (uint16_t)path.pointCount;
                                 if (sliceCount < 3)
-                                {
-                                    mvtPointsX.clear();
-                                    mvtPointsY.clear();
-                                    mvtRingEnds.clear();
                                     return true;
-                                }
                                 if (mvtRingEnds.empty() || mvtRingEnds.back() != sliceCount)
                                     mvtRingEnds.push_back(sliceCount);
                                 if (!emitSlice(0, sliceCount, (uint16_t)mvtRingEnds.size()))
                                     return false;
                                 emittedAny = true;
-                                mvtPointsX.clear();
-                                mvtPointsY.clear();
-                                mvtRingEnds.clear();
                                 return true;
                             };
 
@@ -1185,13 +1383,13 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             // area with y down; holes wind the other way.
                             auto ringIsExterior = [&](uint16_t firstPoint) -> bool
                             {
-                                const uint16_t ringEnd = (uint16_t)mvtPointsX.size();
+                                const uint16_t ringEnd = (uint16_t)path.pointCount;
                                 int64_t twiceArea = 0;
                                 for (uint16_t i = firstPoint; i < ringEnd; i++)
                                 {
                                     const uint16_t next = (i + 1 == ringEnd) ? firstPoint : (uint16_t)(i + 1);
-                                    twiceArea += (int64_t)mvtPointsX[i] * mvtPointsY[next] -
-                                                 (int64_t)mvtPointsX[next] * mvtPointsY[i];
+                                    twiceArea += (int64_t)mvtPoints[i].x * mvtPoints[next].y -
+                                                 (int64_t)mvtPoints[next].x * mvtPoints[i].y;
                                 }
                                 return twiceArea > 0;
                             };
@@ -1208,20 +1406,14 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 if (!emitSlice(0, firstPoint, ringCount))
                                     return false;
                                 emittedAny = true;
-                                const uint16_t moved = (uint16_t)(mvtPointsX.size() - firstPoint);
+                                const uint16_t moved = (uint16_t)(path.pointCount - firstPoint);
                                 for (uint16_t i = 0; i < moved; i++)
-                                {
-                                    mvtPointsX[i] = mvtPointsX[firstPoint + i];
-                                    mvtPointsY[i] = mvtPointsY[firstPoint + i];
-                                }
-                                mvtPointsX.resize(moved);
-                                mvtPointsY.resize(moved);
+                                    mvtPoints[i] = mvtPoints[firstPoint + i];
+                                path.pointCount = moved;
                                 mvtRingEnds.assign(1, moved);
                                 return true;
                             };
 
-                            int32_t cursorX = 0;
-                            int32_t cursorY = 0;
                             uint16_t ringStart = 0;
                             const uint8_t* geom = geometry;
                             const uint8_t* geomEnd = geometry + geometryLength;
@@ -1239,9 +1431,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 const uint32_t commandCount = (uint32_t)(command >> 3);
                                 if (commandId == 7)
                                 {
-                                    if (isPolygon && !mvtPointsX.empty() &&
-                                        (mvtRingEnds.empty() || mvtRingEnds.back() != (uint16_t)mvtPointsX.size()))
-                                        mvtRingEnds.push_back((uint16_t)mvtPointsX.size());
+                                    if (isPolygon && path.pointCount > 0 &&
+                                        (mvtRingEnds.empty() || mvtRingEnds.back() != (uint16_t)path.pointCount))
+                                        mvtRingEnds.push_back((uint16_t)path.pointCount);
                                     if (isPolygon && ringStart >= MVT_MAX_POINTS / 2 && ringIsExterior(ringStart))
                                     {
                                         sliceOk = splitBeforeRing(ringStart);
@@ -1250,8 +1442,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         ringStart = 0;
                                     }
                                     else
-                                        ringStart = (uint16_t)mvtPointsX.size();
-                                    ringSkipped = false;
+                                        ringStart = (uint16_t)path.pointCount;
                                     continue;
                                 }
                                 if (commandId != 1 && commandId != 2)
@@ -1264,48 +1455,13 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 // is recorded and decoded as its own feature. Ending the
                                 // feature here kept only the first part, which at z6 and
                                 // z7 is a handful of pixels of a border that is 12 parts.
-                                if (commandId == 1)
+                                if (commandId == 1 && !isPolygon && path.pointCount > 0)
+                                    mvtRingEnds.push_back((uint16_t)path.pointCount);
+                                if (!readMvtPoints(geom, geomEnd, commandCount, extent, path))
                                 {
-                                    ringSkipped = false;
-                                    if (!isPolygon && !mvtPointsX.empty())
-                                        mvtRingEnds.push_back((uint16_t)mvtPointsX.size());
-                                }
-                                for (uint32_t i = 0; i < commandCount; i++)
-                                {
-                                    uint64_t deltaX = 0;
-                                    uint64_t deltaY = 0;
-                                    if (!readVarint(geom, geomEnd, deltaX) || !readVarint(geom, geomEnd, deltaY))
-                                    {
-                                        geometryOk = false;
-                                        break;
-                                    }
-                                    cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
-                                    cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
-                                    const int32_t scaledX = nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent);
-                                    const int32_t scaledY = nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent);
-                                    if (ringSkipped)
-                                        continue;
-                                    // A vertex that lands on the pixel of the previous one
-                                    // draws nothing at 256 px, and the tile comes with far
-                                    // more vertices than pixels: dropping it here keeps a
-                                    // dense ring whole instead of truncating its tail.
-                                    if (!mvtPointsX.empty() &&
-                                        (int32_t)(mvtPointsX.back() >> 4) == (int32_t)(scaledX >> 4) &&
-                                        (int32_t)(mvtPointsY.back() >> 4) == (int32_t)(scaledY >> 4))
-                                        continue;
-                                    if (mvtPointsX.size() >= MVT_MAX_POINTS)
-                                    {
-                                        // One ring over the budget is closed where it
-                                        // stops; the rings behind it still get emitted.
-                                        featureTruncated = true;
-                                        ringSkipped = true;
-                                        continue;
-                                    }
-                                    mvtPointsX.push_back(scaledX);
-                                    mvtPointsY.push_back(scaledY);
-                                }
-                                if (!geometryOk)
+                                    geometryOk = false;
                                     break;
+                                }
                             }
 
                             if (!geometryOk)
@@ -1324,7 +1480,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featureCursor += length2;
                                     continue;
                                 }
-                                if (featureTruncated)
+                                if (path.truncated)
                                     truncatedCount++;
                                 if (!emittedAny)
                                     geomDropped++;
@@ -1332,14 +1488,14 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 continue;
                             }
 
-                            const uint16_t coordCount = (uint16_t)mvtPointsX.size();
+                            const uint16_t coordCount = (uint16_t)path.pointCount;
                             if (coordCount < 2)
                             {
                                 geomDropped++;
                                 featureCursor += length2;
                                 continue;
                             }
-                            if (featureTruncated)
+                            if (path.truncated)
                                 truncatedCount++;
                             if (mvtRingEnds.empty() || mvtRingEnds.back() != coordCount)
                                 mvtRingEnds.push_back(coordCount);

@@ -8,6 +8,7 @@
 
 #include "maps.hpp"
 #include "pmtilesReader.hpp"
+#include "tileWorker.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -1206,6 +1207,7 @@ void Maps::restartRenderPass(bool zoomChanged)
     xEventGroupClearBits(mapEventGroup, MAP_EVENT_DONE | MAP_EVENT_ERROR);
     xEventGroupSetBits(mapEventGroup, MAP_EVENT_START);
 
+    takeNavReadAhead();
     if (zoomChanged)
     {
         for (auto& entry : vectorCache)
@@ -1996,6 +1998,40 @@ bool Maps::coversWholeTile(const FeatureRef& ref)
 }
 
 /**
+ * @brief Starts reading from the SD the next queued tile that is not painted yet.
+ *
+ * @details Called with the data of the current tile in hand. A PMTiles tile goes to the compressed buffer, free once
+ *          the current one is inflated; a native tile, to its own cache buffer.
+ *
+ * @param zoom Zoom level of the pass.
+ */
+void Maps::readNextTileAhead(uint8_t zoom)
+{
+    // While the 3D view follows, the queued 2D tiles are skipped.
+    if (use3DCache && followGps)
+        return;
+
+    for (auto next = pendingTiles.rbegin(); next != pendingTiles.rend(); ++next)
+    {
+        if (next->type != TILE_NAV)
+            return;
+        if (tilePoolFind(next->x, next->y, zoom) >= 0)
+            continue;
+
+        if (!mvtBackend)
+        {
+            startNavReadAhead(next->x, next->y, zoom);
+            return;
+        }
+        uint64_t offset = 0;
+        uint32_t length = 0;
+        if (PmtilesReader::findTile(next->x, next->y, zoom, offset, length))
+            PmtilesReader::startReadAhead(offset, length);
+        return;
+    }
+}
+
+/**
  * @brief Paints one vector map tile into its pool slot with local coordinates.
  *
  * @details Both archives land in the same slot shape: the native pack through
@@ -2038,8 +2074,13 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         return false;
     }
 
+    readNextTileAhead(zoom);
     if (mvtBackend)
+    {
         decodeVectorFeaturesMvt(data, dataSize, 0, 0, zoom);
+        // The arena holds all the paint needs, so the tile buffer takes the next tile.
+        PmtilesReader::startInflateAhead(mvtTileBuffer, mvtTileBufferSize);
+    }
     else
         decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
     tilePoolMissing[slot] = false;
@@ -5857,7 +5898,10 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     // A tile found in the cache does not open the pack, and without its palette every colour index
     // would decode as white.
     if (!mvtBackend && !mapSet.pmtilesMap)
+    {
+        takeNavReadAhead();
         VectMapReader::openPack(zoomLevel);
+    }
 
     const int16_t side = (int16_t)(mapTileSize * 16);
     const int16_t square[8] = {0, 0, side, 0, side, side, 0, side};
@@ -6145,6 +6189,7 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
         return nullptr;
     }
 
+    takeNavReadAhead();
     const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
     for (int i = 0; i < (int)vectorCache.size(); i++)
     {
@@ -6159,23 +6204,6 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
 
     if (!VectMapReader::openPack(zoom))
         return nullptr;
-
-    if (pendingTiles.size() + 1 >= (size_t)tilesGrid && NAV_DATA_CACHE_SIZE >= tilesGrid * tilesGrid)
-    {
-        if (tryLoadRowByRuns(tileX, tileY, zoom))
-        {
-            for (int i = 0; i < (int)vectorCache.size(); i++)
-            {
-                if (vectorCache[i].tileHash == tileHash)
-                {
-                    vectorCache[i].lastAccess = ++cacheCounter;
-                    vectorCache[i].isPinned = true;
-                    outDataSize = vectorCache[i].size;
-                    return vectorCache[i].data;
-                }
-            }
-        }
-    }
 
     uint32_t offset;
     uint32_t size;
@@ -6200,91 +6228,66 @@ uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t z
 }
 
 /**
- * @brief Loads every missing tile of one viewport row with one read per tile.
+ * @brief Reads from the SD the native tile startNavReadAhead() asked for.
  *
- * Resolves the screen row that contains the requested tile, reads each tile
- * straight into its cache buffer and stores it in the vector cache. Falls back
- * to nothing on any guard failure: the caller then follows the plain per-tile
- * path.
- *
- * @param tileX Global X tile index of the row anchor.
- * @param tileY Global Y tile index of the row anchor.
- * @param zoom  Current zoom level.
- * @return True when the row was loaded from storage.
+ * @param argument Request of the tile, a NavReadAhead.
  */
-bool Maps::tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+void Maps::navReadAheadJob(void* argument)
 {
-    const int32_t tlX = (int32_t)mapTlX;
-    const int32_t tlY = (int32_t)mapTlY;
-    if (tlX < 0 || tlY < 0)
-        return false;
-    if ((int32_t)tileX < tlX || (int32_t)tileX >= tlX + (int32_t)tilesGrid)
-        return false;
-    if ((int32_t)tileY < tlY || (int32_t)tileY >= tlY + (int32_t)tilesGrid)
-        return false;
+    NavReadAhead* request = static_cast<NavReadAhead*>(argument);
+    request->done = storage.seekAndReadDirect(request->file, request->offset, request->data, request->size) == request->size;
+}
 
-    const uint32_t rowY = (uint32_t)tileY;
+/**
+ * @brief Starts reading a native tile into a cache buffer while the caller paints the current one.
+ *
+ * @details The buffer stays out of the cache until takeNavReadAhead(). Any tile in use is pinned, so taking the
+ *          buffer now evicts the same tile as loading it later would.
+ *
+ * @param tileX Global X tile index.
+ * @param tileY Global Y tile index.
+ * @param zoom  Current zoom level.
+ */
+void Maps::startNavReadAhead(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    takeNavReadAhead();
+    const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
+    const bool cached = std::any_of(vectorCache.begin(), vectorCache.end(),
+                                    [tileHash](const NavDataCache& entry) { return entry.tileHash == tileHash; });
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    if (cached || !VectMapReader::openPack(zoom) || !VectMapReader::findTileInPack(tileX, tileY, offset, size) || size == 0)
+        return;
 
-    struct CellSlot
+    size_t capacity = 0;
+    uint8_t* data = allocCacheBuffer(size, capacity);
+    if (!data)
+        return;
+
+    navReadAhead = {data, size, capacity, tileHash, VectMapReader::packFile, offset, false};
+    if (!TileWorker::post(navReadAheadJob, &navReadAhead))
     {
-        uint32_t x;
-        uint32_t offset;
-        uint32_t size;
-    };
-    CellSlot cells[16];
-    int cnt = 0;
-    for (int c = 0; c < (int)tilesGrid; c++)
-    {
-        const uint32_t x = (uint32_t)(tlX + c);
-        const uint64_t cellHash = tilePoolKeyOf(x, rowY, zoom);
-        bool cached = false;
-        for (int i = 0; i < (int)vectorCache.size(); i++)
-        {
-            if (vectorCache[i].tileHash == cellHash)
-            {
-                cached = true;
-                break;
-            }
-        }
-        if (cached)
-            continue;
-        uint32_t off;
-        uint32_t sz;
-        if (!VectMapReader::findTileInPack(x, rowY, off, sz))
-            continue;
-        if (sz == 0)
-            continue;
-        if (cnt < 16)
-        {
-            cells[cnt].x = x;
-            cells[cnt].offset = off;
-            cells[cnt].size = sz;
-            cnt++;
-        }
+        bufferFreeList.push_back({data, capacity});
+        navReadAhead.data = nullptr;
     }
+}
 
-    if (cnt == 0)
-        return false;
+/**
+ * @brief Waits for the native tile being read ahead, if any, and puts it in the cache.
+ *
+ * @details Called before anything that looks the cache up, empties it or closes a pack.
+ */
+void Maps::takeNavReadAhead()
+{
+    if (navReadAhead.data == nullptr)
+        return;
 
-    for (int j = 0; j < cnt; j++)
-    {
-        const size_t tileSize = cells[j].size;
-        size_t capacity = 0;
-        uint8_t* tileBuf = allocCacheBuffer(tileSize, capacity);
-        if (!tileBuf)
-            continue;
-
-        if (storage.seekAndReadDirect(VectMapReader::packFile, cells[j].offset, tileBuf, tileSize) != tileSize)
-        {
-            bufferFreeList.push_back({tileBuf, capacity});
-            continue;
-        }
-
-        const uint64_t cellHash = tilePoolKeyOf(cells[j].x, rowY, zoom);
-        storeCacheEntry(tileBuf, tileSize, cellHash, capacity);
-    }
-
-    return true;
+    TileWorker::wait();
+    if (navReadAhead.done)
+        storeCacheEntry(navReadAhead.data, navReadAhead.size, navReadAhead.tileHash, navReadAhead.capacity);
+    else
+        bufferFreeList.push_back({navReadAhead.data, navReadAhead.capacity});
+    navReadAhead.data = nullptr;
 }
 
 /**

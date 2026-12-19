@@ -45,6 +45,8 @@ public:
     static bool findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length);
     static size_t inflatedSize(uint64_t offset, uint32_t length);
     static bool readTile(uint64_t offset, uint32_t length, uint8_t* out, size_t outCapacity, size_t& outSize);
+    static void startReadAhead(uint64_t offset, uint32_t length);
+    static void startInflateAhead(uint8_t* out, size_t outCapacity);
     static bool reserveTileBuffer(size_t capacity);
     static uint64_t tileIdFromZxy(uint8_t zoom, uint32_t tileX, uint32_t tileY);
     static const char* lastError();
@@ -90,6 +92,10 @@ private:
 
     static bool readDirectory(uint64_t offset, uint64_t length, std::vector<Entry>& out);
     static bool gunzip(const uint8_t* src, size_t srcLength, uint8_t* dst, size_t dstCapacity, size_t& dstLength);
+    static void readAheadJob(void* argument);
+    static void inflateAheadJob(void* argument);
+    static bool readAheadReady(uint64_t offset, uint32_t length);
+    static void dropReadAhead();
     static bool ensureCompressedBuffer(size_t bytes);
     static bool ensureInflateBuffer(size_t bytes);
     static const Entry* lastAtOrBefore(const std::vector<Entry>& entries, uint64_t tileId);
