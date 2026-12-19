@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <cstdio>
@@ -72,15 +73,14 @@ static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
-static const uint8_t* p3dCellPtr[TILE_POOL_MAX_SLOTS] = {};
-static int8_t p3dCellSlot[TILE_POOL_MAX_SLOTS] = {};
-static uint64_t p3dCellKey[TILE_POOL_MAX_SLOTS] = {};
-static const uint8_t* p3dCellBuf = nullptr;
-static int32_t p3dCellOriginX = 0;
-static int32_t p3dCellOriginY = 0;
-static uint8_t p3dCellZoom = 0;
-static bool p3dCellGap = false;
-static bool p3dCellValid = false;
+// Span of one decoded NAV1 3D cell inside a priority list: the cells are decoded one after another.
+struct P3DLayerRange
+{
+    uint16_t begin;
+    uint16_t end;
+};
+static P3DLayerRange p3dLayerRange[TILE_POOL_MAX_SLOTS][16] = {};
+static P3DLayerRange p3dCasingRange[TILE_POOL_MAX_SLOTS][16] = {};
 
 /**
  * @brief Packs tile coordinates and zoom into a pool key.
@@ -182,8 +182,8 @@ void Maps::reserveVectorPools()
 
     ringEndsCache.reserve(MAX_POLYGON_POINTS);
     placedLabelsCache.reserve(MAX_PLACED_LABELS);
-    vectorCache.reserve(NAV_DATA_CACHE_SIZE);
-    bufferFreeList.reserve(NAV_DATA_CACHE_SIZE);
+    vectorCache.reserve(CACHE_GROW_ENTRIES);
+    bufferFreeList.reserve(CACHE_GROW_ENTRIES);
 }
 
 /**
@@ -1055,6 +1055,16 @@ void Maps::mapRenderTask(void* pvParameters)
                     instance->mapGeneratePending = false;
                     instance->generateMap(instance->mapGenerateZoom);
                 }
+                // Out of the 3D view the 2D tiles it skipped are queued, so a pass paints them and frees its memory.
+                if (instance->tiles2DSkipped && instance->pendingTiles.empty() &&
+                    !(instance->use3DCache && instance->followGps))
+                {
+                    const uint32_t gridOffset = instance->tilesGrid / 2;
+                    instance->tiles2DSkipped = false;
+                    if (instance->isNavTiled())
+                        instance->enqueueTileGrid((uint32_t)instance->mapTlX + gridOffset,
+                                                  (uint32_t)instance->mapTlY + gridOffset, TILE_NAV);
+                }
                 const bool zoomChanged = (instance->zoomLevel != lastZoom);
                 const bool navTiledNow = instance->isNavTiled();
                 const bool fullReset = zoomChanged ||
@@ -1256,7 +1266,7 @@ void Maps::restartRenderPass(bool zoomChanged)
  *
  * @details Releases the map mutex around the yield and takes it again, so the
  *          caller still owns it on return. Outside the P4 a pan frame the GUI asked
- *          for is composed before releasing it.
+ *          for is composed before releasing it. While the 3D view follows no 2D tile is painted.
  */
 bool Maps::drainPendingTiles()
 {
@@ -1289,6 +1299,7 @@ bool Maps::drainPendingTiles()
         return shouldAbort;
     };
 
+    update3DCache();
     bool aborted = false;
     while (!pendingTiles.empty())
     {
@@ -1297,7 +1308,24 @@ bool Maps::drainPendingTiles()
         tilesRendered++;
         if (pendingTiles.empty())
             pendingTilesNotEmpty = false;
-        if (t.type == TILE_NAV)
+        if (t.type == TILE_NAV && use3DCache && followGps)
+        {
+            // The 3D view draws its cells and their labels: it only needs the NAV1 data in the cache.
+            tiles2DSkipped = true;
+            if (mvtBackend)
+                continue;
+            const uint64_t tileKey = tilePoolKeyOf(t.x, t.y, zoomLevel);
+            const bool cached = std::any_of(vectorCache.begin(), vectorCache.end(),
+                                            [tileKey](const NavDataCache& entry) { return entry.tileHash == tileKey; });
+            size_t dataSize = 0;
+            vectorCacheLookupOrLoad(t.x, t.y, zoomLevel, dataSize);
+            if (yieldTile(!cached))
+            {
+                aborted = true;
+                break;
+            }
+        }
+        else if (t.type == TILE_NAV)
         {
             const bool resident = tilePoolFind(t.x, t.y, zoomLevel) >= 0;
             const int8_t slot = tileSlot(t.x, t.y, zoomLevel, true, &tpaintUs);
@@ -1945,27 +1973,9 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     {
         for (uint16_t idx : layersText[priority])
         {
-            const FeatureRef& feat = featurePool[idx];
-            if (feat.payloadSize < 5)
-                continue;
-            const uint8_t textLen = feat.ptr[4];
-            if (textLen == 0 || textLen >= 128)
-                continue;
-            if (5u + textLen > feat.payloadSize)
-                continue;
-
             TileLabel label = {};
-            int16_t tx = 0;
-            int16_t ty = 0;
-            memcpy(&tx, feat.ptr, 2);
-            memcpy(&ty, feat.ptr + 2, 2);
-            label.x = (int16_t)(tx >> 4);
-            label.y = (int16_t)(ty >> 4);
-            label.color = feat.color;
-            label.width = feat.width;
-            label.priority = priority;
-            memcpy(label.text, feat.ptr + 5, textLen);
-            label.text[textLen] = '\0';
+            if (!readTextFeature(featurePool[idx], label))
+                continue;
             try
             {
                 tileLabels[slot].push_back(label);
@@ -2187,6 +2197,58 @@ bool Maps::tileReachesRotated(const ViewXform& view, int gx, int gy) const
         }
     }
     return !(maxX < 0 || minX >= (int16_t)mapScrWidth || maxY < 0 || minY >= (int16_t)mapScrHeight);
+}
+
+/**
+ * @brief Reads a decoded text feature into a label, with its anchor in tile pixels.
+ *
+ * @param feat  Text feature of the pool.
+ * @param label Label to fill; its measured size is the one kept in the feature.
+ * @return False when the payload holds no usable text.
+ */
+bool Maps::readTextFeature(const FeatureRef& feat, TileLabel& label) const
+{
+    if (feat.payloadSize < 5)
+        return false;
+    const uint8_t textLen = feat.ptr[4];
+    if (textLen == 0 || textLen >= sizeof(label.text) || 5u + textLen > feat.payloadSize)
+        return false;
+
+    int16_t tx = 0;
+    int16_t ty = 0;
+    memcpy(&tx, feat.ptr, 2);
+    memcpy(&ty, feat.ptr + 2, 2);
+    label.x = (int16_t)(tx >> 4);
+    label.y = (int16_t)(ty >> 4);
+    label.color = feat.color;
+    label.width = feat.width;
+    label.priority = feat.priority;
+    label.textW = (uint16_t)(feat.x1 | (feat.x2 << 8));
+    label.textH = feat.y1;
+    memcpy(label.text, feat.ptr + 5, textLen);
+    label.text[textLen] = '\0';
+    return true;
+}
+
+/**
+ * @brief Puts the texts of the decoded 3D cells in grid order inside each priority.
+ *
+ * @details Cells are decoded as they come into view: a fixed order keeps the same label winning an overlap.
+ */
+void Maps::sort3DLabels()
+{
+    auto gridOrder = [this](uint16_t first, uint16_t second)
+    {
+        const FeatureRef& a = featurePool[first];
+        const FeatureRef& b = featurePool[second];
+        if (a.tileOffsetY != b.tileOffsetY)
+            return a.tileOffsetY < b.tileOffsetY;
+        if (a.tileOffsetX != b.tileOffsetX)
+            return a.tileOffsetX < b.tileOffsetX;
+        return first < second;
+    };
+    for (int i = 0; i < 16; i++)
+        std::sort(layersText[i].begin(), layersText[i].end(), gridOrder);
 }
 
 /**
@@ -2991,128 +3053,6 @@ void Maps::update3DCache()
 }
 
 /**
- * @brief Tells whether the cached perspective cell table still belongs to this grid.
- *
- * @details Only the table header is compared, so the pass decides in a handful of
- *          instructions whether it has to resolve the grid again. The pool buffer is part
- *          of the header because a reallocated pool moves every tile address.
- *
- * @param tlX Tile column of the grid origin.
- * @param tlY Tile row of the grid origin.
- * @return True when the cached pointers address this grid and this pool.
- */
-bool Maps::p3dCellTableMatches(int32_t tlX, int32_t tlY) const
-{
-    return p3dCellValid && p3dCellBuf == static_cast<const uint8_t*>(tilePoolBuf) &&
-           p3dCellOriginX == tlX && p3dCellOriginY == tlY && p3dCellZoom == zoomLevel;
-}
-
-/**
- * @brief Tells whether every cached slot still holds the tile the table claims.
- *
- * @details The pool is shared with the pan staging and with the composition of the other
- *          backends, so a slot can be taken by another tile while the grid origin stays
- *          put; the keys are compared before the table is trusted for another pass. A slot
- *          whose fill failed is not a tile either, so it rejects the table as well.
- *
- * @return True when the table is complete and every key matches.
- */
-bool Maps::p3dCellTableHoldsKeys() const
-{
-    if (p3dCellGap)
-        return false;
-
-    for (int gy = 0; gy < tilesGrid; gy++)
-    {
-        for (int gx = 0; gx < tilesGrid; gx++)
-        {
-            const int index = gy * tilesGrid + gx;
-            const int8_t slot = p3dCellSlot[index];
-            if (slot < 0 || tilePoolMissing[slot])
-                return false;
-            if (tilePoolKey[slot] != p3dCellKey[index])
-                return false;
-        }
-    }
-
-    return true;
-}
-
-/**
- * @brief Resolves the pool tile of every grid cell into the perspective cell table.
- *
- * @details One lookup per cell with the producer of the active backend, keeping the slot,
- *          the tile address and the pool key of each one. A cell whose tile the archive
- *          does not have is left empty and flags a gap, so the next pass tries the grid
- *          again instead of drawing the hole forever. The pool is the size of the grid, so
- *          a fill can evict a slot an earlier cell already resolved; the resolved cells are
- *          compared against the pool once the pass is complete and the stale ones are
- *          resolved again before the table is handed out.
- *
- * @param tlX Tile column of the grid origin.
- * @param tlY Tile row of the grid origin.
- */
-void Maps::build3DCellTable(int32_t tlX, int32_t tlY)
-{
-    const uint8_t zoom = (uint8_t)zoomLevel;
-
-    p3dCellBuf = static_cast<const uint8_t*>(tilePoolBuf);
-    p3dCellOriginX = tlX;
-    p3dCellOriginY = tlY;
-    p3dCellZoom = zoom;
-    p3dCellGap = false;
-
-    auto resolveCell = [&](int index, int gx, int gy)
-    {
-        const uint32_t tileX = (uint32_t)(tlX + gx);
-        const uint32_t tileY = (uint32_t)(tlY + gy);
-        const int8_t slot = tileSlot(tileX, tileY, zoom, true);
-
-        p3dCellPtr[index] = nullptr;
-        p3dCellSlot[index] = -1;
-        p3dCellKey[index] = 0;
-
-        if (slot < 0 || tilePoolMissing[slot])
-        {
-            p3dCellGap = true;
-            return;
-        }
-
-        p3dCellPtr[index] = tilePixels(slot);
-        p3dCellSlot[index] = slot;
-        p3dCellKey[index] = tilePoolKeyOf(tileX, tileY, zoom);
-    };
-
-    for (int gy = 0; gy < tilesGrid; gy++)
-        for (int gx = 0; gx < tilesGrid; gx++)
-            resolveCell(gy * tilesGrid + gx, gx, gy);
-
-    for (int round = 0; round < 2; round++)
-    {
-        bool stale = false;
-        for (int gy = 0; gy < tilesGrid; gy++)
-        {
-            for (int gx = 0; gx < tilesGrid; gx++)
-            {
-                const int index = gy * tilesGrid + gx;
-                const int8_t slot = p3dCellSlot[index];
-                if (slot < 0)
-                    continue;
-                if (tilePoolKey[slot] == p3dCellKey[index] && !tilePoolMissing[slot])
-                    continue;
-
-                stale = true;
-                resolveCell(index, gx, gy);
-            }
-        }
-        if (!stale)
-            break;
-    }
-
-    p3dCellValid = true;
-}
-
-/**
  * @brief Projects a ground-plane point into the pseudo-3D viewport.
  *
  * @details Inverse of the scanline mapping: the point is rotated back to the heading-up frame
@@ -3477,7 +3417,7 @@ void Maps::draw3DWaypoint(const P3DView& view)
 }
 
 /**
- * @brief Draws the tile labels over the pseudo-3D viewport.
+ * @brief Draws the labels of the decoded 3D cells over the pseudo-3D viewport.
  *
  * @details Same anchors as the 2D pass, projected, upright and resolved against
  *          placedLabelsCache. One whose box reaches the sky band is dropped.
@@ -3497,13 +3437,17 @@ void Maps::draw3DTileLabels(const P3DView& view)
     startLabelFrame();
     const int16_t bandTop = view.clipTop;
 
-    forEachTileLabel([&](TileLabel& label, int16_t gx, int16_t gy)
+    TileLabel label = {};
+    auto drawLabel = [&](FeatureRef& feat)
     {
+        if (!readTextFeature(feat, label))
+            return;
+
         int16_t vx = 0;
         int16_t vy = 0;
         float anchorScale = 0.0f;
-        const float cx = (float)(gx * mapTileSize + label.x);
-        const float cy = (float)(gy * mapTileSize + label.y);
+        const float cx = (float)(feat.tileOffsetX + label.x);
+        const float cy = (float)(feat.tileOffsetY + label.y);
         if (!project3DPoint(view, cx, cy, vx, vy, anchorScale))
             return;
 
@@ -3513,6 +3457,12 @@ void Maps::draw3DTileLabels(const P3DView& view)
         int th = 0;
         if (!measureTileLabel(label, tw, th))
             return;
+        if (feat.y1 == 0 && th <= UINT8_MAX)
+        {
+            feat.x1 = (uint8_t)(tw & 0xFF);
+            feat.x2 = (uint8_t)(tw >> 8);
+            feat.y1 = (uint8_t)th;
+        }
 
         const int16_t boxX = (int16_t)(vx - tw / 2);
         const int16_t boxY = (int16_t)(vy - th);
@@ -3535,29 +3485,21 @@ void Maps::draw3DTileLabels(const P3DView& view)
 
         if (placedLabelsCache.size() < placedLabelsCache.capacity())
             placedLabelsCache.push_back({boxX, boxY, (int16_t)tw, (int16_t)th});
-    });
+    };
+    for (int i = 0; i < 16; i++)
+    {
+        for (uint16_t idx : layersText[i])
+            drawLabel(featurePool[idx]);
+    }
 
     mapSprite.setTextDatum(lgfx::top_left);
 }
 
 /**
- * @brief Applies a perspective scanline transform from the map surface to mapSprite.
+ * @brief Draws the pseudo-3D view into mapSprite: sky, terrain, labels, track and waypoint.
  *
- * @details Samples the resident pool tiles applying heading rotation and perspective
- *          projection in a single scanline pass and writing directly into mapSprite (the
- *          viewport buffer). The GPS
- *          position is placed at the lower third of the viewport. For each output scanline Y,
- *          the corresponding ground-plane Y is computed via inverse perspective, then each
- *          pixel X is sampled by rotating back from heading-up screen space to tile space.
- *          The pool path keeps the pointer of the tile under the last sample and only goes
- *          back to the cell table when the sample crosses into another one. The sky is a
- *          constant band above a fixed horizon, so it is painted once when the pass enters
- *          3D and left alone while the viewport keeps its size. `clipTop` is the first row the
- *          pass has map for, and the overlays stop there so nothing floats over that band.
- *          The tile pointers are kept in a table built once per grid origin: the pass checks
- *          it and copies it, and the grid is resolved again when the origin, the zoom or the
- *          pool moves, or when a slot no longer holds the tile it did.
- *          A vector map is not sampled: its terrain is drawn from the tile geometry by draw3DVectorTerrain().
+ * @details The sky is painted once when the view enters 3D. `clipTop` is the first row with map, and the
+ *          overlays stop there.
  *
  * @param heading  Current map heading in degrees (0 = north up, 90 = east up).
  */
@@ -3567,23 +3509,11 @@ void Maps::apply3DPerspective(uint16_t heading)
     if (dst == nullptr)
         return;
 
-    const int srcW = (int)tileWidth;
-    const int srcH = (int)tileHeight;
     const int dstW = (int)mapScrWidth;
     const int dstH = (int)mapScrHeight;
     const int dstStride = (int)(mapSprite.bufferLength() / (mapScrHeight * 2));
     const int32_t tlX = (int32_t)mapTlX;
     const int32_t tlY = (int32_t)mapTlY;
-
-    const uint8_t* cell[TILE_POOL_MAX_SLOTS] = {};
-    // The MVT terrain reads no cell: filling the table would paint 2D tiles and wipe the decoded 3D cells.
-    if (!(vectorBackendOpen && mvtBackend))
-    {
-        if (!p3dCellTableMatches(tlX, tlY) || !p3dCellTableHoldsKeys())
-            build3DCellTable(tlX, tlY);
-        for (int i = 0; i < tilesGrid * tilesGrid; i++)
-            cell[i] = p3dCellPtr[i];
-    }
 
     const int gpsTileX = (int)navArrowPosition.posX;
     const int gpsTileY = (int)navArrowPosition.posY;
@@ -3603,84 +3533,13 @@ void Maps::apply3DPerspective(uint16_t heading)
     const float poolEdge = static_cast<float>(tilesGrid * mapTileSize);
     int firstTerrainRow = -1;
 
-    const bool vectorTerrain = vectorBackendOpen;
-    const int sampledRows = vectorTerrain ? horizonScreenY + 1 : dstH;
-
-    for (int y = 0; y < sampledRows; y++)
+    if (!skyPainted)
     {
-        uint16_t* dstRow = dst + y * dstStride;
-
-        if (y <= horizonScreenY)
+        for (int y = 0; y <= horizonScreenY; y++)
         {
-            if (!skyPainted)
-            {
-                for (int x = 0; x < dstW; x++)
-                    dstRow[x] = skyColor;
-            }
-            continue;
-        }
-
-        float t = static_cast<float>(y - horizonScreenY) * invSpan;
-
-        const float invScale = tiltCos / t;
-
-        float srcRelY = (focalLength * invScale) * (1.0f - t);
-
-        const float dsxF = invScale * cosH;
-        const float dsyF = invScale * sinH;
-
-        const float sxStart = static_cast<float>(gpsTileX) + (-halfW * invScale) * cosH + srcRelY * sinH;
-        const float syStart = static_cast<float>(gpsTileY) - ((halfW * invScale) * sinH + srcRelY * cosH);
-
-        if (firstTerrainRow < 0)
-        {
-            const float centreSx = sxStart + dsxF * halfW;
-            const float centreSy = syStart + dsyF * halfW;
-            if (centreSx >= 0.0f && centreSx < poolEdge && centreSy >= 0.0f && centreSy < poolEdge)
-                firstTerrainRow = y;
-        }
-
-        const float CLAMP = 30000.0f;
-        float sxC = fmaxf(-CLAMP, fminf(CLAMP, sxStart));
-        float syC = fmaxf(-CLAMP, fminf(CLAMP, syStart));
-
-        int32_t sxFix = static_cast<int32_t>(sxC * 65536.0f);
-        int32_t syFix = static_cast<int32_t>(syC * 65536.0f);
-        const int32_t dsxFix = static_cast<int32_t>(dsxF * 65536.0f);
-        const int32_t dsyFix = static_cast<int32_t>(dsyF * 65536.0f);
-
-        const uint16_t* tilePx = nullptr;
-        int32_t tileIdx = -1;
-        for (int x = 0; x < dstW; x++)
-        {
-            const int32_t px = sxFix >> 16;
-            const int32_t py = syFix >> 16;
-            if ((uint32_t)px >= (uint32_t)srcW || (uint32_t)py >= (uint32_t)srcH)
-            {
+            uint16_t* dstRow = dst + y * dstStride;
+            for (int x = 0; x < dstW; x++)
                 dstRow[x] = skyColor;
-                sxFix += dsxFix;
-                syFix += dsyFix;
-                continue;
-            }
-
-            const int32_t idx = (py >> 8) * tilesGrid + (px >> 8);
-            if (idx != tileIdx)
-            {
-                tileIdx = idx;
-                const uint8_t* const slot = cell[idx];
-                tilePx = (slot != nullptr) ? reinterpret_cast<const uint16_t*>(slot) : nullptr;
-            }
-            if (tilePx == nullptr)
-            {
-                dstRow[x] = skyColor;
-                sxFix += dsxFix;
-                syFix += dsyFix;
-                continue;
-            }
-
-            dstRow[x] = tilePx[(((uint32_t)py & 255u) << 8) | ((uint32_t)px & 255u)];
-            sxFix += dsxFix;
-            syFix += dsyFix;
         }
     }
 
@@ -3704,7 +3563,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     p3d.depth = focalLength * tiltCos;
     p3d.trackHalf = (float)trackWidthPx() * 0.5f * tiltCos;
 
-    if (vectorTerrain)
+    if (vectorBackendOpen)
     {
         draw3DVectorTerrain(p3d, tlX, tlY);
 
@@ -5861,8 +5720,8 @@ void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t pap
  * @details Tiles that reach the viewport decode into the shared layers; a tile the pack lacks stays sky.
  *          On the MVT backend each tile is inflated and decoded into the arena, which closeVectorPass() keeps
  *          while the 3D view follows.
- *          The layers are reused while the grid origin and the zoom hold; on MVT a cell coming into view is
- *          added alone, and a new origin keeps the cells still in view. Called under mapMutex.
+ *          The layers are reused while the grid origin and the zoom hold, and a cell coming into view is
+ *          added alone; on MVT a new origin keeps the cells still in view. Called under mapMutex.
  *
  * @param view Mapping of the pass.
  * @param tlX  Tile column of the grid origin.
@@ -5885,6 +5744,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     }
 
     // Crossing into the next tile keeps the cells still in view: re-decoding them was most of the crossing.
+    bool shifted = false;
     if (mvtBackend && decoded3DCells != 0 && zoomLevel == decoded3DZoom &&
         (tlX != decoded3DTlX || tlY != decoded3DTlY))
     {
@@ -5907,6 +5767,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         if (keepCells != 0)
         {
             shiftMvtCells(dx, dy, keepCells);
+            shifted = true;
             decoded3DCells = keepCells;
             decoded3DTlX = tlX;
             decoded3DTlY = tlY;
@@ -5916,8 +5777,8 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     const bool sameGrid = decoded3DCells != 0 && tlX == decoded3DTlX && tlY == decoded3DTlY &&
                           zoomLevel == decoded3DZoom;
     const bool reuse = sameGrid && (wanted & ~decoded3DCells) == 0;
-    // A cell turning into view adds only itself: re-decoding the grid costs one inflate per cell.
-    const bool append = mvtBackend && sameGrid && !reuse;
+    // A cell turning into view adds only itself: re-decoding the grid costs a decode per cell.
+    const bool append = sameGrid && !reuse;
     const uint32_t decodeCells = append ? (wanted & ~decoded3DCells) : wanted;
 
     if (!reuse && !append)
@@ -5941,8 +5802,42 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
 
     const int16_t side = (int16_t)(mapTileSize * 16);
     const int16_t square[8] = {0, 0, side, 0, side, side, 0, side};
-    bool missing = false;
     uint32_t missingBits = 0;
+    const uint32_t baseCells = decoded3DCells;
+    const size_t poolBefore = featurePool.size();
+
+    // The features of the cells already decoded point into their cache buffers: pinned before a new
+    // cell loads, so the load cannot evict them.
+    if (append && !mvtBackend)
+    {
+        for (int cell = 0; cell < tilesGrid * tilesGrid; cell++)
+        {
+            if ((baseCells & (1u << cell)) == 0)
+                continue;
+            size_t pinSize = 0;
+            vectorCacheLookupOrLoad((uint32_t)(tlX + cell % tilesGrid), (uint32_t)(tlY + cell / tilesGrid),
+                                    zoomLevel, pinSize);
+        }
+    }
+
+    auto markCellRanges = [&](int cell, bool atEnd)
+    {
+        for (int i = 0; i < 16; i++)
+        {
+            const uint16_t layerSize = (uint16_t)layers[i].size();
+            const uint16_t casingSize = (uint16_t)layersCasing[i].size();
+            if (atEnd)
+            {
+                p3dLayerRange[cell][i].end = layerSize;
+                p3dCasingRange[cell][i].end = casingSize;
+            }
+            else
+            {
+                p3dLayerRange[cell][i].begin = layerSize;
+                p3dCasingRange[cell][i].begin = casingSize;
+            }
+        }
+    };
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -5965,7 +5860,6 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
                                                                        zoomLevel, dataSize);
             if (data == nullptr || (!mvtBackend && dataSize < NAV_TILE_HDR_SIZE))
             {
-                missing = true;
                 missingBits |= bit;
                 continue;
             }
@@ -5974,10 +5868,17 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
                 if (mvtBackend)
                     decodeVectorFeaturesMvt(data, dataSize, originX, originY, zoomLevel);
                 else
+                {
+                    markCellRanges(gy * tilesGrid + gx, false);
                     decodeVectorFeatures(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
+                    markCellRanges(gy * tilesGrid + gx, true);
+                }
             }
         }
     }
+
+    if (shifted || featurePool.size() != poolBefore)
+        sort3DLabels();
 
     if (mvtBackend && !reuse)
     {
@@ -5987,9 +5888,11 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         decoded3DTlY = tlY;
         decoded3DZoom = zoomLevel;
     }
-    else if (!reuse && !missing)
+    else if (!reuse)
     {
-        decoded3DCells = wanted;
+        // A missing tile is retried alone on the next frame. The cells already decoded were pinned before
+        // the loop, so no eviction inside it dropped them.
+        decoded3DCells = (baseCells | decodeCells) & ~missingBits;
         decoded3DTlX = tlX;
         decoded3DTlY = tlY;
         decoded3DZoom = zoomLevel;
@@ -6016,10 +5919,9 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
             rectSameColor = false;
         rectCount++;
     }
-    // The rectangles come from every decoded tile, which on reuse are more than the ones wanted now.
-    const uint32_t groundCells = (reuse || mvtBackend) ? decoded3DCells : (wanted & ~missingBits);
+    // The rectangles come from every decoded tile, which on reuse or append are more than the ones wanted now.
     const bool groundFromRect = rectCount > 0 && rectSameColor &&
-                                rectCount == (uint32_t)__builtin_popcount(groundCells);
+                                rectCount == (uint32_t)__builtin_popcount(decoded3DCells);
     const uint16_t groundColor = groundFromRect ? rectColor : mapFillColor;
 
     draw3DVectorGround(view, skyRaw, (uint16_t)((groundColor >> 8) | (groundColor << 8)));
@@ -6043,28 +5945,54 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
                                ref.tileOffsetX + ref.x2, ref.tileOffsetY + ref.y2);
     };
 
+    auto drawLayerFeature = [&](uint16_t idx, int layer)
+    {
+        const FeatureRef& feat = featurePool[idx];
+        if (groundFromRect && layer == 0 && isGroundRect(feat))
+            return;
+        if (!visible(feat))
+            return;
+        if (feat.geomType == NavGeomType::Polygon)
+            draw3DVectorPolygon(view, feat);
+        else if (feat.geomType == NavGeomType::LineString)
+            draw3DVectorLine(view, feat, feat.casing);
+        else if (feat.geomType == NavGeomType::Point)
+            draw3DVectorPoint(view, feat);
+    };
+    auto drawCasingFeature = [&](uint16_t idx)
+    {
+        const FeatureRef& feat = featurePool[idx];
+        if (visible(feat))
+            draw3DVectorLine(view, feat, false);
+    };
+
+    // NAV1 keeps every cell decoded while the grid holds, so only the cells in view are walked: a feature
+    // lies inside its cell, and a cell out of view has no feature in view.
+    const uint32_t drawCells = wanted & decoded3DCells;
+    const int cellCount = tilesGrid * tilesGrid;
     for (int i = 0; i < 16; i++)
     {
-        for (uint16_t idx : layers[i])
+        if (mvtBackend)
         {
-            const FeatureRef& feat = featurePool[idx];
-            if (groundFromRect && i == 0 && isGroundRect(feat))
-                continue;
-            if (!visible(feat))
-                continue;
-            if (feat.geomType == NavGeomType::Polygon)
-                draw3DVectorPolygon(view, feat);
-            else if (feat.geomType == NavGeomType::LineString)
-                draw3DVectorLine(view, feat, feat.casing);
-            else if (feat.geomType == NavGeomType::Point)
-                draw3DVectorPoint(view, feat);
+            for (uint16_t idx : layers[i])
+                drawLayerFeature(idx, i);
+            for (uint16_t idx : layersCasing[i])
+                drawCasingFeature(idx);
+            continue;
         }
-        for (uint16_t idx : layersCasing[i])
+        for (int cell = 0; cell < cellCount; cell++)
         {
-            const FeatureRef& feat = featurePool[idx];
-            if (!visible(feat))
+            if ((drawCells & (1u << cell)) == 0)
                 continue;
-            draw3DVectorLine(view, feat, false);
+            for (uint16_t k = p3dLayerRange[cell][i].begin; k < p3dLayerRange[cell][i].end; k++)
+                drawLayerFeature(layers[i][k], i);
+        }
+        for (int cell = 0; cell < cellCount; cell++)
+        {
+            if ((drawCells & (1u << cell)) == 0)
+                continue;
+            for (uint16_t k = p3dCasingRange[cell][i].begin; k < p3dCasingRange[cell][i].end; k++)
+                drawCasingFeature(layersCasing[i][k]);
         }
     }
 }
@@ -6347,6 +6275,8 @@ uint8_t* Maps::claimCacheBuffer(size_t neededSize, size_t& outCapacity)
 /**
  * @brief Drops the least recently used unpinned tile and returns its buffer to the free list.
  *
+ * @details The decoded 3D cells are dropped only when the tile is one of them: their features point into it.
+ *
  * @return False when every entry is pinned.
  */
 bool Maps::evictCacheEntry()
@@ -6360,14 +6290,47 @@ bool Maps::evictCacheEntry()
     if (lru == -1)
         return false;
 
+    const uint64_t evictedHash = vectorCache[lru].tileHash;
     bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
     vectorCache.erase(vectorCache.begin() + lru);
-    decoded3DCells = 0;
+
+    for (int cell = 0; decoded3DCells != 0 && cell < tilesGrid * tilesGrid; cell++)
+    {
+        if ((decoded3DCells & (1u << cell)) == 0)
+            continue;
+        if (tilePoolKeyOf((uint32_t)(decoded3DTlX + cell % tilesGrid), (uint32_t)(decoded3DTlY + cell / tilesGrid),
+                          decoded3DZoom) == evictedHash)
+            decoded3DCells = 0;
+    }
     return true;
 }
 
 /**
- * @brief Gets a tile buffer from the free list or, failing that, from PSRAM.
+ * @brief Tells whether the tile cache may take more PSRAM instead of evicting a tile.
+ *
+ * @details Decided by the PSRAM free at this moment, so any board grows only while it has room.
+ *
+ * @param extraBytes Bytes about to be allocated.
+ * @return True while the cache keeps its bounds and leaves the PSRAM floor free.
+ */
+bool Maps::cacheCanGrow(size_t extraBytes) const
+{
+    if (vectorCache.size() >= CACHE_GROW_ENTRIES)
+        return false;
+
+    size_t held = extraBytes;
+    for (const auto& entry : vectorCache)
+        held += entry.capacity;
+    for (const auto& freeBuf : bufferFreeList)
+        held += freeBuf.capacity;
+    if (held > CACHE_GROW_BYTES)
+        return false;
+
+    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= CACHE_FREE_FLOOR_BYTES + extraBytes;
+}
+
+/**
+ * @brief Gets a tile buffer from the free list, from spare PSRAM or by evicting a tile.
  *
  * @param tileSize    Bytes of the tile.
  * @param outCapacity Capacity of the returned buffer in bytes.
@@ -6376,7 +6339,15 @@ bool Maps::evictCacheEntry()
 uint8_t* Maps::allocCacheBuffer(size_t tileSize, size_t& outCapacity)
 {
     const size_t bufferSize = cacheBufferClass(tileSize);
-    uint8_t* data = claimCacheBuffer(bufferSize, outCapacity);
+    uint8_t* data = acquireCacheBuffer(bufferSize, outCapacity);
+    if (!data && cacheCanGrow(bufferSize))
+    {
+        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
+        if (data)
+            outCapacity = bufferSize;
+    }
+    if (!data)
+        data = claimCacheBuffer(bufferSize, outCapacity);
     if (!data)
     {
         data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
@@ -6401,7 +6372,7 @@ uint8_t* Maps::allocCacheBuffer(size_t tileSize, size_t& outCapacity)
  */
 void Maps::storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity)
 {
-    if (vectorCache.size() >= NAV_DATA_CACHE_SIZE)
+    if (vectorCache.size() >= NAV_DATA_CACHE_SIZE && !cacheCanGrow(0))
         evictCacheEntry();
     vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0, capacity});
 }
@@ -6489,7 +6460,15 @@ void Maps::decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t sc
                 if (priority < 16)
                 {
                     if (geomType == (uint8_t)NavGeomType::Text)
+                    {
+                        // The box of a text is only read by the cull above: from here on it keeps the measured size.
+                        FeatureRef& text = featurePool.back();
+                        text.x1 = 0;
+                        text.y1 = 0;
+                        text.x2 = 0;
+                        text.y2 = 0;
                         layersText[priority].push_back(poolIdx);
+                    }
                     else
                         layers[priority].push_back(poolIdx);
                     if (geomType == (uint8_t)NavGeomType::LineString && hasCasing)
