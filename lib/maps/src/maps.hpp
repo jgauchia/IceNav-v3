@@ -223,7 +223,7 @@ private:
     void reserveVectorPools();
     void loadMapFont();
 
-    /** @brief Decoded vector feature queued for drawing. */
+    /** @brief Decoded vector feature queued for drawing; a text keeps its measured size in the box, 0 until then. */
     struct FeatureRef
     {
         uint8_t* ptr;
@@ -266,6 +266,10 @@ private:
 #else
     static const uint8_t NAV_DATA_CACHE_SIZE = 12;
 #endif
+    /** @brief Entries, bytes and free PSRAM left that bound the growth of the tile cache. */
+    static const uint8_t CACHE_GROW_ENTRIES = 48;
+    static const size_t CACHE_GROW_BYTES = 2u * 1024u * 1024u;
+    static const size_t CACHE_FREE_FLOOR_BYTES = 4u * 1024u * 1024u;
     std::vector<NavDataCache, PsramAllocator<NavDataCache>> vectorCache;
     std::vector<NavFreeBuffer, PsramAllocator<NavFreeBuffer>> bufferFreeList;
     uint32_t cacheCounter = 0;
@@ -307,6 +311,7 @@ private:
     int32_t decoded3DTlX = 0;       ///< Grid origin column of those cells.
     int32_t decoded3DTlY = 0;       ///< Grid origin row of those cells.
     uint8_t decoded3DZoom = 0;      ///< Zoom of those cells.
+    bool tiles2DSkipped = false;    ///< The 3D view left queued 2D tiles unpainted.
     std::vector<uint16_t, PsramAllocator<uint16_t>> ringEndsCache;
     std::vector<LabelRect, PsramAllocator<LabelRect>> placedLabelsCache;
     std::vector<TileLabel, PsramAllocator<TileLabel>> tileLabels[TILE_LABEL_SLOTS];
@@ -347,8 +352,7 @@ private:
     /**
      * @brief Ground-plane to viewport mapping of the pseudo-3D pass.
      *
-     * @details Same heading, anchor, horizon and tilt the sampling uses, so an overlay lands
-     *          on the pixel its ground point is read from.
+     * @details The terrain and the overlays share it, so an overlay lands on its ground point.
      */
     struct P3DView
     {
@@ -396,6 +400,8 @@ private:
     void forEachTileLabel(VisitFn visit);
     bool labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) const;
     bool measureTileLabel(TileLabel& label, int& tw, int& th);
+    bool readTextFeature(const FeatureRef& feat, TileLabel& label) const;
+    void sort3DLabels();
     bool ensureLabelSprite();
     uint8_t trackWidthPx() const;
     /** @brief Zoom the track points are projected at once; every map zoom is a shift away from it. */
@@ -453,9 +459,6 @@ private:
     bool fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
     static constexpr size_t kTileBytes = (size_t)mapTileSize * mapTileSize * 2;
     uint8_t* tilePixels(int8_t slot) const;
-    void build3DCellTable(int32_t tlX, int32_t tlY);
-    bool p3dCellTableMatches(int32_t tlX, int32_t tlY) const;
-    bool p3dCellTableHoldsKeys() const;
     bool tileInWindow(int gx, int gy, int16_t slack = -1) const;
     bool tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const;
     bool stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
@@ -472,6 +475,7 @@ private:
     uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
     uint8_t* claimCacheBuffer(size_t neededSize, size_t& outCapacity);
     bool evictCacheEntry();
+    bool cacheCanGrow(size_t extraBytes) const;
     uint8_t* allocCacheBuffer(size_t tileSize, size_t& outCapacity);
     void storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity);
     bool resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY);
