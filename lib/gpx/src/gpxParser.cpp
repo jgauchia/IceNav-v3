@@ -33,8 +33,37 @@ std::string formatFloat(float value, int precision)
  * @param filePath Path to the GPX file.
  */
 GPXParser::GPXParser(const char* filePath) : filePath(filePath) {}
+
+/**
+ * @brief Constructs a parser with no file path.
+ */
 GPXParser::GPXParser() : filePath("") {}
+
+/**
+ * @brief Destroys the parser.
+ */
 GPXParser::~GPXParser() {}
+
+/**
+ * @brief Decodes the XML entities and CDATA of a raw element text.
+ *
+ * @details The list is built line by line, while waypoints are searched with
+ *          tinyxml2, so both must see the same name.
+ *
+ * @param raw Text found between the opening and closing tags.
+ * @return Decoded text, or the raw text when it is not valid XML.
+ */
+static std::string decodeXmlText(const std::string& raw)
+{
+    if (raw.find('&') == std::string::npos && raw.find("<![CDATA[") == std::string::npos)
+        return raw;
+    tinyxml2::XMLDocument doc;
+    const std::string wrapped = "<t>" + raw + "</t>";
+    if (doc.Parse(wrapped.c_str()) != tinyxml2::XML_SUCCESS)
+        return raw;
+    const char* text = doc.RootElement()->GetText();
+    return text ? text : "";
+}
 
 /**
  * @brief Retrieve tag elements value list from all GPX files in a folder.
@@ -72,6 +101,7 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                     std::string startTag = "<" + std::string(tag);
                     std::string searchElement = "<" + std::string(element) + ">";
                     std::string endElement = "</" + std::string(element) + ">";
+                    std::string emptyElement = "<" + std::string(element) + "/>";
                     bool inTargetTag = false;
 
                     while (fgets(line, sizeof(line), file))
@@ -84,6 +114,12 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                                 inTargetTag = true;
                         }
 
+                        if (inTargetTag && strstr(line, emptyElement.c_str()))
+                        {
+                            elementValue.push_back("");
+                            inTargetTag = false;
+                        }
+
                         if (inTargetTag)
                         {
                             char* s = strstr(line, searchElement.c_str());
@@ -93,7 +129,7 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                                 char* e = strstr(s, endElement.c_str());
                                 if (e)
                                 {
-                                    elementValue.push_back(std::string(s, e - s));
+                                    elementValue.push_back(decodeXmlText(std::string(s, e - s)));
                                     inTargetTag = false; // Reset for next tag occurrence
                                 }
                             }
@@ -133,7 +169,10 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
     for (tinyxml2::XMLElement* Tag = root->FirstChildElement(tag); Tag != nullptr; Tag = Tag->NextSiblingElement(tag))
     {
         tinyxml2::XMLElement* nameElement = Tag->FirstChildElement(gpxNameElem);
-        if (nameElement && nameElement->GetText() && strcmp(nameElement->GetText(), name) == 0)
+        if (!nameElement)
+            continue;
+        const char* text = nameElement->GetText() ? nameElement->GetText() : "";
+        if (strcmp(text, name) == 0)
         {
             root->DeleteChild(Tag);
             if (doc.SaveFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
@@ -145,6 +184,38 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
         }
     }
     return false;
+}
+
+/**
+ * @brief Duplicates the text of an XML element.
+ *
+ * @details Empty elements have no text node, so GetText() returns nullptr.
+ *
+ * @param element Element to read, may be nullptr.
+ * @return Heap copy of the text, or nullptr when there is none.
+ */
+static char* copyElementText(const tinyxml2::XMLElement* element)
+{
+    if (!element || !element->GetText())
+        return nullptr;
+    return strdup(element->GetText());
+}
+
+/**
+ * @brief Frees the strings of a waypoint filled by getWaypointInfo().
+ *
+ * @details Not for waypoints whose strings point to memory owned elsewhere.
+ *
+ * @param wp Waypoint to release, its string pointers are left null.
+ */
+void releaseWaypoint(wayPoint& wp)
+{
+    char** strings[] = {&wp.time, &wp.name, &wp.desc, &wp.src, &wp.sym, &wp.type};
+    for (char** text : strings)
+    {
+        free(*text);
+        *text = nullptr;
+    }
 }
 
 /**
@@ -166,9 +237,12 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
     for (wpt = root->FirstChildElement(gpxWaypointTag); wpt != nullptr; wpt = wpt->NextSiblingElement(gpxWaypointTag))
     {
         tinyxml2::XMLElement* nameElement = wpt->FirstChildElement(gpxNameElem);
-        if (nameElement && strcmp(nameElement->GetText(), name) == 0)
+        if (!nameElement)
+            continue;
+        const char* text = nameElement->GetText() ? nameElement->GetText() : "";
+        if (strcmp(text, name) == 0)
         {
-            wp.name = strdup(nameElement->GetText());
+            wp.name = strdup(text);
             break;
         }
     }
@@ -180,21 +254,11 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
         element = wpt->FirstChildElement(gpxEleElem);
         if (element) 
             wp.ele = static_cast<float>(element->DoubleText());
-        element = wpt->FirstChildElement(gpxTimeElem);
-        if (element)
-            wp.time = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxDescElem);
-        if (element) 
-            wp.desc = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxSrcElem);
-        if (element) 
-            wp.src = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxSymElem);
-        if (element) 
-            wp.sym = strdup(element->GetText());
-        element = wpt->FirstChildElement(gpxTypeElem);
-        if (element) 
-            wp.type = strdup(element->GetText());
+        wp.time = copyElementText(wpt->FirstChildElement(gpxTimeElem));
+        wp.desc = copyElementText(wpt->FirstChildElement(gpxDescElem));
+        wp.src = copyElementText(wpt->FirstChildElement(gpxSrcElem));
+        wp.sym = copyElementText(wpt->FirstChildElement(gpxSymElem));
+        wp.type = copyElementText(wpt->FirstChildElement(gpxTypeElem));
         element = wpt->FirstChildElement(gpxSatElem);
         if (element) 
             wp.sat = static_cast<uint8_t>(element->UnsignedText());
@@ -287,6 +351,9 @@ static void updateBounds(TrackSegment& seg, const wayPoint& point)
 /**
 * @brief Rebuilds the spatial segment index of a track vector into navCtx.trackIndex.
 *
+* @details Used by the global search of findClosestTrackPoint. Call it again whenever the
+*          point vector is rebuilt, since every point index shifts.
+*
 * @param trackData Vector of track points to index.
 */
 void buildTrackIndex(TrackVector& trackData)
@@ -340,6 +407,12 @@ bool GPXParser::loadTrack(TrackVector& trackData)
     }
 }
 
+/**
+ * @brief Parses the track points of the GPX file line by line.
+ *
+ * @param trackData Vector to store points.
+ * @return true if successful.
+ */
 bool GPXParser::loadTrackImpl(TrackVector& trackData)
 {
     FILE* file = fopen(filePath.c_str(), "r");
@@ -389,17 +462,20 @@ bool GPXParser::loadTrackImpl(TrackVector& trackData)
             }
             if (latFound && lonFound)
             {
-                // Read child elements of <trkpt> until </trkpt>
-                while (fgets(line, sizeof(line), file))
+                // Child elements may share the line with the opening tag
+                const char* content = strstr(line, "<trkpt");
+                if (!content)
+                    content = line;
+                const char* tagEnd = strchr(content, '>');
+                const bool selfClosed = tagEnd && tagEnd > line && tagEnd[-1] == '/';
+                while (!selfClosed)
                 {
-                    if (strstr(line, "</trkpt>"))
-                        break;
-                    char* eleStart = strstr(line, "<ele>");
+                    const char* eleStart = strstr(content, "<ele>");
                     if (eleStart)
-                    {
-                        eleStart += 5;
-                        point.ele = strtof(eleStart, nullptr);
-                    }
+                        point.ele = strtof(eleStart + 5, nullptr);
+                    if (strstr(content, "</trkpt>") || !fgets(line, sizeof(line), file))
+                        break;
+                    content = line;
                 }
                 trackData.push_back(point);
             }

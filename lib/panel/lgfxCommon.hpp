@@ -55,6 +55,11 @@
     #endif
 #endif
 
+// A parallel bus copies each flushed area through internal RAM, so LVGL renders in the panel byte order.
+#if defined(PANEL_BUS_PARALLEL8) || defined(PANEL_BUS_PARALLEL16)
+    #define PANEL_SWAPPED_RENDER
+#endif
+
 #if defined(PANEL_BUS_SPI)
     #ifndef PANEL_PIN_SCLK
         #define PANEL_PIN_SCLK TFT_SPI_SCLK
@@ -74,6 +79,9 @@
     #ifndef PANEL_PIN_RST
         #define PANEL_PIN_RST TFT_SPI_RST
     #endif
+#endif
+#ifndef PANEL_PIN_CS
+    #define PANEL_PIN_CS -1
 #endif
 
 #if defined(TOUCH_XPT2046)
@@ -195,11 +203,7 @@ class LGFX : public lgfx::LGFX_Device
 
             {
                 auto cfg = panelInstance.config();
-                #if defined(PANEL_BUS_SPI)
-                    cfg.pin_cs = PANEL_PIN_CS;
-                #else
-                    cfg.pin_cs = -1;
-                #endif
+                cfg.pin_cs = PANEL_PIN_CS;
                 cfg.pin_rst = PANEL_PIN_RST;
                 cfg.pin_busy = -1;
                 cfg.panel_width = PANEL_WIDTH;

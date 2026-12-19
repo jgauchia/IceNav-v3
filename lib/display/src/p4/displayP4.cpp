@@ -20,6 +20,7 @@
 #ifdef PANEL_BUS_DSI
     #include <esp_lcd_panel_ops.h>
     #include "esp_heap_caps.h"
+    static const char *TAG = "DISPLAY";
 #endif
 
 /**
@@ -30,51 +31,104 @@
 class DisplayP4 : public IDisplay
 {
 public:
+    /**
+     * @brief Initializes the panel.
+     */
     void init() override
     {
         initTFT();
     }
 
+    /**
+     * @brief Display width in the current rotation.
+     *
+     * @return Width in pixels.
+     */
     uint16_t width() const override
     {
         return tft.width();
     }
 
+    /**
+     * @brief Display height in the current rotation.
+     *
+     * @return Height in pixels.
+     */
     uint16_t height() const override
     {
         return tft.height();
     }
 
+    /**
+     * @brief Sets the backlight level.
+     *
+     * @param value Brightness value.
+     */
     void setBrightness(uint8_t value) override
     {
         tft.setBrightness(value);
     }
 
+    /**
+     * @brief Sets the panel rotation.
+     *
+     * @param rotation Rotation index.
+     */
     void setRotation(uint8_t rotation) override
     {
         tft.setRotation(rotation);
     }
 
+    /**
+     * @brief Fills the whole screen with one color.
+     *
+     * @param color Fill color.
+     */
     void clear(uint32_t color) override
     {
         tft.fillScreen(color);
     }
 
+    /**
+     * @brief Wakes the display and restores the backlight.
+     *
+     * @param brightness Brightness to restore.
+     */
     void sleepOn(uint8_t brightness) override
     {
+        #ifdef PANEL_BUS_DSI
+            // ESP_LOGE is compiled out by CORE_DEBUG_LEVEL=0, ESP_LOG_LEVEL is runtime filtered.
+            if (!static_cast<PANEL_TYPE *>(tft.getPanel())->resumeDpi())
+                ESP_LOG_LEVEL(ESP_LOG_ERROR, TAG, "DSI panel resume failed");
+        #endif
         tftOn(brightness);
     }
 
+    /**
+     * @brief Turns the display off before sleeping.
+     */
     void sleepOff() override
     {
         tftOff();
+        #ifdef PANEL_BUS_DSI
+            // Deleting the panel frees the framebuffers, so the last flush must be complete.
+            tft.waitDisplay();
+            // The bridge fetches the framebuffer all the time, so light sleep needs it released.
+            static_cast<PANEL_TYPE *>(tft.getPanel())->suspendDpi();
+        #endif
     }
 
+    /**
+     * @brief Sends a rendered area to the panel and copies it to the capture buffer when one is set.
+     *
+     * @param area Area to update.
+     * @param pixels Pixel data of the area.
+     */
     void flush(const DisplayArea &area, uint16_t *pixels) override
     {
         #ifdef PANEL_BUS_DSI
-            // LVGL render mode FULL guarantees one flush per frame with the
-            // full-screen draw buffer — no shadow copy needed.
+            // LVGL renders into the non-scanning DPI framebuffer and presents
+            // it at a frame boundary, avoiding a full-frame PSRAM copy.
             // area reflects the logical (post-rotation) dimensions.
             int32_t w = area.x2 - area.x1 + 1;
             int32_t h = area.y2 - area.y1 + 1;
@@ -104,20 +158,23 @@ public:
                     }
                     esp_lcd_panel_draw_bitmap(static_cast<PANEL_TYPE *>(tft.getPanel())->panelHandle(), 0, 0, tft.width(), tft.height(), rotBuf);
                     tft.waitDisplay();
-                    if (_captureBuffer != nullptr)
-                        memcpy(_captureBuffer, rotBuf, _captureWidth * _captureHeight * sizeof(uint16_t));
+                    if (captureBuffer != nullptr)
+                        memcpy(captureBuffer, rotBuf, captureWidth * captureHeight * sizeof(uint16_t));
                     return;
                 }
             }
-            if (_captureBuffer != nullptr)
+            if (captureBuffer != nullptr)
                 captureArea(area, pixels);
             esp_lcd_panel_draw_bitmap(static_cast<PANEL_TYPE *>(tft.getPanel())->panelHandle(), 0, 0, tft.width(), tft.height(), pixels);
+            auto panel = static_cast<PANEL_TYPE *>(tft.getPanel());
+            if (panel->notePresented(pixels))
+                panel->armSwapWait();
         #else
             uint32_t w = area.x2 - area.x1 + 1;
             uint32_t h = area.y2 - area.y1 + 1;
             tft.waitDMA();
             tft.waitDisplay();
-            if (_captureBuffer != nullptr)
+            if (captureBuffer != nullptr)
                 captureArea(area, pixels);
             tft.setSwapBytes(true);
             tft.setAddrWindow(area.x1, area.y1, w, h);
@@ -126,6 +183,9 @@ public:
         #endif
     }
 
+    /**
+     * @brief Blocks until the pending transfer finishes.
+     */
     void waitFlushDone() override
     {
         #ifdef PANEL_BUS_DSI
@@ -135,33 +195,50 @@ public:
         #endif
     }
 
+    /**
+     * @brief Starts copying every flushed area into a buffer.
+     *
+     * @param buffer Destination buffer.
+     * @param width Buffer width in pixels.
+     * @param height Buffer height in pixels.
+     * @return Always true.
+     */
     bool beginCapture(uint16_t *buffer, uint16_t width, uint16_t height) override
     {
-        _captureBuffer = buffer;
-        _captureWidth = width;
-        _captureHeight = height;
+        captureBuffer = buffer;
+        captureWidth = width;
+        captureHeight = height;
         return true;
     }
 
+    /**
+     * @brief Stops the screen capture.
+     */
     void endCapture() override
     {
-        _captureBuffer = nullptr;
-        _captureWidth = 0;
-        _captureHeight = 0;
+        captureBuffer = nullptr;
+        captureWidth = 0;
+        captureHeight = 0;
     }
 
 private:
+    /**
+     * @brief Copies a flushed area into the capture buffer.
+     *
+     * @param area Area being flushed.
+     * @param pixels Pixel data of the area.
+     */
     void captureArea(const DisplayArea &area, uint16_t *pixels)
     {
         uint32_t w = area.x2 - area.x1 + 1;
         uint32_t h = area.y2 - area.y1 + 1;
         for (uint32_t y = 0; y < h; ++y)
-            memcpy(_captureBuffer + (area.y1 + y) * _captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
+            memcpy(captureBuffer + (area.y1 + y) * captureWidth + area.x1, pixels + y * w, w * sizeof(uint16_t));
     }
 
-    uint16_t *_captureBuffer = nullptr;
-    uint16_t _captureWidth = 0;
-    uint16_t _captureHeight = 0;
+    uint16_t *captureBuffer = nullptr;
+    uint16_t captureWidth = 0;
+    uint16_t captureHeight = 0;
     uint16_t *rotBuf = nullptr;
     uint32_t rotBufSize = 0;
 };
@@ -169,6 +246,7 @@ private:
 /**
  * @brief Provides the P4 display implementation as the Layer-1 .
  *
+ * @return The P4 display implementation.
  */
 IDisplay &display()
 {
@@ -179,6 +257,9 @@ IDisplay &display()
 /**
  * @brief Returns the global LovyanGFX device map canvases attach to.
  *
+ * @details Lets the map renderer create canvases without referencing the board display object.
+ *
+ * @return The board display device.
  */
 LovyanGFX *mapCanvasParent()
 {

@@ -15,6 +15,7 @@
 #include "gps.hpp"
 #include "battery.hpp"
 #include "compass.hpp"
+#include "mapCatalog.hpp"
 
 /**
  * @brief Map and Zoom configuration variables
@@ -55,7 +56,6 @@ extern uint16_t sunPosY;        /**< Sunrise/Sunset widget position Y */
  */
 extern bool enableWeb;          /**< Enable or disable web file server */
 extern int8_t tempOffset;       /**< BME temperature sensor offset */
-extern bool calculateDST;       /**< Daylight Saving Time calculation flag */
 extern bool nmeaDebugTileEnabled; /**< Show the NMEA debug tile */
 
 /**
@@ -71,6 +71,7 @@ struct MAP
     bool mapRotationComp;   /**< Rotate map with compass heading */
     bool showMapSpeed;      /**< Show speed in map screen */
     bool vectorMap;         /**< Map type: true for vector, false for rendered */
+    bool pmtilesMap;        /**< Vector backend: true for PMTiles, false for native packs */
     bool showMapScale;      /**< Show map scale on screen */
     bool showClimb;         /**< Show Climb analyzer */
     bool map3D;             /**< Enable pseudo-3D perspective view */
@@ -90,8 +91,10 @@ struct NAVIGATION
 extern NAVIGATION navSet; /**< Global instance for navigation settings */
 
 void loadPreferences();
+void saveMapKind(MapKind kind);
+MapKind activeMapKind();
+uint8_t stepMapZoom(uint8_t level, bool up);
 
 void saveGPSBaud(uint16_t gpsBaud);
 void saveGPSUpdateRate(uint16_t gpsUpdateRate);
 void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY);
-void printSettings();

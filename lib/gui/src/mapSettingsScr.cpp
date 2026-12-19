@@ -7,6 +7,7 @@
  */
 
 #include "mapSettingsScr.hpp"
+#include <cstring>
 
 lv_obj_t *mapSettingsScreen; /**< Map Settings Screen. */
 
@@ -17,6 +18,86 @@ extern lv_obj_t *scaleWidget;
 extern lv_obj_t *zoomLabel;
 
 extern Maps mapView;
+
+static MapKind listedKinds[MAP_KIND_COUNT]; /**< Map type shown at each dropdown position */
+static uint8_t listedCount = 0;             /**< Map types shown in the dropdown */
+
+/**
+ * @brief Fill the map type dropdown with the map types found on the SD card.
+ *
+ * @details Without any map type it shows a disabled "NO MAP" entry.
+ */
+static void fillMapTypeList()
+{
+    char options[32] = "";
+    uint16_t selected = 0;
+    MapKind active = activeMapKind();
+    listedCount = 0;
+    for (uint8_t kind = 0; kind < MAP_KIND_COUNT; kind++)
+    {
+        if (!isMapKindAvailable((MapKind)kind))
+            continue;
+        if ((MapKind)kind == active)
+            selected = listedCount;
+        if (listedCount > 0)
+            strlcat(options, "\n", sizeof(options));
+        strlcat(options, mapKindName((MapKind)kind), sizeof(options));
+        listedKinds[listedCount] = (MapKind)kind;
+        listedCount++;
+    }
+
+    if (listedCount == 0)
+    {
+        lv_dropdown_set_options(mapType, "NO MAP");
+        lv_obj_add_state(mapType, LV_STATE_DISABLED);
+        return;
+    }
+    lv_dropdown_set_options(mapType, options);
+    lv_dropdown_set_selected(mapType, selected);
+    lv_obj_remove_state(mapType, LV_STATE_DISABLED);
+}
+
+/**
+ * @brief Enable or disable the default zoom buttons and spinbox.
+ *
+ * @param enabled True to enable them, false to disable them.
+ */
+static void setZoomControlsEnabled(bool enabled)
+{
+    lv_obj_t *controls[] = {zoomBtnUp, zoomLevel, zoomBtnDown};
+    for (lv_obj_t *control : controls)
+    {
+        if (enabled)
+            lv_obj_remove_state(control, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(control, LV_STATE_DISABLED);
+    }
+}
+
+/**
+ * @brief Rescan the SD card and update the map type list and the default zoom range.
+ *
+ * @details Without any map type the default zoom controls are disabled.
+ */
+void refreshMapSettingsScr()
+{
+    scanMapCatalog();
+    fillMapTypeList();
+    setZoomControlsEnabled(listedCount > 0);
+    MapKind kind = activeMapKind();
+    if (!isMapKindAvailable(kind))
+        return;
+    minZoom = minZoomOf(kind);
+    maxZoom = maxZoomOf(kind);
+    uint8_t fitted = fitZoomOf(kind, defaultZoom);
+    if (fitted != defaultZoom)
+    {
+        defaultZoom = fitted;
+        cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
+    }
+    lv_spinbox_set_range(zoomLevel, minZoom, maxZoom);
+    lv_spinbox_set_value(zoomLevel, defaultZoom);
+}
 
 /**
  * @brief Handles events for map settings UI elements, updating configuration, UI visibility, and persistent storage as needed.
@@ -32,7 +113,7 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (needReboot)
         {
-            cfg.saveBool(PKEYS::KMAP_VECTOR, mapSet.vectorMap);
+            saveMapKind(activeMapKind());
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
             lv_obj_delete(mapSettingsScreen);
             showRestartScr();
@@ -45,8 +126,8 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_LONG_PRESSED_REPEAT)
         {
-            lv_spinbox_increment(zoomLevel);
-            defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+            defaultZoom = stepMapZoom(defaultZoom, true);
+            lv_spinbox_set_value(zoomLevel, defaultZoom);
             zoom = defaultZoom;
             lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
@@ -57,8 +138,8 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         if (code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_LONG_PRESSED_REPEAT)
         {
-            lv_spinbox_decrement(zoomLevel);
-            defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+            defaultZoom = stepMapZoom(defaultZoom, false);
+            lv_spinbox_set_value(zoomLevel, defaultZoom);
             zoom = defaultZoom;
             lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
@@ -67,11 +148,16 @@ static void mapSettingsEvents(lv_event_t *event)
 
     if (obj == mapType)
     {
-        mapSet.vectorMap = lv_obj_has_state(obj, LV_STATE_CHECKED);
-        minZoom = 6;
-        maxZoom = 17;
+        MapKind kind = listedKinds[lv_dropdown_get_selected(obj)];
+        mapSet.vectorMap = kind != MapKind::Png;
+        mapSet.pmtilesMap = kind == MapKind::Pmtiles;
+        saveMapKind(kind);
+        minZoom = minZoomOf(kind);
+        maxZoom = maxZoomOf(kind);
+        defaultZoom = fitZoomOf(kind, defaultZoom);
+        cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
         lv_spinbox_set_range(zoomLevel, minZoom, maxZoom);
-        defaultZoom = (uint8_t)lv_spinbox_get_value(zoomLevel);
+        lv_spinbox_set_value(zoomLevel, defaultZoom);
         zoom = defaultZoom;
         lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
         needReboot = true;
@@ -79,7 +165,7 @@ static void mapSettingsEvents(lv_event_t *event)
 
     if (obj == mapSwitch)
     {
-        mapSet.mapRotationComp = lv_obj_has_state(obj, LV_STATE_CHECKED);
+        mapSet.mapRotationComp = lv_dropdown_get_selected(obj) == 1;
         cfg.saveBool(PKEYS::KMAP_ROT_MODE, mapSet.mapRotationComp);
     }
 
@@ -134,6 +220,7 @@ static void mapSettingsEvents(lv_event_t *event)
         mapView.updateMap();
     }
 
+
     if (obj == mapType)
     {
         if (mapSet.vectorMap)
@@ -156,34 +243,45 @@ void createMapSettingsScr()
     lv_obj_set_size(mapSettingsOptions, TFT_WIDTH, TFT_HEIGHT - 60);
     lv_obj_t *label;
     // Map Type
-    list = lv_list_add_button(mapSettingsOptions, NULL, "Map Type\nRENDER/VECTOR");
+    list = lv_list_add_button(mapSettingsOptions, NULL, "Map Type");
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
     lv_obj_set_style_text_font(list, fontOptions, 0);
-    mapType = lv_switch_create(list);
-    label = lv_label_create(mapType);
-    lv_label_set_text_static(label, "V   R");
-    lv_obj_center(label);
-    if (mapSet.vectorMap)
-        lv_obj_add_state(mapType, LV_STATE_CHECKED);
-    else
-        lv_obj_remove_state(mapType, LV_STATE_CHECKED);
+    mapType = lv_dropdown_create(list);
+    fillMapTypeList();
+    lv_obj_t *item = lv_dropdown_get_list(mapType);
+    lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_align_to(mapType, list, LV_ALIGN_RIGHT_MID, 0, 0);
+#if defined(LARGE_SCREEN) && !defined(EXTRA_LARGE_SCREEN) && !defined(T4_S3)
+    lv_obj_set_width(mapType, TFT_WIDTH * 2 / 5);
+    lv_obj_set_style_text_font(mapType, fontMedium, 0);
+    lv_obj_set_style_text_font(item, fontMedium, 0);
+#else
+    lv_obj_set_width(mapType, TFT_WIDTH / 3);
+#endif
     lv_obj_add_event_cb(mapType, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
     // Map Rotation
-    list = lv_list_add_button(mapSettingsOptions, NULL, "Map Rotation Mode\nHEADING/COMPASS");
+#if defined(LARGE_SCREEN) && !defined(EXTRA_LARGE_SCREEN) && !defined(T4_S3)
+    list = lv_list_add_button(mapSettingsOptions, NULL, "Map Rotation\nMode");
+#else
+    list = lv_list_add_button(mapSettingsOptions, NULL, "Map Rotation Mode");
+#endif
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
     lv_obj_set_style_text_font(list, fontOptions, 0);
-    mapSwitch = lv_switch_create(list);
-    label = lv_label_create(mapSwitch);
-    lv_label_set_text_static(label, "C   H");
-    lv_obj_center(label);
-    if (mapSet.mapRotationComp)
-        lv_obj_add_state(mapSwitch, LV_STATE_CHECKED);
-    else
-        lv_obj_remove_state(mapSwitch, LV_STATE_CHECKED);
+    mapSwitch = lv_dropdown_create(list);
+    lv_dropdown_set_options(mapSwitch, "HEADING\nCOMPASS");
+    lv_dropdown_set_selected(mapSwitch, mapSet.mapRotationComp ? 1 : 0);
+    item = lv_dropdown_get_list(mapSwitch);
+    lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_align_to(mapSwitch, list, LV_ALIGN_RIGHT_MID, 0, 0);
+#if defined(LARGE_SCREEN) && !defined(EXTRA_LARGE_SCREEN) && !defined(T4_S3)
+    lv_obj_set_width(mapSwitch, TFT_WIDTH * 2 / 5);
+    lv_obj_set_style_text_font(mapSwitch, fontMedium, 0);
+    lv_obj_set_style_text_font(item, fontMedium, 0);
+#else
+    lv_obj_set_width(mapSwitch, TFT_WIDTH / 3);
+#endif
     lv_obj_add_event_cb(mapSwitch, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
     // Default zoom level
     list = lv_list_add_button(mapSettingsOptions, NULL, "Default\nZoom Level");
@@ -214,9 +312,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list, fontOptions, 0);
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
-    checkCompass = lv_checkbox_create(list);
-    lv_obj_align_to(checkCompass, list, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(checkCompass, " ");
+    checkCompass = lv_switch_create(list);
+    lv_obj_align_to(checkCompass, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.showMapCompass)
         lv_obj_add_state(checkCompass, LV_STATE_CHECKED);
     else
@@ -227,9 +324,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list, fontOptions, 0);
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
-    checkCompassRot = lv_checkbox_create(list);
-    lv_obj_align_to(checkCompassRot, list, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(checkCompassRot, " ");
+    checkCompassRot = lv_switch_create(list);
+    lv_obj_align_to(checkCompassRot, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.compassRotation)
         lv_obj_add_state(checkCompassRot, LV_STATE_CHECKED);
     else
@@ -240,9 +336,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list, fontOptions, 0);
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
-    checkSpeed = lv_checkbox_create(list);
-    lv_obj_align_to(checkSpeed, list, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(checkSpeed, " ");
+    checkSpeed = lv_switch_create(list);
+    lv_obj_align_to(checkSpeed, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.showMapSpeed)
         lv_obj_add_state(checkSpeed, LV_STATE_CHECKED);
     else
@@ -253,9 +348,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list, fontOptions, 0);
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
-    checkScale = lv_checkbox_create(list);
-    lv_obj_align_to(checkScale, list, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(checkScale, " ");
+    checkScale = lv_switch_create(list);
+    lv_obj_align_to(checkScale, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.showMapScale)
         lv_obj_add_state(checkScale, LV_STATE_CHECKED);
     else
@@ -266,9 +360,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list, fontOptions, 0);
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_LEFT_MID);
-    checkClimb = lv_checkbox_create(list);
-    lv_obj_align_to(checkClimb, list, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(checkClimb, " ");
+    checkClimb = lv_switch_create(list);
+    lv_obj_align_to(checkClimb, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.showClimb)
         lv_obj_add_state(checkClimb, LV_STATE_CHECKED);
     else
@@ -279,9 +372,8 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(list3DMap, fontOptions, 0);
     lv_obj_remove_flag(list3DMap, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list3DMap, LV_ALIGN_LEFT_MID);
-    check3DMap = lv_checkbox_create(list3DMap);
-    lv_obj_align_to(check3DMap, list3DMap, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_checkbox_set_text(check3DMap, " ");
+    check3DMap = lv_switch_create(list3DMap);
+    lv_obj_align_to(check3DMap, list3DMap, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     if (mapSet.map3D)
         lv_obj_add_state(check3DMap, LV_STATE_CHECKED);
     else
@@ -298,4 +390,5 @@ void createMapSettingsScr()
     lv_obj_center(label);
     lv_obj_align(btnBack, LV_ALIGN_BOTTOM_MID, 0, -10);
     lv_obj_add_event_cb(btnBack, mapSettingsEvents, LV_EVENT_CLICKED, NULL);
+    setZoomControlsEnabled(listedCount > 0);
 }

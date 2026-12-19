@@ -12,6 +12,19 @@
 #include <memory>
 #include "esp_heap_caps.h"
 
+/** @brief PSRAM above this size leaves room to keep caches resident. */
+inline constexpr size_t SPARE_PSRAM_BYTES = 8u * 1024u * 1024u;
+
+/**
+ * @brief Tells whether the module has PSRAM to spare for caches, whatever the chip.
+ *
+ * @return True with more than 8 MB of PSRAM.
+ */
+inline bool hasSparePsram()
+{
+    return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > SPARE_PSRAM_BYTES;
+}
+
 /**
  * @struct PsramAllocator
  * @brief Allocator that forces memory into SPIRAM (PSRAM)

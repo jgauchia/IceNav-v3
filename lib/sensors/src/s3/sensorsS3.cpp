@@ -24,6 +24,11 @@
     extern BME280_Driver bme;
 #endif
 
+#ifdef DPS310
+    #include "dps310.hpp"
+    extern DPS310_Driver dps310;
+#endif
+
 extern Battery battery;
 
 /**
@@ -38,6 +43,11 @@ extern Battery battery;
 class SensorsS3 : public ISensors
 {
 public:
+    /**
+     * @brief Reports whether a compass is available.
+     *
+     * @return true when available.
+     */
     bool hasCompass() const override
     {
         #ifdef ENABLE_COMPASS
@@ -47,15 +57,27 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reports whether an ambient sensor is available.
+     *
+     * @return true when available.
+     */
     bool hasAmbient() const override
     {
-        #ifdef BME280
+        #if defined(BME280)
             return true;
+        #elif defined(DPS310)
+            return dps310.isDetected();
         #else
             return false;
         #endif
     }
 
+    /**
+     * @brief Reports whether battery monitoring is available.
+     *
+     * @return true when available.
+     */
     bool hasBattery() const override
     {
         #ifdef BATT_ADC_UNIT
@@ -65,6 +87,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Current compass heading.
+     *
+     * @return Heading in degrees, 0 without compass.
+     */
     int heading() override
     {
         #ifdef ENABLE_COMPASS
@@ -74,17 +101,55 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reads the ambient sensor.
+     *
+     * @param data Output readings.
+     * @return true when the data is valid.
+     */
     bool readAmbient(AmbientData &data) override
     {
-        #ifdef BME280
+        #if defined(BME280)
             float t = 0.0f;
             float p = 0.0f;
             float h = 0.0f;
-            bme.readAll(t, p, h);
+            if (!bme.readAll(t, p, h))
+            {
+                data = {};
+                return false;
+            }
             data.temperature = t;
             data.pressure    = p;
             data.humidity    = h;
             data.altitude    = bme.readAltitude(p);
+            return true;
+        #elif defined(DPS310)
+            float t = 0.0f;
+            float p = 0.0f;
+            float h = 0.0f;
+            if (!dps310.isDetected())
+            {
+                data.temperature = 0.0f;
+                data.pressure    = 0.0f;
+                data.humidity    = 0.0f;
+                data.altitude    = 0.0f;
+                return false;
+            }
+            dps310.readAll(t, p, h);
+            // Sanity check: reject grossly out-of-range readings so a bus
+            // glitch can't publish nonsense (plausible range 100..1200 hPa)
+            if (p < 10000.0f || p > 120000.0f)
+            {
+                data.temperature = 0.0f;
+                data.pressure    = 0.0f;
+                data.humidity    = 0.0f;
+                data.altitude    = 0.0f;
+                return false;
+            }
+            data.temperature = t;
+            data.pressure    = p;
+            data.humidity    = h;
+            data.altitude    = dps310.readAltitude(p);
             return true;
         #else
             data.temperature = 0.0f;
@@ -95,6 +160,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reads the battery charge level.
+     *
+     * @return Value from the battery driver, 0 without monitoring.
+     */
     float batteryLevel() override
     {
         #ifdef BATT_ADC_UNIT
@@ -104,6 +174,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Last measured battery voltage.
+     *
+     * @return Voltage, 0 without monitoring.
+     */
     float batteryVoltage() override
     {
         #ifdef BATT_ADC_UNIT
@@ -113,6 +188,11 @@ public:
         #endif
     }
 
+    /**
+     * @brief Reports whether the battery is charging.
+     *
+     * @return true when charging.
+     */
     bool isCharging() override
     {
         return battery.isChargingInferred();
@@ -121,6 +201,8 @@ public:
 
 /**
  * @brief Provides the S3 sensors facade as the Layer-1 .
+ *
+ * @return The S3 sensors facade.
  */
 ISensors &sensors()
 {

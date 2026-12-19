@@ -85,7 +85,6 @@ class LGFX : public lgfx::LGFX_Device
                 cfg.panel_height     = 600;
 
                 cfg.readable = true;
-                // cfg.bus_shared = true;
                 cfg.offset_x = 16;
                 cfg.offset_y = 0;
 

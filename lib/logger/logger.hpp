@@ -73,10 +73,10 @@ class GpxLogger
 public:
     GpxLogger() = default;
 
-    void init();                            ///< Create /sdcard/TRK/, initialise mutex
-    void update(const LoggerGpsFix& fix);   ///< Hook in gpsTask — called inside gpsMutex
-    void start();               ///< Begin a new recording (called from UI)
-    void stop();                ///< End current recording (called from UI)
+    void init();
+    void update(const LoggerGpsFix& fix);
+    void start();
+    void stop();
     void setProfile(uint8_t idx);
 
     LoggerState        state()           const { return loggerState; }
