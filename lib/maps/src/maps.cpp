@@ -1919,6 +1919,83 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
 }
 
 /**
+ * @brief Fills a horizontal run of raw pixels with 32-bit stores.
+ *
+ * @param row   First pixel of the run.
+ * @param count Pixels to write.
+ * @param raw   Colour in framebuffer byte order.
+ */
+static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
+{
+    typedef uint32_t __attribute__((may_alias)) SpanWord;
+    const uint32_t pair = ((uint32_t)raw << 16) | raw;
+    uint16_t* end = row + count;
+    if (row < end && (((uintptr_t)row) & 3u) != 0u)
+        *row++ = raw;
+    SpanWord* wide = reinterpret_cast<SpanWord*>(row);
+    const int words = (int)((end - row) >> 1);
+    for (int i = 0; i < words; i++)
+        wide[i] = pair;
+    row += words * 2;
+    if (row < end)
+        *row = raw;
+}
+
+/**
+ * @brief Tells whether a polygon is a plain rectangle that hides the whole tile.
+ *
+ * @details The vertices are read, not the box: a coast cut in four points fills the box and not the tile.
+ *
+ * @param ref Polygon feature, with the tile origin at 0,0.
+ * @return True when every pixel of the tile lies inside it.
+ */
+bool Maps::coversWholeTile(const FeatureRef& ref)
+{
+    if (ref.geomType != NavGeomType::Polygon || ref.casing || ref.coordCount < 4 || ref.coordCount > 5)
+        return false;
+
+    uint8_t* p = ref.ptr;
+    const uint8_t* end = ref.ptr + ref.payloadSize;
+    int32_t curX = 0;
+    int32_t curY = 0;
+    uint8_t firstCorner = 0;
+    uint8_t lastCorner = 0;
+    uint8_t seen = 0;
+    for (uint16_t i = 0; i < ref.coordCount; i++)
+    {
+        int32_t dX;
+        int32_t dY;
+        if (!VectMapReader::readVarInt(p, end, dX) || !VectMapReader::readVarInt(p, end, dY))
+            return false;
+        curX += VectMapReader::decodeZigZag(dX);
+        curY += VectMapReader::decodeZigZag(dY);
+        const int32_t x = curX >> 4;
+        const int32_t y = curY >> 4;
+        if ((x > 0 && x < mapTileSize) || (y > 0 && y < mapTileSize))
+            return false;
+        const uint8_t corner = (uint8_t)((x > 0 ? 1 : 0) | (y > 0 ? 2 : 0));
+        const uint8_t turn = corner ^ lastCorner;
+        if (i == 0)
+            firstCorner = corner;
+        else if (i == 4 && corner != firstCorner)
+            return false;
+        else if (turn != 1 && turn != 2)
+            return false;
+        lastCorner = corner;
+        seen |= (uint8_t)(1u << corner);
+    }
+    if (seen != 0x0F)
+        return false;
+
+    if (end - p < 2)
+        return true;
+    const uint16_t ringCount = (uint16_t)(p[0] | (p[1] << 8));
+    if (ringCount == 0)
+        return true;
+    return ringCount == 1 && end - p >= 4 && (uint16_t)(p[2] | (p[3] << 8)) == ref.coordCount;
+}
+
+/**
  * @brief Paints one vector map tile into its pool slot with local coordinates.
  *
  * @details Both archives land in the same slot shape: the native pack through
@@ -1939,7 +2016,6 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
 bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
 {
     tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
-    tileDecodeSprite.fillSprite(mapFillColor);
 
     featurePool.clear();
     decodedCoords.clear();
@@ -1993,12 +2069,18 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         }
     }
 
+    // The first thing painted is the ground when it covers the tile: the background takes its colour.
+    const bool groundCovers = !layers[0].empty() && coversWholeTile(featurePool[layers[0].front()]);
+    const uint16_t groundColor = groundCovers ? featurePool[layers[0].front()].color : mapFillColor;
+    fillSpanRaw(reinterpret_cast<uint16_t*>(tilePixels(slot)), (int)mapTileSize * mapTileSize,
+                (uint16_t)((groundColor >> 8) | (groundColor << 8)));
+
     const int64_t paintMarkUs = esp_timer_get_time();
     for (int i = 0; i < 16; i++)
     {
-        for (uint16_t idx : layers[i])
+        for (size_t k = (i == 0 && groundCovers) ? 1 : 0; k < layers[i].size(); k++)
         {
-            const FeatureRef& feat = featurePool[idx];
+            const FeatureRef& feat = featurePool[layers[i][k]];
             if (feat.geomType == NavGeomType::Polygon)
                 renderVectorPolygon(feat, tileDecodeSprite);
             else if (feat.geomType == NavGeomType::Point)
@@ -5520,29 +5602,6 @@ void Maps::draw3DVectorPoint(const P3DView& view, const FeatureRef& ref)
         return;
 
     mapSprite.fillCircle(sx, sy, 3, ref.color);
-}
-
-/**
- * @brief Fills a horizontal run of raw pixels with 32-bit stores.
- *
- * @param row   First pixel of the run.
- * @param count Pixels to write.
- * @param raw   Colour in framebuffer byte order.
- */
-static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
-{
-    typedef uint32_t __attribute__((may_alias)) SpanWord;
-    const uint32_t pair = ((uint32_t)raw << 16) | raw;
-    uint16_t* end = row + count;
-    if (row < end && (((uintptr_t)row) & 3u) != 0u)
-        *row++ = raw;
-    SpanWord* wide = reinterpret_cast<SpanWord*>(row);
-    const int words = (int)((end - row) >> 1);
-    for (int i = 0; i < words; i++)
-        wide[i] = pair;
-    row += words * 2;
-    if (row < end)
-        *row = raw;
 }
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)

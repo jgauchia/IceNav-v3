@@ -326,6 +326,7 @@ private:
 
     void renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing = false);
     void renderVectorPolygon(const FeatureRef& ref, MapCanvas& map);
+    static bool coversWholeTile(const FeatureRef& ref);
     void renderVectorPoint(const FeatureRef& ref, MapCanvas& map);
     void latLonToPixel(float lat, float lon, int16_t& px, int16_t& py);
     bool trackViewBounds(tileBounds& bounds);
