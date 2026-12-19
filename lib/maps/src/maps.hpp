@@ -147,6 +147,7 @@ private:
     void preloadTiles(int8_t dirX, int8_t dirY);
     bool renderVectorViewport(float centerLat, float centerLon, uint8_t zoom);
     uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
+    void readNextTileAhead(uint8_t zoom);
     bool ensureMvtBuffers();
     bool ensureMvtScratch();
     void growMvtScratch(size_t bytes);
@@ -272,6 +273,18 @@ private:
     static const size_t CACHE_FREE_FLOOR_BYTES = 4u * 1024u * 1024u;
     std::vector<NavDataCache, PsramAllocator<NavDataCache>> vectorCache;
     std::vector<NavFreeBuffer, PsramAllocator<NavFreeBuffer>> bufferFreeList;
+    /** @brief Native tile on its way from the SD, out of the cache until it is taken. */
+    struct NavReadAhead
+    {
+        uint8_t* data;
+        size_t size;
+        size_t capacity;
+        uint64_t tileHash;
+        FILE* file;
+        uint32_t offset;
+        bool done;
+    };
+    NavReadAhead navReadAhead = {};
     uint32_t cacheCounter = 0;
     uint64_t lastPrefetchHash = 0;
 
@@ -326,6 +339,7 @@ private:
 
     void renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing = false);
     void renderVectorPolygon(const FeatureRef& ref, MapCanvas& map);
+    static bool coversWholeTile(const FeatureRef& ref);
     void renderVectorPoint(const FeatureRef& ref, MapCanvas& map);
     void latLonToPixel(float lat, float lon, int16_t& px, int16_t& py);
     bool trackViewBounds(tileBounds& bounds);
@@ -471,7 +485,9 @@ private:
     uint8_t tilePoolNeededSlots(bool wholeTurn = true) const;
     void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY, TileType type);
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
-    bool tryLoadRowByRuns(uint32_t tileX, uint32_t tileY, uint8_t zoom);
+    static void navReadAheadJob(void* argument);
+    void startNavReadAhead(uint32_t tileX, uint32_t tileY, uint8_t zoom);
+    void takeNavReadAhead();
     uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
     uint8_t* claimCacheBuffer(size_t neededSize, size_t& outCapacity);
     bool evictCacheEntry();
