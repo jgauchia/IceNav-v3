@@ -20,8 +20,6 @@
 #include "tileWorker.hpp"
 #include "varint.hpp"
 
-extern Storage storage;
-
 static const char* TAG = "PMTILES";
 
 /// Header size of the PMTiles archive.
@@ -41,16 +39,7 @@ static constexpr uint8_t PMTILES_COMP_GZIP = 0x02;
 static constexpr uint8_t PMTILES_TYPE_MVT = 0x01;
 static constexpr uint8_t PMTILES_TYPE_MLT = 0x06;
 
-FILE*                    PmtilesReader::packFile            = nullptr;
-bool                     PmtilesReader::opened              = false;
-uint8_t                  PmtilesReader::zoomLevel           = 0;
-uint64_t                 PmtilesReader::rootOffset          = 0;
-uint64_t                 PmtilesReader::rootLength          = 0;
-uint64_t                 PmtilesReader::leafOffset          = 0;
-uint64_t                 PmtilesReader::tileOffset          = 0;
-uint8_t                  PmtilesReader::internalCompression = 0;
-uint8_t                  PmtilesReader::tileCompression     = 0;
-std::vector<PmtilesReader::Entry> PmtilesReader::rootEntries;
+PackSlots<PmtilesReader::Pack, PmtilesReader::PMTILES_PACK_SLOTS> PmtilesReader::packs;
 std::vector<PmtilesReader::Entry> PmtilesReader::leafEntries;
 uint64_t                 PmtilesReader::leafFirstId         = 0;
 bool                     PmtilesReader::leafValid           = false;
@@ -60,11 +49,6 @@ uint8_t*                 PmtilesReader::inflateBuffer       = nullptr;
 size_t                   PmtilesReader::inflateCapacity     = 0;
 const char*              PmtilesReader::errorText           = "";
 PmtilesReader::Failure   PmtilesReader::failure             = PmtilesReader::Failure::None;
-
-PmtilesReader::PackSlot  PmtilesReader::packSlots[PMTILES_PACK_SLOTS];
-uint8_t                  PmtilesReader::activeSlot          = 0;
-bool                     PmtilesReader::activeCached        = false;
-uint32_t                 PmtilesReader::slotUseCounter      = 0;
 
 /// Free PSRAM block a read ahead leaves behind when it has to grow the compressed buffer: the inflated
 /// tile and the arena take theirs later, and an 8 MB board has no room to spare.
@@ -84,20 +68,6 @@ static volatile size_t inflateAheadSize = 0;
 /// Inflate state kept off the render task stack: its Huffman tables take about 11 KB,
 /// more than the whole task stack.
 static lgfx_tinfl_decompressor* inflateState = nullptr;
-
-/**
- * @brief Allocate a buffer preferring PSRAM, falling back to internal RAM.
- *
- * @param bytes Byte count to allocate.
- * @return Pointer to the buffer, or nullptr on failure.
- */
-static void* allocPsramFirst(size_t bytes)
-{
-    void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!p)
-        p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    return p;
-}
 
 /**
  * @brief Inflated size a gzip member announces in its last four bytes.
@@ -226,7 +196,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
     if (!ensureCompressedBuffer((size_t)length))
         return false;
 
-    if (storage.seekAndReadDirect(packFile, (long)(offset), compressedBuffer, (size_t)length) != (size_t)length)
+    if (storage.seekAndReadDirect(packs.active->file, (long)(offset), compressedBuffer, (size_t)length) != (size_t)length)
     {
         errorText = "directory read failed";
         return false;
@@ -234,7 +204,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
 
     const uint8_t* data = compressedBuffer;
     size_t dataLength = (size_t)length;
-    if (internalCompression == PMTILES_COMP_GZIP)
+    if (packs.active->internalCompression == PMTILES_COMP_GZIP)
     {
         size_t capacity = PMTILES_DIR_START_BUFFER;
         if (length >= 18)
@@ -257,7 +227,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
                  (unsigned)length, (unsigned)dataLength, (unsigned)capacity);
         data = inflateBuffer;
     }
-    else if (internalCompression != PMTILES_COMP_NONE)
+    else if (packs.active->internalCompression != PMTILES_COMP_NONE)
     {
         errorText = "unsupported internal compression";
         return false;
@@ -330,143 +300,6 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
 }
 
 /**
- * @brief Closes the active archive and zeroes its state, freeing its root directory.
- *
- * @details Only for a pack the active state still owns; once saveActiveSlot() ran, the slot
- *          owns the handle and the entries.
- */
-void PmtilesReader::closeActivePack()
-{
-    if (packFile)
-    {
-        storage.close(packFile);
-        packFile = nullptr;
-    }
-
-    opened = false;
-    zoomLevel = 0;
-    std::vector<Entry>().swap(rootEntries);
-    leafEntries.clear();
-    leafValid = false;
-    leafFirstId = 0;
-    rootOffset = 0;
-    rootLength = 0;
-    leafOffset = 0;
-    tileOffset = 0;
-    activeCached = false;
-    activeSlot = 0;
-}
-
-/**
- * @brief Zeroes the active state without closing the handle nor freeing anything.
- */
-void PmtilesReader::resetActiveState()
-{
-    packFile = nullptr;
-    opened = false;
-    zoomLevel = 0;
-    std::vector<Entry>().swap(rootEntries);
-    std::vector<Entry>().swap(leafEntries);
-    leafValid = false;
-    leafFirstId = 0;
-    rootOffset = 0;
-    rootLength = 0;
-    leafOffset = 0;
-    tileOffset = 0;
-    activeCached = false;
-    activeSlot = 0;
-}
-
-/**
- * @brief Copies the active archive into its slot, when it is small enough to keep.
- */
-void PmtilesReader::saveActiveSlot()
-{
-    if (!activeCached)
-        return;
-
-    PackSlot& slot = packSlots[activeSlot];
-    slot.file = packFile;
-    slot.zoom = zoomLevel;
-    slot.rootOffset = rootOffset;
-    slot.rootLength = rootLength;
-    slot.leafOffset = leafOffset;
-    slot.tileOffset = tileOffset;
-    slot.internalCompression = internalCompression;
-    slot.tileCompression = tileCompression;
-    slot.rootEntries = rootEntries;
-    slot.use = ++slotUseCounter;
-}
-
-/**
- * @brief Makes the archive held by one slot the active pack.
- *
- * @param slot Slot index.
- */
-void PmtilesReader::loadActiveSlot(uint8_t slot)
-{
-    PackSlot& cached = packSlots[slot];
-    packFile = cached.file;
-    zoomLevel = cached.zoom;
-    rootOffset = cached.rootOffset;
-    rootLength = cached.rootLength;
-    leafOffset = cached.leafOffset;
-    tileOffset = cached.tileOffset;
-    internalCompression = cached.internalCompression;
-    tileCompression = cached.tileCompression;
-    rootEntries = cached.rootEntries;
-    cached.use = ++slotUseCounter;
-    activeSlot = slot;
-    activeCached = true;
-    opened = true;
-    leafValid = false;
-    leafEntries.clear();
-    leafFirstId = 0;
-}
-
-/**
- * @brief Closes the archive held by one slot and forgets it.
- *
- * @param slot Slot index.
- */
-void PmtilesReader::clearSlot(uint8_t slot)
-{
-    PackSlot& cached = packSlots[slot];
-    if (cached.file)
-    {
-        storage.close(cached.file);
-        cached.file = nullptr;
-    }
-
-    std::vector<Entry>().swap(cached.rootEntries);
-    cached.zoom = 0;
-    cached.rootOffset = 0;
-    cached.rootLength = 0;
-    cached.leafOffset = 0;
-    cached.tileOffset = 0;
-    cached.internalCompression = 0;
-    cached.tileCompression = 0;
-    cached.use = 0;
-}
-
-/**
- * @brief Picks the slot to evict: the least recently used of the two.
- *
- * @return Slot index.
- */
-uint8_t PmtilesReader::evictSlot()
-{
-    uint8_t slot = 0;
-    for (uint8_t i = 1; i < PMTILES_PACK_SLOTS; i++)
-    {
-        if (packSlots[i].use < packSlots[slot].use)
-            slot = i;
-    }
-
-    return slot;
-}
-
-/**
  * @brief Open the archive of one zoom level, named like the native pack.
  *
  * @details The archive of the previous zoom stays open in a second slot when its root
@@ -477,71 +310,54 @@ uint8_t PmtilesReader::evictSlot()
  */
 bool PmtilesReader::openPack(uint8_t zoom)
 {
-    if (opened && zoomLevel == zoom)
+    if (packs.isActive(zoom))
         return true;
 
     dropReadAhead();
-    saveActiveSlot();
-
-    for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
-    {
-        if (packSlots[i].file == nullptr || packSlots[i].zoom != zoom)
-            continue;
-        if (!activeCached)
-            closeActivePack();
-        loadActiveSlot(i);
-        ESP_LOGD(TAG, "Reuse z%u: %u root entries", (unsigned)zoom, (unsigned)rootEntries.size());
+    std::vector<Entry>().swap(leafEntries);
+    leafValid = false;
+    if (packs.active->rootEntries.size() > PMTILES_ROOT_CACHE_MAX_ENTRIES)
+        packs.clear(*packs.active);
+    if (packs.reuse(zoom))
         return true;
-    }
 
-    uint8_t nextSlot = evictSlot();
-    if (activeCached && nextSlot == activeSlot)
-        nextSlot = (uint8_t)(activeSlot ^ 1u);
-    clearSlot(nextSlot);
-
-    if (activeCached)
-        resetActiveState();
-    else
-        closeActivePack();
-
+    packs.claim();
+    Pack& pack = *packs.active;
     char path[64];
     snprintf(path, sizeof(path), pmtilesFolder, zoom);
     if (!storage.exists(path))
         return false;
 
-    packFile = storage.open(path, "rb");
-    if (!packFile)
+    pack.file = storage.open(path, "rb");
+    if (!pack.file)
     {
         errorText = "open failed";
         return false;
     }
 
     uint8_t header[PMTILES_HEADER_SIZE];
-    if (storage.readDirect(packFile, header, PMTILES_HEADER_SIZE) != PMTILES_HEADER_SIZE)
+    if (storage.readDirect(pack.file, header, PMTILES_HEADER_SIZE) != PMTILES_HEADER_SIZE)
     {
         errorText = "short header";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
     if (memcmp(header, "PMTiles", 7) != 0 || header[7] != 3)
     {
         errorText = "not a PMTiles archive";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
-    uint64_t field = 0;
-    memcpy(&field, header + 8, 8);
-    rootOffset = field;
-    memcpy(&field, header + 16, 8);
-    rootLength = field;
-    memcpy(&field, header + 40, 8);
-    leafOffset = field;
-    memcpy(&field, header + 56, 8);
-    tileOffset = field;
+    uint64_t rootOffset = 0;
+    uint64_t rootLength = 0;
+    memcpy(&rootOffset, header + 8, 8);
+    memcpy(&rootLength, header + 16, 8);
+    memcpy(&pack.leafOffset, header + 40, 8);
+    memcpy(&pack.tileOffset, header + 56, 8);
 
-    internalCompression = header[97];
-    tileCompression = header[98];
+    pack.internalCompression = header[97];
+    pack.tileCompression = header[98];
     const uint8_t archiveType = header[99];
     const uint8_t archiveMinZoom = header[100];
     const uint8_t archiveMaxZoom = header[101];
@@ -549,66 +365,50 @@ bool PmtilesReader::openPack(uint8_t zoom)
     if (archiveType != PMTILES_TYPE_MVT && archiveType != PMTILES_TYPE_MLT)
     {
         errorText = "archive is not MVT";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
-    if (tileCompression != PMTILES_COMP_GZIP && tileCompression != PMTILES_COMP_NONE)
+    if (pack.tileCompression != PMTILES_COMP_GZIP && pack.tileCompression != PMTILES_COMP_NONE)
     {
         errorText = "unsupported tile compression";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
     if (zoom < archiveMinZoom || zoom > archiveMaxZoom)
     {
         errorText = "zoom outside the archive";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
-    if (leafOffset + tileOffset > PMTILES_MAX_ARCHIVE)
+    if (pack.leafOffset + pack.tileOffset > PMTILES_MAX_ARCHIVE)
     {
         errorText = "archive beyond 2 GiB";
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
-    if (!readDirectory(rootOffset, rootLength, rootEntries))
+    if (!readDirectory(rootOffset, rootLength, pack.rootEntries))
     {
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
-    leafValid = false;
-    zoomLevel = zoom;
-    opened = true;
+    pack.zoom = zoom;
+    packs.touch();
     ESP_LOGD(TAG, "Open %s: z%u-%u, %u root entries", path, (unsigned)archiveMinZoom,
-             (unsigned)archiveMaxZoom, (unsigned)rootEntries.size());
-
-    if (rootEntries.size() <= PMTILES_ROOT_CACHE_MAX_ENTRIES)
-    {
-        activeSlot = nextSlot;
-        activeCached = true;
-        saveActiveSlot();
-    }
-
+             (unsigned)archiveMaxZoom, (unsigned)pack.rootEntries.size());
     return true;
 }
 
 /**
- * @brief Close the active archive and every cached pack slot.
+ * @brief Close every archive.
  */
 void PmtilesReader::closePack()
 {
     dropReadAhead();
-    for (uint8_t i = 0; i < PMTILES_PACK_SLOTS; i++)
-        clearSlot(i);
-
-    if (activeCached)
-        resetActiveState();
-    else
-        closeActivePack();
-
-    activeCached = false;
-    activeSlot = 0;
+    packs.clearAll();
+    std::vector<Entry>().swap(leafEntries);
+    leafValid = false;
 }
 
 /**
@@ -618,7 +418,7 @@ void PmtilesReader::closePack()
  */
 bool PmtilesReader::isOpen()
 {
-    return opened && packFile != nullptr;
+    return packs.active->file != nullptr;
 }
 
 /**
@@ -654,9 +454,9 @@ PmtilesReader::Failure PmtilesReader::lastFailure()
  */
 size_t PmtilesReader::inflatedSize(uint64_t offset, uint32_t length)
 {
-    if (!opened || length == 0)
+    if (!isOpen() || length == 0)
         return 0;
-    if (tileCompression != PMTILES_COMP_GZIP)
+    if (packs.active->tileCompression != PMTILES_COMP_GZIP)
         return length;
     if (length < 18)
         return 0;
@@ -665,7 +465,7 @@ size_t PmtilesReader::inflatedSize(uint64_t offset, uint32_t length)
         return gzipSize(compressedBuffer, length);
 
     uint8_t trailer[4];
-    if (storage.seekAndReadDirect(packFile, (long)(offset + length - 4), trailer, sizeof(trailer)) != sizeof(trailer))
+    if (storage.seekAndReadDirect(packs.active->file, (long)(offset + length - 4), trailer, sizeof(trailer)) != sizeof(trailer))
         return 0;
     return gzipSize(trailer, sizeof(trailer));
 }
@@ -749,14 +549,14 @@ const PmtilesReader::Entry* PmtilesReader::lastAtOrBefore(const std::vector<Entr
  */
 bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length)
 {
-    if (!opened)
+    if (!isOpen())
     {
         errorText = "archive not open";
         return false;
     }
 
     const uint64_t tileId = tileIdFromZxy(zoom, tileX, tileY);
-    const Entry* entry = lastAtOrBefore(rootEntries, tileId);
+    const Entry* entry = lastAtOrBefore(packs.active->rootEntries, tileId);
     if (!entry)
     {
         errorText = "tile not in archive";
@@ -767,7 +567,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
     {
         if (!leafValid || leafFirstId != entry->tileId)
         {
-            if (!readDirectory(leafOffset + entry->offset, entry->length, leafEntries))
+            if (!readDirectory(packs.active->leafOffset + entry->offset, entry->length, leafEntries))
                 return false;
             leafFirstId = entry->tileId;
             leafValid = true;
@@ -786,7 +586,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
         return false;
     }
 
-    const uint64_t tileStart = tileOffset + entry->offset;
+    const uint64_t tileStart = packs.active->tileOffset + entry->offset;
     if (tileStart + entry->length > PMTILES_MAX_ARCHIVE)
     {
         errorText = "archive beyond 2 GiB";
@@ -812,13 +612,13 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
 {
     outSize = 0;
     failure = Failure::Other;
-    if (!opened || !out || length == 0)
+    if (!isOpen() || !out || length == 0)
         return false;
     if (!readAheadReady(offset, length))
     {
         if (!ensureCompressedBuffer(length))
             return false;
-        if (storage.seekAndReadDirect(packFile, (long)offset, compressedBuffer, length) != length)
+        if (storage.seekAndReadDirect(packs.active->file, (long)offset, compressedBuffer, length) != length)
         {
             errorText = "tile read failed";
             return false;
@@ -827,7 +627,7 @@ bool PmtilesReader::readTile(uint64_t offset, uint32_t length, uint8_t* out, siz
     const size_t inflatedAhead = (out == inflateAheadTarget) ? inflateAheadSize : 0;
     readAheadLength = 0;
     inflateAheadSize = 0;
-    if (tileCompression == PMTILES_COMP_NONE)
+    if (packs.active->tileCompression == PMTILES_COMP_NONE)
     {
         if (length > outCapacity)
         {
@@ -902,7 +702,7 @@ void PmtilesReader::startReadAhead(uint64_t offset, uint32_t length)
             return;
     }
 
-    readAheadFile = packFile;
+    readAheadFile = packs.active->file;
     readAheadOffset = offset;
     readAheadLength = length;
     readAheadRequest = request;
@@ -923,7 +723,7 @@ void PmtilesReader::startReadAhead(uint64_t offset, uint32_t length)
  */
 void PmtilesReader::startInflateAhead(uint8_t* out, size_t outCapacity)
 {
-    if (readAheadLength == 0 || inflateAheadAsked || out == nullptr || tileCompression != PMTILES_COMP_GZIP)
+    if (readAheadLength == 0 || inflateAheadAsked || out == nullptr || packs.active->tileCompression != PMTILES_COMP_GZIP)
         return;
 
     inflateAheadTarget = out;

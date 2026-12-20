@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "packSlots.hpp"
+
 static constexpr uint8_t NAV_PACK_HDR_SIZE           = 23;
 
 static constexpr uint8_t NAV_SPARSE_COUNT_SIZE       = 4;
@@ -53,7 +55,6 @@ enum class NavGeomType : uint8_t
 class VectMapReader
 {
 public:
-    static FILE* packFile;
     static void closePack();
     static bool openPack(uint8_t zoom);
     static bool findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& offset, uint32_t& size);
@@ -68,11 +69,15 @@ public:
     /** @brief Colour of a palette index, white when out of range. */
     static inline uint16_t paletteColor(uint8_t index)
     {
-        return index < paletteCount ? colorPalette[index] : 0xFFFF;
+        return index < packs.active->paletteCount ? packs.active->palette[index] : 0xFFFF;
     }
 
-    /** @brief Read an unsigned varint of up to five bytes. */
-    static inline bool readVarIntU(const uint8_t*& p, const uint8_t* end, uint32_t& out)
+    /** @brief File of the active pack, null when none is open. */
+    static inline FILE* file() { return packs.active->file; }
+
+    /** @brief Read the raw value of a varint of up to five bytes; no zigzag decoding. */
+    template <typename Byte, typename Value>
+    static inline bool readVarInt(Byte*& p, const uint8_t* end, Value& out)
     {
         uint32_t result = 0;
         int shift = 0;
@@ -84,28 +89,7 @@ public:
             result |= (uint32_t)(byte & 0x7F) << shift;
             if ((byte & 0x80) == 0)
             {
-                out = result;
-                return true;
-            }
-            shift += 7;
-        }
-        return false;
-    }
-
-    /** @brief Same as readVarIntU, returning the raw value as signed; no zigzag decoding. */
-    static inline bool readVarInt(uint8_t*& p, const uint8_t* end, int32_t& out)
-    {
-        uint32_t result = 0;
-        int shift = 0;
-        for (int i = 0; i < 5; i++)
-        {
-            if (p >= end)
-                return false;
-            uint8_t byte = *p++;
-            result |= (uint32_t)(byte & 0x7F) << shift;
-            if ((byte & 0x80) == 0)
-            {
-                out = (int32_t)result;
+                out = (Value)result;
                 return true;
             }
             shift += 7;
@@ -120,49 +104,24 @@ public:
     }
 
 private:
-    static uint8_t  currentZoom;
-    static uint32_t tilesWide;
-    static uint32_t tilesHigh;
-    static uint32_t minX;
-    static uint32_t minY;
-
-    static uint32_t indexBase;
-    static uint32_t rankBase;
-    static uint32_t entriesBase;
-    static uint32_t bitmapBytes;
-    static uint32_t indexCount;
-
-    static uint16_t* colorPalette;
-    static uint16_t  paletteCount;
-
-    /**
-     * @brief Everything one open pack needs to become the active pack again.
-     */
-    struct PackSlot
+    /** @brief One open pack: the geometry of its index and its palette. */
+    struct Pack : OpenPack
     {
-        FILE*     file;
-        uint8_t   zoom;
-        uint32_t  tilesWide;
-        uint32_t  tilesHigh;
-        uint32_t  minX;
-        uint32_t  minY;
-        uint32_t  indexBase;
-        uint32_t  rankBase;
-        uint32_t  entriesBase;
-        uint32_t  bitmapBytes;
-        uint32_t  indexCount;
-        uint16_t* palette;
-        uint16_t  paletteCount;
-        uint32_t  lastUse;
+        uint32_t  tilesWide = 0;
+        uint32_t  tilesHigh = 0;
+        uint32_t  minX = 0;
+        uint32_t  minY = 0;
+        uint32_t  indexBase = 0;
+        uint32_t  rankBase = 0;
+        uint32_t  entriesBase = 0;
+        uint32_t  bitmapBytes = 0;
+        uint16_t* palette = nullptr;
+        uint16_t  paletteCount = 0;
+
+        void release() { heap_caps_free(palette); }
     };
 
-    static PackSlot packSlots[NAV_PACK_SLOTS];
-    static uint8_t  activeSlot;
+    static PackSlots<Pack, NAV_PACK_SLOTS> packs;
 
-    static void closeActivePack();
-    static void resetActiveState();
-    static void saveActiveSlot();
-    static void loadActiveSlot(uint8_t slot);
-    static void clearSlot(uint8_t slot);
     static bool parsePackHeader(uint8_t zoom);
 };

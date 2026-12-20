@@ -853,12 +853,7 @@ void Maps::shiftMvtCells(int32_t dx, int32_t dy, uint32_t keepCells)
     featurePool.resize(kept);
 
     // MVT emits no casing, so priority and kind rebuild each layer in its old order.
-    for (int i = 0; i < 16; i++)
-    {
-        layers[i].clear();
-        layersCasing[i].clear();
-        layersText[i].clear();
-    }
+    clearLayers();
     for (size_t i = 0; i < kept; i++)
     {
         const FeatureRef& feat = featurePool[i];
@@ -922,13 +917,7 @@ void Maps::releaseMvtMemory(bool keepArena)
 void Maps::releaseMvtBuffers()
 {
     releaseMvtMemory();
-    featurePool.clear();
-    for (int i = 0; i < 16; i++)
-    {
-        layers[i].clear();
-        layersCasing[i].clear();
-        layersText[i].clear();
-    }
+    clearFeatures();
 }
 
 /**

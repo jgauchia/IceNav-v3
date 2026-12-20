@@ -99,7 +99,6 @@ private:
     };
 
     static constexpr uint16_t mapTileSize = 256;
-    tileBounds totalBounds;
     uint16_t wptPosX = 0xFFFF;
     uint16_t wptPosY = 0xFFFF;
     MapCanvas mapSprite = MapCanvas(mapCanvasParent());
@@ -122,21 +121,20 @@ private:
     static float tiley2lat(uint32_t tileY, uint8_t zoom);
 
     tileBounds getTileBounds(uint32_t tileX, uint32_t tileY, uint8_t zoom);
-    bool isCoordInBounds(float lat, float lon, tileBounds bound);
     ScreenCoord coord2ScreenPos(float lon, float lat, uint8_t zoomLevel, uint16_t tileSize);
     ScreenCoord gpsGridPosition(float lon, float lat);
-    void coords2map(float lat, float lon, const tileBounds& bound, uint16_t *pixelX, uint16_t *pixelY);
     void panMap(int8_t dx, int8_t dy);
     void viewCenterLatLon(float& lat, float& lon) const;
     void anchorOffsetAt(float lat, float lon);
     uint16_t darkenRGB565(const uint16_t color, const float amount = 0.4f);
-    void fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, const int numPoints, const uint16_t color, const int xOffset, const int yOffset, uint16_t ringCount = 1, const uint16_t* ringEnds = nullptr, const int clipX0 = 0, const int clipX1 = 0x7FFF, const int clipY0 = 0, const int clipY1 = 0x7FFF);
+    void fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, const int numPoints, const uint16_t color, uint16_t ringCount = 1, const uint16_t* ringEnds = nullptr, const int clipX0 = 0, const int clipX1 = 0x7FFF, const int clipY0 = 0, const int clipY1 = 0x7FFF);
 
     float mapTilt;
     float tiltCos;
     float focalLength;
     bool scrolling = false;
     bool use3DCache = false;
+    volatile bool composed3D = false;
 
     bool skyPainted = false;
 
@@ -145,7 +143,6 @@ private:
     void update3DCache();
     void apply3DPerspective(uint16_t heading);
     void preloadTiles(int8_t dirX, int8_t dirY);
-    bool renderVectorViewport(float centerLat, float centerLon, uint8_t zoom);
     uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
     void readNextTileAhead(uint8_t zoom);
     bool ensureMvtBuffers();
@@ -177,7 +174,6 @@ public:
     bool followGps = true;
     float manualHeading = 0.0f;
     bool isMapFound = false;
-    MapTile oldMapTile;
     MapTile currentMapTile;
     int16_t tileX = 0;
     int16_t tileY = 0;
@@ -194,13 +190,9 @@ public:
     float velocityX = 0.0f;
     float velocityY = 0.0f;
     const float friction = 0.95f;
-    bool scrollUpdated = false;
 
     EventGroupHandle_t mapEventGroup;
-    static const uint32_t MAP_EVENT_START = (1 << 0);
-    static const uint32_t MAP_EVENT_DONE  = (1 << 1);
-    static const uint32_t MAP_EVENT_ERROR = (1 << 2);
-    static const uint32_t MAP_EVENT_FREE  = (1 << 3);
+    static const uint32_t MAP_EVENT_DONE = (1 << 0);
     static constexpr uint8_t MAX_TILES_GRID = 5;
 
     Maps();
@@ -333,10 +325,16 @@ private:
     uint32_t labelMaskFrame = 0;
     uint32_t labelMaskKeep = 0;
 
-    void startLabelFrame();
-    const uint8_t* labelMask(const TileLabel& label, float scale, int tw, int th);
+    bool startLabelFrame();
+    const uint8_t* labelMask(const TileLabel& label, int tw, int th);
     void blendLabel(const uint8_t* alpha, int tw, int th, int x, int y, uint16_t color);
+    void drawUprightLabel(const TileLabel& label, int tw, int th, int16_t centerX, int16_t top);
 
+    uint8_t* decodeVertices(const FeatureRef& ref, int shift, int16_t originX, int16_t originY);
+    uint16_t readRingEnds(const FeatureRef& ref, const uint8_t* table);
+    void drawPolygonOutline(const FeatureRef& ref, uint16_t* buf, uint32_t stride, int16_t w, int16_t h,
+                            int16_t clipTop, const uint16_t* ringEnds, uint16_t ringCount);
+    uint8_t lineStyle(const FeatureRef& ref, bool isCasing, uint16_t& rawColor);
     void renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing = false);
     void renderVectorPolygon(const FeatureRef& ref, MapCanvas& map);
     static bool coversWholeTile(const FeatureRef& ref);
@@ -412,7 +410,7 @@ private:
     void drawTileLabels(const ViewXform& view);
     template <typename VisitFn>
     void forEachTileLabel(VisitFn visit);
-    bool labelCollides(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) const;
+    bool placeLabel(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH);
     bool measureTileLabel(TileLabel& label, int& tw, int& th);
     bool readTextFeature(const FeatureRef& feat, TileLabel& label) const;
     void sort3DLabels();
@@ -430,25 +428,17 @@ public:
     void redrawTrack();
     /** @brief Whether tiles are still waiting to be rendered. */
     bool isRendering() const { return pendingTilesNotEmpty; }
-    /** @brief Whether the pseudo-3D view is in use. */
-    bool is3DActive() const { return use3DCache; }
+    /** @brief Whether the last composed frame is the pseudo-3D view. */
+    bool is3DActive() const { return composed3D; }
     /** @brief Handle of the map render task. */
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 
 private:
-    /** @brief Backend of a queued tile. */
-    enum TileType
-    {
-        TILE_NAV,
-        TILE_PNG
-    };
-
     /** @brief Tile waiting to be rendered. */
     struct PendingTile
     {
         uint32_t x;
         uint32_t y;
-        TileType type;
     };
 
     std::vector<PendingTile> pendingTiles;
@@ -458,12 +448,12 @@ private:
     volatile uint8_t mapGenerateZoom = 0;
     static void mapRenderTask(void* pvParameters);
     bool renderWorkPending() const;
+    bool composePendingView();
+    void clearLayers();
+    void clearFeatures();
     void restartRenderPass(bool zoomChanged);
     bool drainPendingTiles();
-    void updateRasterBounds(int32_t tlX, int32_t tlY);
-    void publishRasterFrame();
-    void prepareVectorFrame();
-    void closeVectorPass(int64_t passStartUs);
+    void closePass(int64_t passStartUs);
     void prefetchTile();
     bool ensureTilePool();
     int8_t tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom);
@@ -483,7 +473,9 @@ private:
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;
     void prefetchGridTile(const ViewXform& view);
     uint8_t tilePoolNeededSlots(bool wholeTurn = true) const;
-    void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY, TileType type);
+    void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY);
+    const uint8_t* loadVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
+    NavDataCache* findCacheEntry(uint64_t tileHash);
     uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
     static void navReadAheadJob(void* argument);
     void startNavReadAhead(uint32_t tileX, uint32_t tileY, uint8_t zoom);
@@ -497,8 +489,6 @@ private:
     bool resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY);
     void prefetchNextTile();
     void decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW = 0, int16_t clipH = 0);
-    static void drawThickLine(MapCanvas& map, int16_t x0, int16_t y0,
-                              int16_t x1, int16_t y1, uint8_t width, uint16_t color);
 
     uint8_t vectorZoom;
     bool vectorNeedsRender;

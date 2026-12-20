@@ -13,28 +13,9 @@
 #include "storage.hpp"
 #include "mapVars.h"
 
-extern Storage storage;
 static const char* TAG = "VECTMAPREADER";
 
-FILE*    VectMapReader::packFile    = nullptr;
-uint8_t  VectMapReader::currentZoom = 0;
-uint32_t VectMapReader::tilesWide   = 0;
-uint32_t VectMapReader::tilesHigh   = 0;
-uint32_t VectMapReader::minX        = 0;
-uint32_t VectMapReader::minY        = 0;
-
-uint32_t VectMapReader::indexBase    = 0;
-uint32_t VectMapReader::rankBase     = 0;
-uint32_t VectMapReader::entriesBase  = 0;
-uint32_t VectMapReader::bitmapBytes  = 0;
-uint32_t VectMapReader::indexCount   = 0;
-
-uint16_t* VectMapReader::colorPalette = nullptr;
-uint16_t  VectMapReader::paletteCount = 0;
-
-VectMapReader::PackSlot VectMapReader::packSlots[NAV_PACK_SLOTS];
-uint8_t VectMapReader::activeSlot = 0;
-static uint32_t packSlotClock = 0;
+PackSlots<VectMapReader::Pack, NAV_PACK_SLOTS> VectMapReader::packs;
 
 // RAM index cache: keeps sparse-index lookups (bitmap block + rank + entry)
 // off the SD card across viewport rows. Falls back to plain per-read lookups
@@ -49,20 +30,6 @@ static VectMapReader::IndexEntry* idxEntryMem = nullptr;
 static uint64_t*  idxEntryTag = nullptr;
 static uint8_t   idxBlkFresh   = 0;
 static uint8_t   idxRankFresh  = 0;
-
-/**
- * @brief Allocate memory preferring PSRAM, falling back to internal RAM.
- *
- * @param bytes Byte count to allocate.
- * @return Pointer to the buffer, or nullptr on failure.
- */
-static void* allocIndexCacheRam(size_t bytes)
-{
-    void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!p)
-        p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
-    return p;
-}
 
 /**
  * @brief Release every index-cache buffer.
@@ -96,12 +63,12 @@ static void invalidateIndexCache();
 static void allocateIndexCache()
 {
     freeIndexCache();
-    idxBlkMem   = static_cast<uint8_t*>(allocIndexCacheRam(IDX_CACHE_BLKS * NAV_RANK_STRIDE_BYTES));
-    idxBlkTag   = static_cast<uint32_t*>(allocIndexCacheRam(IDX_CACHE_BLKS * sizeof(uint32_t)));
-    idxRankMem  = static_cast<uint32_t*>(allocIndexCacheRam(IDX_CACHE_BLKS * sizeof(uint32_t)));
-    idxRankTag  = static_cast<uint32_t*>(allocIndexCacheRam(IDX_CACHE_BLKS * sizeof(uint32_t)));
-    idxEntryMem = static_cast<VectMapReader::IndexEntry*>(allocIndexCacheRam(IDX_CACHE_ENTRIES * sizeof(VectMapReader::IndexEntry)));
-    idxEntryTag = static_cast<uint64_t*>(allocIndexCacheRam(IDX_CACHE_ENTRIES * sizeof(uint64_t)));
+    idxBlkMem   = static_cast<uint8_t*>(allocPsramFirst(IDX_CACHE_BLKS * NAV_RANK_STRIDE_BYTES));
+    idxBlkTag   = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
+    idxRankMem  = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
+    idxRankTag  = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
+    idxEntryMem = static_cast<VectMapReader::IndexEntry*>(allocPsramFirst(IDX_CACHE_ENTRIES * sizeof(VectMapReader::IndexEntry)));
+    idxEntryTag = static_cast<uint64_t*>(allocPsramFirst(IDX_CACHE_ENTRIES * sizeof(uint64_t)));
     if (!idxBlkMem || !idxBlkTag || !idxRankMem || !idxRankTag || !idxEntryMem || !idxEntryTag)
     {
         freeIndexCache();
@@ -142,131 +109,6 @@ static void ensureIndexCache()
 }
 
 /**
- * @brief Closes the active pack handle, frees its palette and zeroes the active state.
- *
- * @details Only for a pack the active state still owns; once saveActiveSlot() ran, the slot
- *          owns the handle and resetActiveState() must be used.
- */
-void VectMapReader::closeActivePack()
-{
-    if (packFile)
-    {
-        storage.close(packFile);
-        packFile = nullptr;
-    }
-
-    if (colorPalette)
-    {
-        heap_caps_free(colorPalette);
-        colorPalette = nullptr;
-    }
-    paletteCount = 0;
-
-    resetActiveState();
-}
-
-/**
- * @brief Zeroes the active pack state without closing or freeing anything.
- */
-void VectMapReader::resetActiveState()
-{
-    packFile     = nullptr;
-    colorPalette = nullptr;
-    paletteCount = 0;
-    currentZoom  = 0;
-    tilesWide    = 0;
-    tilesHigh    = 0;
-    minX         = 0;
-    minY         = 0;
-    indexBase    = 0;
-    rankBase     = 0;
-    entriesBase  = 0;
-    bitmapBytes  = 0;
-    indexCount   = 0;
-}
-
-/**
- * @brief Copies the active pack state into its slot.
- */
-void VectMapReader::saveActiveSlot()
-{
-    if (packFile == nullptr)
-        return;
-
-    PackSlot& slot = packSlots[activeSlot];
-    slot.file          = packFile;
-    slot.zoom          = currentZoom;
-    slot.tilesWide     = tilesWide;
-    slot.tilesHigh     = tilesHigh;
-    slot.minX          = minX;
-    slot.minY          = minY;
-    slot.indexBase     = indexBase;
-    slot.rankBase      = rankBase;
-    slot.entriesBase   = entriesBase;
-    slot.bitmapBytes   = bitmapBytes;
-    slot.indexCount    = indexCount;
-    slot.palette       = colorPalette;
-    slot.paletteCount  = paletteCount;
-}
-
-/**
- * @brief Makes the pack held by one slot the active pack.
- *
- * @param slot Slot index.
- */
-void VectMapReader::loadActiveSlot(uint8_t slot)
-{
-    const PackSlot& cached = packSlots[slot];
-    packFile     = cached.file;
-    currentZoom  = cached.zoom;
-    tilesWide    = cached.tilesWide;
-    tilesHigh    = cached.tilesHigh;
-    minX         = cached.minX;
-    minY         = cached.minY;
-    indexBase    = cached.indexBase;
-    rankBase     = cached.rankBase;
-    entriesBase  = cached.entriesBase;
-    bitmapBytes  = cached.bitmapBytes;
-    indexCount   = cached.indexCount;
-    colorPalette = cached.palette;
-    paletteCount = cached.paletteCount;
-}
-
-/**
- * @brief Closes the pack held by one slot and forgets it.
- *
- * @param slot Slot index.
- */
-void VectMapReader::clearSlot(uint8_t slot)
-{
-    PackSlot& cached = packSlots[slot];
-    if (cached.file)
-    {
-        storage.close(cached.file);
-        cached.file = nullptr;
-    }
-
-    if (cached.palette)
-    {
-        heap_caps_free(cached.palette);
-        cached.palette = nullptr;
-    }
-
-    cached.zoom         = 0;
-    cached.tilesWide    = 0;
-    cached.tilesHigh    = 0;
-    cached.minX         = 0;
-    cached.minY         = 0;
-    cached.indexBase    = 0;
-    cached.rankBase     = 0;
-    cached.entriesBase  = 0;
-    cached.bitmapBytes  = 0;
-    cached.indexCount   = 0;
-    cached.paletteCount = 0;
-    cached.lastUse      = 0;
-}
-
-/**
  * @brief Opens a packed tile container for the given zoom level.
  *
  * @details The packs of the most recently used zooms stay open in their slots, so going back
@@ -277,156 +119,119 @@ void VectMapReader::clearSlot(uint8_t slot)
  */
 bool VectMapReader::openPack(uint8_t zoom)
 {
-    if (packFile && currentZoom == zoom)
+    if (packs.isActive(zoom))
         return true;
 
-    saveActiveSlot();
-
-    for (uint8_t i = 0; i < NAV_PACK_SLOTS; i++)
+    bool found = packs.reuse(zoom);
+    if (!found)
     {
-        if (packSlots[i].file == nullptr || packSlots[i].zoom != zoom)
-            continue;
-        activeSlot = i;
-        loadActiveSlot(i);
-        packSlots[i].lastUse = ++packSlotClock;
-        invalidateIndexCache();
-        return true;
-    }
-
-    uint8_t nextSlot = activeSlot;
-    uint32_t oldestUse = UINT32_MAX;
-    for (uint8_t i = 0; i < NAV_PACK_SLOTS; i++)
-    {
-        if (packSlots[i].file == nullptr)
+        Pack* const previous = packs.active;
+        packs.claim();
+        found = parsePackHeader(zoom);
+        if (!found)
         {
-            nextSlot = i;
-            break;
-        }
-        if (i != activeSlot && packSlots[i].lastUse < oldestUse)
-        {
-            oldestUse = packSlots[i].lastUse;
-            nextSlot = i;
+            // Closing the previous pack gives back its handle and its memory for a second try.
+            packs.clear(*previous);
+            found = parsePackHeader(zoom);
         }
     }
-    clearSlot(nextSlot);
-    resetActiveState();
-
-    if (!parsePackHeader(zoom))
-    {
-        clearSlot(activeSlot);
-        resetActiveState();
-        if (!parsePackHeader(zoom))
-        {
-            invalidateIndexCache();
-            return false;
-        }
-    }
-
-    activeSlot = nextSlot;
-    saveActiveSlot();
-    packSlots[activeSlot].lastUse = ++packSlotClock;
     invalidateIndexCache();
-    return true;
+    return found;
 }
 
 /**
- * @brief Opens the pack file of one zoom and reads its header, palette and index geometry.
+ * @brief Opens the pack file of one zoom in the active slot and reads its header, palette and index geometry.
  *
  * @param zoom Zoom level.
  * @return True if the pack opened and parsed.
  */
 bool VectMapReader::parsePackHeader(uint8_t zoom)
 {
-    resetActiveState();
-
+    Pack& pack = *packs.active;
     char path[64];
     snprintf(path, sizeof(path), mapVectorFolder, zoom);
-    packFile = storage.open(path, "rb");
-    if (!packFile)
+    pack.file = storage.open(path, "rb");
+    if (!pack.file)
         return false;
 
     char magic[4];
-    if (storage.readDirect(packFile, (uint8_t*)magic, 4) != 4 || memcmp(magic, "NPK2", 4) != 0)
+    if (storage.readDirect(pack.file, (uint8_t*)magic, 4) != 4 || memcmp(magic, "NPK2", 4) != 0)
     {
         ESP_LOGE(TAG, "Invalid packed magic for %s", path);
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
     uint8_t fileZoom;
-    if (storage.readDirect(packFile, &fileZoom, 1) != 1 || fileZoom != zoom)
+    if (storage.readDirect(pack.file, &fileZoom, 1) != 1 || fileZoom != zoom)
     {
         ESP_LOGE(TAG, "Zoom mismatch in packed file for %s", path);
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
     uint32_t hdrRest[4];
-    if (storage.readDirect(packFile, (uint8_t*)hdrRest, 16) != 16)
+    if (storage.readDirect(pack.file, (uint8_t*)hdrRest, 16) != 16)
     {
         ESP_LOGE(TAG, "Failed to read NPK2 header for %s", path);
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
     uint16_t colorCount;
-    if (storage.readDirect(packFile, (uint8_t*)&colorCount, 2) != 2)
+    if (storage.readDirect(pack.file, (uint8_t*)&colorCount, 2) != 2)
     {
         ESP_LOGE(TAG, "Failed to read palette size for %s", path);
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
-    tilesWide   = hdrRest[0];
-    tilesHigh   = hdrRest[1];
-    minX        = hdrRest[2];
-    minY        = hdrRest[3];
+    pack.tilesWide = hdrRest[0];
+    pack.tilesHigh = hdrRest[1];
+    pack.minX      = hdrRest[2];
+    pack.minY      = hdrRest[3];
 
-    if (storage.readDirect(packFile, (uint8_t*)&indexCount, sizeof(indexCount)) != sizeof(indexCount))
+    uint32_t indexCount;
+    if (storage.readDirect(pack.file, (uint8_t*)&indexCount, sizeof(indexCount)) != sizeof(indexCount))
     {
         ESP_LOGE(TAG, "Failed to read sparse index count for %s", path);
-        closeActivePack();
+        packs.clear(pack);
         return false;
     }
 
-    bitmapBytes = ((uint64_t)tilesWide * tilesHigh + 7) / 8;
-    uint32_t rankCount = (bitmapBytes + NAV_RANK_STRIDE_BYTES - 1) / NAV_RANK_STRIDE_BYTES;
+    pack.bitmapBytes = ((uint64_t)pack.tilesWide * pack.tilesHigh + 7) / 8;
+    uint32_t rankCount = (pack.bitmapBytes + NAV_RANK_STRIDE_BYTES - 1) / NAV_RANK_STRIDE_BYTES;
 
-    indexBase   = NAV_PACK_HDR_SIZE + NAV_SPARSE_COUNT_SIZE;
-    rankBase    = indexBase + bitmapBytes;
-    entriesBase = rankBase + rankCount * sizeof(uint32_t);
-    uint32_t paletteOff = entriesBase + (uint64_t)indexCount * sizeof(IndexEntry);
+    pack.indexBase   = NAV_PACK_HDR_SIZE + NAV_SPARSE_COUNT_SIZE;
+    pack.rankBase    = pack.indexBase + pack.bitmapBytes;
+    pack.entriesBase = pack.rankBase + rankCount * sizeof(uint32_t);
+    uint32_t paletteOff = pack.entriesBase + (uint64_t)indexCount * sizeof(IndexEntry);
 
     if (colorCount > 0)
     {
-        colorPalette = static_cast<uint16_t*>(heap_caps_malloc(colorCount * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
-        if (!colorPalette)
-            colorPalette = static_cast<uint16_t*>(heap_caps_malloc(colorCount * sizeof(uint16_t), MALLOC_CAP_INTERNAL));
-        if (!colorPalette || storage.seekAndReadDirect(packFile, paletteOff, (uint8_t*)colorPalette, colorCount * sizeof(uint16_t)) != colorCount * sizeof(uint16_t))
+        pack.palette = static_cast<uint16_t*>(allocPsramFirst(colorCount * sizeof(uint16_t)));
+        if (!pack.palette || storage.seekAndReadDirect(pack.file, paletteOff, (uint8_t*)pack.palette, colorCount * sizeof(uint16_t)) != colorCount * sizeof(uint16_t))
         {
             ESP_LOGE(TAG, "Failed to load color palette for %s", path);
-            closeActivePack();
+            packs.clear(pack);
             return false;
         }
-        paletteCount = colorCount;
+        pack.paletteCount = colorCount;
     }
 
     ensureIndexCache();
 
-    currentZoom = zoom;
-
+    pack.zoom = zoom;
+    packs.touch();
     return true;
 }
 
 /**
- * @brief Closes the active pack and every cached pack slot.
+ * @brief Closes every pack and frees the index cache.
  */
 void VectMapReader::closePack()
 {
-    for (uint8_t i = 0; i < NAV_PACK_SLOTS; i++)
-        clearSlot(i);
-
-    resetActiveState();
+    packs.clearAll();
     freeIndexCache();
 }
 
@@ -445,19 +250,20 @@ void VectMapReader::closePack()
  */
 bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& offset, uint32_t& size)
 {
-    if (!packFile || tilesWide == 0 || tilesHigh == 0 || bitmapBytes == 0)
+    const Pack& pack = *packs.active;
+    if (!pack.file || pack.tilesWide == 0 || pack.tilesHigh == 0 || pack.bitmapBytes == 0)
         return false;
 
-    if (tileX < minX || tileY < minY)
+    if (tileX < pack.minX || tileY < pack.minY)
         return false;
 
-    uint32_t xOff = tileX - minX;
-    uint32_t yOff = tileY - minY;
+    uint32_t xOff = tileX - pack.minX;
+    uint32_t yOff = tileY - pack.minY;
 
-    if (xOff >= tilesWide || yOff >= tilesHigh)
+    if (xOff >= pack.tilesWide || yOff >= pack.tilesHigh)
         return false;
 
-    uint32_t flat      = yOff * tilesWide + xOff;
+    uint32_t flat      = yOff * pack.tilesWide + xOff;
     uint32_t bitByte   = flat >> 3;
     uint32_t blockIdx  = bitByte >> 6;
     uint32_t blockStart = blockIdx << 6;
@@ -467,8 +273,8 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
     bool blkLoaded = false;
     uint8_t blkSlot = IDX_CACHE_BLKS;
     uint32_t blockLen = NAV_RANK_STRIDE_BYTES;
-    if (blockLen > bitmapBytes - blockStart)
-        blockLen = bitmapBytes - blockStart;
+    if (blockLen > pack.bitmapBytes - blockStart)
+        blockLen = pack.bitmapBytes - blockStart;
 
     if (idxBlkMem)
     {
@@ -493,7 +299,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
 
     if (!blkLoaded)
     {
-        const bool ok = storage.seekAndReadDirect(packFile, indexBase + blockStart, block, blockLen) == blockLen;
+        const bool ok = storage.seekAndReadDirect(pack.file, pack.indexBase + blockStart, block, blockLen) == blockLen;
         if (!ok)
             return false;
         if (blkSlot < IDX_CACHE_BLKS)
@@ -520,7 +326,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
             const uint8_t slot = idxRankFresh;
             idxRankFresh = (idxRankFresh + 1) % IDX_CACHE_BLKS;
             idxRankTag[slot] = UINT32_MAX;
-            const bool ok = storage.seekAndReadDirect(packFile, rankBase + blockIdx * sizeof(uint32_t), (uint8_t*)&idxRankMem[slot], sizeof(uint32_t)) == sizeof(uint32_t);
+            const bool ok = storage.seekAndReadDirect(pack.file, pack.rankBase + blockIdx * sizeof(uint32_t), (uint8_t*)&idxRankMem[slot], sizeof(uint32_t)) == sizeof(uint32_t);
             if (!ok)
                 return false;
             idxRankTag[slot] = blockIdx;
@@ -529,7 +335,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
     }
     else
     {
-        const bool ok = storage.seekAndReadDirect(packFile, rankBase + blockIdx * sizeof(uint32_t), (uint8_t*)&rank, sizeof(uint32_t)) == sizeof(uint32_t);
+        const bool ok = storage.seekAndReadDirect(pack.file, pack.rankBase + blockIdx * sizeof(uint32_t), (uint8_t*)&rank, sizeof(uint32_t)) == sizeof(uint32_t);
         if (!ok)
             return false;
     }
@@ -558,8 +364,8 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
     }
     if (!entryFound)
     {
-        const uint32_t entryOff = entriesBase + entryKey * sizeof(IndexEntry);
-        const bool ok = storage.seekAndReadDirect(packFile, entryOff, (uint8_t*)&entry, sizeof(IndexEntry)) == sizeof(IndexEntry);
+        const uint32_t entryOff = pack.entriesBase + entryKey * sizeof(IndexEntry);
+        const bool ok = storage.seekAndReadDirect(pack.file, entryOff, (uint8_t*)&entry, sizeof(IndexEntry)) == sizeof(IndexEntry);
         if (!ok)
             return false;
         if (idxEntryMem)

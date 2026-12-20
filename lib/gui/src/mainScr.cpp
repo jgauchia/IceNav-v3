@@ -161,6 +161,37 @@ static int32_t headingDelta(int32_t from, int32_t to)
 }
 
 /**
+ * @brief Remembers the view a frame is asked for and drops the mark of the finished one.
+ *
+ * @param heading Heading in degrees.
+ * @param lat     Latitude of the fix.
+ * @param lon     Longitude of the fix.
+ */
+static void keepRenderState(int32_t heading, float lat, float lon)
+{
+    mapRenderState.lastDispX           = mapView.offsetX;
+    mapRenderState.lastDispY           = mapView.offsetY;
+    mapRenderState.lastRenderedHeading = heading;
+    mapRenderState.lastRenderedLat     = lat;
+    mapRenderState.lastRenderedLon     = lon;
+    mapRenderState.lastManualHeading   = mapView.manualHeading;
+    xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+}
+
+/**
+ * @brief Shows the composed frame and puts the heading arrow where that frame has the fix.
+ */
+static void showMapFrame()
+{
+    map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
+    lv_obj_invalidate(mapImage);
+    if (mapView.is3DActive())
+        lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -(mapView.mapScrHeight / 4 + mapView.mapClimbShift));
+    else
+        lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+}
+
+/**
  * @brief Async callback on the UI thread that requests map composition and displays it.
  */
 static void asyncMapUpdateCb(void * user_data)
@@ -182,6 +213,10 @@ static void asyncMapUpdateCb(void * user_data)
     bool headingChanged = (headingDelta(currentHeading, mapRenderState.lastRenderedHeading) > MAP_HEADING_THRESHOLD);
     bool positionChanged = (currentLat != mapRenderState.lastRenderedLat || currentLon != mapRenderState.lastRenderedLon);
 
+    mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
+                                ? lv_obj_get_height(climbOverlay) / 2
+                                : 0;
+
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     // ESP32-P4 keeps composition on the GUI thread (no handshake latency; the
     // HW rotate fits the GUI budget). displayMap() takes the map mutex and
@@ -193,15 +228,7 @@ static void asyncMapUpdateCb(void * user_data)
         mapView.redrawMap ||
         (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE))
     {
-        mapRenderState.lastDispX           = mapView.offsetX;
-        mapRenderState.lastDispY           = mapView.offsetY;
-        mapRenderState.lastRenderedHeading = currentHeading;
-        mapRenderState.lastRenderedLat     = currentLat;
-        mapRenderState.lastRenderedLon     = currentLon;
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
-        mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                                    ? lv_obj_get_height(climbOverlay) / 2
-                                    : 0;
+        keepRenderState(currentHeading, currentLat, currentLon);
         if (!mapView.displayMap())
         {
             // The map mutex was busy: keep the frame pending instead of marking it painted.
@@ -210,45 +237,19 @@ static void asyncMapUpdateCb(void * user_data)
         }
         else
         {
-            map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-            lv_obj_invalidate(mapImage);
+            showMapFrame();
             mapView.redrawMap = false;
-
-            if (mapView.is3DActive())
-            {
-                int navOffset = mapView.mapScrHeight / 4;
-                if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                    navOffset += lv_obj_get_height(climbOverlay) / 2;
-                lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
-            }
-            else
-                lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
         }
     }
 #else
-    mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                                ? lv_obj_get_height(climbOverlay) / 2
-                                : 0;
-
     // The finished frame goes first: asking for the next one clears its flag, and a moving pan would
     // drop every frame before it was shown.
     if (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE)
     {
         xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
         mapView.displayMap();
-        map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-        lv_obj_invalidate(mapImage);
-        if (mapView.is3DActive())
-        {
-            int navOffset = mapView.mapScrHeight / 4;
-            if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                navOffset += lv_obj_get_height(climbOverlay) / 2;
-            lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
-        }
-        else
-            lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        showMapFrame();
         lv_refr_now(lv_display_get_default());
-        xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_FREE);
     }
 
     bool composeNeeded = (mapView.offsetX != mapRenderState.lastDispX ||
@@ -259,13 +260,7 @@ static void asyncMapUpdateCb(void * user_data)
 
     if (composeNeeded)
     {
-        mapRenderState.lastDispX           = mapView.offsetX;
-        mapRenderState.lastDispY           = mapView.offsetY;
-        mapRenderState.lastRenderedHeading = currentHeading;
-        mapRenderState.lastRenderedLat     = currentLat;
-        mapRenderState.lastRenderedLon     = currentLon;
-        mapRenderState.lastManualHeading   = mapView.manualHeading;
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+        keepRenderState(currentHeading, currentLat, currentLon);
         mapView.mapComposePending = true;
         mapView.redrawMap = false;
     }
