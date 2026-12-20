@@ -7,6 +7,7 @@
  */
 
 #include "storage.hpp"
+#include "dirCache.hpp"
 #include "../../include/hal.hpp"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -153,6 +154,7 @@ esp_err_t Storage::initSD()
 
 		ESP_LOGI(TAG, "SD card initialized successfully");
 		sdmmc_card_print_info(stdout, card);
+		DirCache::attach(card);
 		isSdLoaded = true;
 		return ESP_OK;
 	#elif CONFIG_IDF_TARGET_ESP32P4
@@ -209,6 +211,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -264,6 +267,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -304,6 +308,8 @@ void Storage::deinitSD()
 			esp_err_t err = esp_vfs_fat_sdcard_unmount("/sdcard", card);
 			if (err != ESP_OK)
 				ESP_LOGE(TAG, "Failed to unmount the SD card (%s).", esp_err_to_name(err));
+			else
+				DirCache::detach();
 			card = nullptr;
 		}
 	#else
@@ -450,6 +456,34 @@ FILE *Storage::open(const char *path, const char *mode)
 	FILE *file = fopen(path, mode);
 	xSemaphoreGive(sdMutex);
 	return file;
+}
+
+/**
+ * @brief Open a file that is one of many of the same folders, such as a map tile
+ *
+ * @details The folders are searched in memory. Give it back with releaseDirCache().
+ *
+ * @param path File path
+ * @return FILE* pointer open for reading, or nullptr on failure
+ */
+FILE *Storage::openCached(const char *path)
+{
+	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+		return nullptr;
+
+	DirCache::beginSearch();
+	FILE *file = fopen(path, "rb");
+	DirCache::endSearch();
+	xSemaphoreGive(sdMutex);
+	return file;
+}
+
+/**
+ * @brief Free the memory openCached() uses
+ */
+void Storage::releaseDirCache()
+{
+	DirCache::release();
 }
 
 /**
