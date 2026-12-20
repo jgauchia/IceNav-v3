@@ -78,6 +78,8 @@ class Storage
         SDCardInfo getSDCardInfo();
         bool getSdLoaded() const;
         FILE *open(const char *path, const char *mode);
+        FILE *openCached(const char *path);
+        void releaseDirCache();
         int close(FILE *file);
         bool exists(const char *path);
         bool mkdir(const char *path);

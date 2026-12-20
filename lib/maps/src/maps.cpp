@@ -8,6 +8,7 @@
 
 #include "maps.hpp"
 #include "pmtilesReader.hpp"
+#include "pngTile.hpp"
 #include "tileWorker.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -1233,6 +1234,7 @@ void Maps::restartRenderPass(bool zoomChanged)
 
     if (mapSet.vectorMap)
     {
+        PngTile::releaseBuffers();
         mvtBackend = false;
         mapFillColor = mapBackgroundColor;
 
@@ -1890,7 +1892,9 @@ bool Maps::produceTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
     char tilePath[128];
     snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tileX, tileY);
     tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
-    tilePoolMissing[slot] = !tileDecodeSprite.drawPngFile(static_cast<const char*>(tilePath), 0, 0);
+    PngTile::load(tilePath);
+    readNextTileAhead(zoom);
+    tilePoolMissing[slot] = !PngTile::draw(tileDecodeSprite, tilePath);
     return !tilePoolMissing[slot];
 }
 
@@ -2001,7 +2005,7 @@ bool Maps::coversWholeTile(const FeatureRef& ref)
  * @brief Starts reading from the SD the next queued tile that is not painted yet.
  *
  * @details Called with the data of the current tile in hand. A PMTiles tile goes to the compressed buffer, free once
- *          the current one is inflated; a native tile, to its own cache buffer.
+ *          the current one is inflated; a native tile, to its own cache buffer; a PNG file, to the second file buffer.
  *
  * @param zoom Zoom level of the pass.
  */
@@ -2013,11 +2017,16 @@ void Maps::readNextTileAhead(uint8_t zoom)
 
     for (auto next = pendingTiles.rbegin(); next != pendingTiles.rend(); ++next)
     {
-        if (next->type != TILE_NAV)
-            return;
         if (tilePoolFind(next->x, next->y, zoom) >= 0)
             continue;
 
+        if (next->type == TILE_PNG)
+        {
+            char tilePath[128];
+            snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, next->x, next->y);
+            PngTile::startReadAhead(tilePath);
+            return;
+        }
         if (!mvtBackend)
         {
             startNavReadAhead(next->x, next->y, zoom);
