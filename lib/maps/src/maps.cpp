@@ -7,9 +7,8 @@
  */
 
 #include "maps.hpp"
-#include "pmtilesReader.hpp"
-#include "pngTile.hpp"
-#include "tileWorker.hpp"
+#include "mapSource.hpp"
+#include "varint.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -20,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
-#include <utility>
 #include "tasks.hpp"
 #include "mainScr.hpp"
 #include "navContext.hpp"
@@ -32,7 +30,6 @@
 #include "../../images/src/waypoint.h"
 
 extern Gps gps;
-extern Storage storage;
 static const char* TAG = "MAPS";
 
 static uint32_t passCounter = 0;
@@ -43,8 +40,6 @@ static uint32_t slotsReused = 0;
 static uint32_t tilesRendered = 0;
 static uint32_t fillPx = 0;
 static uint32_t linePx = 0;
-
-static uint16_t mapFillColor = mapBackgroundColor;
 
 struct RibbonVertex
 {
@@ -73,7 +68,8 @@ static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
-// Span of one decoded NAV1 3D cell inside a priority list: the cells are decoded one after another.
+// Span of one decoded 3D cell inside a priority list, for a source that does not shift cells: the cells
+// are decoded one after another.
 struct P3DLayerRange
 {
     uint16_t begin;
@@ -81,19 +77,6 @@ struct P3DLayerRange
 };
 static P3DLayerRange p3dLayerRange[TILE_POOL_MAX_SLOTS][16] = {};
 static P3DLayerRange p3dCasingRange[TILE_POOL_MAX_SLOTS][16] = {};
-
-/**
- * @brief Packs tile coordinates and zoom into a pool key.
- *
- * @param tileX Tile X index.
- * @param tileY Tile Y index.
- * @param zoom Zoom level.
- * @return 64-bit key.
- */
-static inline uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
-{
-    return (uint64_t(zoom + 1) << 58) | (uint64_t(tileX & 0x1FFFFFFF) << 29) | uint64_t(tileY & 0x1FFFFFFF);
-}
 
 /**
  * @brief Clears the instrumentation counters of a render pass.
@@ -109,41 +92,11 @@ static inline void resetPassCounters()
     linePx = 0;
 }
 
-static const uint16_t PREFETCH_MIN_SPEED_KMH = 5;
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-static const uint8_t PREFETCH_PIN_FRAMES = 4;
-static const uint8_t PREFETCH_MAX_LOAD_PER_PASS = 4;
-static const float PREFETCH_DIR_AXIS_RATIO = 2.41421f;
-#endif
-static const float PREFETCH_MIN_DRAG_VELOCITY = 0.5f;
-
-static const size_t CACHE_BUFFER_CLASSES[] = { 4096, 8192, 16384, 32768, 65536, 131072 };
-
-/**
- * @brief Rounds a tile size up to the cache buffer class it is served by.
- *
- * @details A freed buffer keeps its capacity, so rounding every one to a class lets it serve
- *          the next tile of its size instead of clearing the cache on a size mismatch.
- *
- * @param neededSize Bytes the tile needs.
- * @return Class capacity in bytes, or neededSize when it exceeds the largest class.
- */
-static size_t cacheBufferClass(size_t neededSize)
-{
-    for (uint8_t i = 0; i < sizeof(CACHE_BUFFER_CLASSES) / sizeof(CACHE_BUFFER_CLASSES[0]); i++)
-    {
-        if (neededSize <= CACHE_BUFFER_CLASSES[i])
-            return CACHE_BUFFER_CLASSES[i];
-    }
-
-    return neededSize;
-}
-
 /**
  * @brief Map Class constructor
  */
-Maps::Maps() : vectorZoom(0),
-               vectorNeedsRender(true),
+Maps::Maps() : gridZoom(0),
+               gridStale(true),
                mapTlX(-1),
                mapTlY(-1),
                lastRenderedHeading(0xFFFF),
@@ -156,10 +109,10 @@ Maps::Maps() : vectorZoom(0),
     }
 
 /**
- * @brief Allocate the PSRAM pools of the vector engine.
+ * @brief Allocate the PSRAM pools of the decoded features.
  *
- * @details Called from initMap() only in vector mode, so the PNG backend does not keep the
- *          engine's memory reserved. It runs before initResources() starts the render task.
+ * @details Called from initMap() by the sources that decode features, before the render task starts: a PNG map
+ *          keeps none of this memory.
  */
 void Maps::reserveVectorPools()
 {
@@ -180,8 +133,6 @@ void Maps::reserveVectorPools()
 
     ringEndsCache.reserve(MAX_POLYGON_POINTS);
     placedLabelsCache.reserve(MAX_PLACED_LABELS);
-    vectorCache.reserve(CACHE_GROW_ENTRIES);
-    bufferFreeList.reserve(CACHE_GROW_ENTRIES);
 }
 
 /**
@@ -318,7 +269,6 @@ Maps::MapTile Maps::getMapTile(float lon, float lat, uint8_t zoomLevel, int8_t o
     data.zoom = zoomLevel;
     data.lat = lat; 
     data.lon = lon;
-    snprintf(data.file, sizeof(data.file), mapRenderFolder, zoomLevel, data.tilex, data.tiley);
     return data;
 }
 
@@ -412,8 +362,8 @@ void Maps::initMap(uint16_t mapWidth, uint16_t mapHeight)
     Maps::tileWidth = neededGrid * mapTileSize;
     Maps::tileHeight = neededGrid * mapTileSize;
 
-    if (mapSet.vectorMap)
-        Maps::reserveVectorPools();
+    source = pickSource();
+    source->start();
     initResources();
     Maps::mapScrHeight = mapHeight;
     Maps::mapScrWidth = mapWidth;
@@ -512,10 +462,10 @@ bool Maps::trackViewBounds(tileBounds& bounds)
 {
     if (tilesGrid < 1)
         return false;
-    const tileBounds firstBounds = getTileBounds((uint32_t)mapTlX, (uint32_t)mapTlY, vectorZoom);
+    const tileBounds firstBounds = getTileBounds((uint32_t)mapTlX, (uint32_t)mapTlY, gridZoom);
     const tileBounds lastBounds = getTileBounds((uint32_t)(mapTlX + tilesGrid - 1),
                                                 (uint32_t)(mapTlY + tilesGrid - 1),
-                                                vectorZoom);
+                                                gridZoom);
     bounds.lat_min = fminf(firstBounds.lat_min, lastBounds.lat_min);
     bounds.lat_max = fmaxf(firstBounds.lat_max, lastBounds.lat_max);
     bounds.lon_min = fminf(firstBounds.lon_min, lastBounds.lon_min);
@@ -594,7 +544,7 @@ void Maps::trackPointPixel(wayPoint& point, int16_t& px, int16_t& py)
         point.worldX = static_cast<int32_t>((point.lon + 180.0f) / 360.0f * worldSize);
         point.worldY = static_cast<int32_t>((1.0f - calcMercatorN(point.lat) / static_cast<float>(M_PI)) / 2.0f * worldSize);
     }
-    const int shift = TRACK_WORLD_ZOOM - vectorZoom;
+    const int shift = TRACK_WORLD_ZOOM - gridZoom;
     // Saturate instead of wrapping, as latLonToPixel() does.
     const int32_t limit = 22000;
     const int32_t x = (point.worldX >> shift) - static_cast<int32_t>(mapTlX * 256.0f);
@@ -606,10 +556,8 @@ void Maps::trackPointPixel(wayPoint& point, int16_t& px, int16_t& py)
 /**
  * @brief Walks the track segments the 2D and the pseudo-3D passes share.
  *
- * @details Culls index segments by geographic bounds —the pixel space of the track saturates
- *          far from the origin, and without an index the whole track is one segment— and hands
- *          each pair of consecutive points to the caller, which only differs in how it maps and
- *          emits it.
+ * @details Culls by geographic bounds: far from the origin the pixel space saturates. Each caller only differs in
+ *          how it maps and draws a pair of points.
  *
  * @param begin   Opens the ribbon.
  * @param end     Closes the ribbon at every break.
@@ -757,12 +705,13 @@ void Maps::drawWaypoint(MapCanvas& map, const ViewXform* view)
 }
 
 /**
- * @brief Request track redraw
+ * @brief Tells whether the active map has the pseudo-3D view.
+ *
+ * @return True when the source can draw it. Valid after initMap().
  */
-void Maps::redrawTrack()
+bool Maps::has3D() const
 {
-    if (mapSet.vectorMap)
-        vectorNeedsRender = true;
+    return source->has3D;
 }
 
 /**
@@ -794,10 +743,8 @@ void Maps::viewCenterLatLon(float& lat, float& lon) const
 /**
  * @brief Keep a geographic point on the screen center after a zoom change.
  *
- * @details Chooses the center tile that contains the point and the pixel offset that puts
- *          it on the screen center. One tile step pulls an offset that would crop outside
- *          the sprite back into the scroll margin. lat/lon are then the northwest corner of
- *          that tile so later grid rebuilds keep the same center index.
+ * @details Picks the tile that holds the point and the offset that centres it, moved one tile when the offset would
+ *          crop outside the sprite.
  *
  * @param lat Latitude that must stay at the screen center.
  * @param lon Longitude that must stay at the screen center.
@@ -890,10 +837,10 @@ void Maps::generateMap(uint8_t zoom)
     const uint32_t centerTileIdxY = lat2tiley(baseLat, zoom);
     const int32_t tlX = (int32_t)centerTileIdxX - tilesGrid / 2;
     const int32_t tlY = (int32_t)centerTileIdxY - tilesGrid / 2;
-    const bool viewChanged = vectorNeedsRender || zoom != vectorZoom || tlX != (int32_t)mapTlX || tlY != (int32_t)mapTlY;
+    const bool viewChanged = gridStale || zoom != gridZoom || tlX != (int32_t)mapTlX || tlY != (int32_t)mapTlY;
 
-    // A vector grid still being painted is queued again; a PNG pan keeps the band it queued.
-    if (!viewChanged && (!mapSet.vectorMap || pendingTiles.empty()))
+    // A grid still being painted is queued again, but a pan by band keeps the band it queued.
+    if (!viewChanged && (source->pansByBand || pendingTiles.empty()))
         return;
     // The view is committed only once its grid is queued, so a lost mutex retries.
     if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(200)) != pdTRUE)
@@ -901,8 +848,8 @@ void Maps::generateMap(uint8_t zoom)
 
     mapTlX = (float)tlX;
     mapTlY = (float)tlY;
-    vectorZoom = zoom;
-    vectorNeedsRender = false;
+    gridZoom = zoom;
+    gridStale = false;
     latLonToPixel(destLat, destLon, (int16_t&)wptPosX, (int16_t&)wptPosY);
     isMapFound = true;
     redrawMap = true;
@@ -914,10 +861,8 @@ void Maps::generateMap(uint8_t zoom)
 /**
  * @brief Request an asynchronous map regeneration.
  *
- * @details Non-blocking alternative to generateMap() for the GUI thread: the
- *          request is consumed by the render task under its own mutex hold,
- *          so the GUI never blocks on mapMutex during a full grid reset and
- *          the request is never dropped by a mutex timeout.
+ * @details The render task consumes the request, so the GUI never waits for the map mutex during a grid reset and
+ *          no request is lost to a timeout.
  *
  * @param zoom Zoom level to generate.
  */
@@ -930,8 +875,8 @@ void Maps::requestGenerate(uint8_t zoom)
 /**
  * @brief Background task for map rendering.
  *
- * @details Fills the tile pool of each queued tile grid and releases the MVT memory once the
- *          grid is complete. Also consumes generate requests and, on ESP32-S3, the map
+ * @details Fills the tile pool of each queued tile grid and lets the source release its memory once
+ *          the grid is complete. Also consumes generate requests and, on ESP32-S3, the map
  *          composition when the view changed without new tiles.
  *
  * @param pvParameters Pointer to the Maps instance passed to the FreeRTOS task.
@@ -954,7 +899,7 @@ void Maps::mapRenderTask(void* pvParameters)
                 }
                 // Out of the 3D view the 2D tiles it skipped are queued, so a pass paints them and frees its memory.
                 if (instance->tiles2DSkipped && instance->pendingTiles.empty() &&
-                    !(instance->use3DCache && instance->followGps))
+                    !(instance->view3DOn && instance->followGps))
                 {
                     const uint32_t gridOffset = instance->tilesGrid / 2;
                     instance->tiles2DSkipped = false;
@@ -979,7 +924,7 @@ void Maps::mapRenderTask(void* pvParameters)
 
                 const int64_t passStartUs = esp_timer_get_time();
 
-                if (zoomChanged || !instance->vectorBackendOpen)
+                if (zoomChanged || !instance->sourceOpen)
                     instance->restartRenderPass(zoomChanged);
 
                 if (instance->drainPendingTiles())
@@ -993,7 +938,7 @@ void Maps::mapRenderTask(void* pvParameters)
                 xSemaphoreGiveRecursive(instance->mapMutex);
                 ESP_LOGI(TAG,
                          "PASS%s z%u #%u | %.1fms | tpaint %.1fms | slots %u/%u | tiles %u | fillPx %u | linePx %u",
-                         mapSet.vectorMap ? "" : " PNG",
+                         instance->source->passTag,
                          (unsigned)instance->zoomLevel,
                          (unsigned)passCounter,
                          totalUs / 1000.0,
@@ -1009,7 +954,7 @@ void Maps::mapRenderTask(void* pvParameters)
         }
         else
         {
-            instance->prefetchNextTile();
+            instance->source->prefetchIdle();
             instance->prefetchTile();
         }
         vTaskDelay(1);
@@ -1058,71 +1003,31 @@ void Maps::clearLayers()
 }
 
 /**
- * @brief Forgets the decoded features, the 3D cells included.
+ * @brief Forgets the decoded features, the 3D cells included, and what the source keeps for them.
  */
 void Maps::clearFeatures()
 {
     decoded3DCells = 0;
     featurePool.clear();
     clearLayers();
+    source->resetFeatures();
 }
 
 /**
- * @brief Drops what the previous pass left and opens the backend for this zoom.
- *
- * @param zoomChanged Frees the vector cache and the free buffer list as well.
+ * @brief Drops what the previous pass left and opens the source for this zoom.
  *
  * @details Runs on the first pass of a zoom.
+ *
+ * @param zoomChanged False when only the source has to be opened: the zoom is the same.
  */
 void Maps::restartRenderPass(bool zoomChanged)
 {
     xEventGroupClearBits(mapEventGroup, MAP_EVENT_DONE);
-
-    takeNavReadAhead();
-    if (zoomChanged)
-    {
-        for (auto& entry : vectorCache)
-            heap_caps_free(entry.data);
-
-        vectorCache.clear();
-        for (auto& freeBuf : bufferFreeList)
-            heap_caps_free(freeBuf.data);
-
-        bufferFreeList.clear();
-    }
-
     clearFeatures();
-    resetMvtArena();
-
-    if (mapSet.vectorMap)
-    {
-        PngTile::releaseBuffers();
-        mvtBackend = false;
-        mapFillColor = mapBackgroundColor;
-
-        if (mapSet.pmtilesMap)
-        {
-            VectMapReader::closePack();
-            if (PmtilesReader::openPack(zoomLevel))
-            {
-                mvtBackend = true;
-                ensureMvtScratch();
-            }
-            else
-                ESP_LOGW(TAG, "PMTiles z%u not opened (%s)", (unsigned)zoomLevel, PmtilesReader::lastError());
-        }
-        else
-        {
-            PmtilesReader::closePack();
-            VectMapReader::openPack(zoomLevel);
-        }
-    }
-    vectorBackendOpen = true;
-    if (mapSet.vectorMap)
-    {
-        if (!ensureTilePool())
-            ESP_LOGW(TAG, "tile pool did not fit, the viewport stays empty");
-    }
+    source->openZoom(zoomLevel, zoomChanged);
+    sourceOpen = true;
+    if (!ensureTilePool())
+        ESP_LOGW(TAG, "tile pool did not fit, the viewport stays empty");
 }
 
 /**
@@ -1136,7 +1041,7 @@ void Maps::restartRenderPass(bool zoomChanged)
  */
 bool Maps::drainPendingTiles()
 {
-    update3DCache();
+    updateView3D();
     while (!pendingTiles.empty())
     {
         const PendingTile t = pendingTiles.back();
@@ -1146,15 +1051,11 @@ bool Maps::drainPendingTiles()
             pendingTilesNotEmpty = false;
 
         bool produced = false;
-        if (use3DCache && followGps)
+        if (view3DOn && followGps)
         {
-            // The 3D view draws its cells and their labels: it only needs the NAV1 data in the cache.
+            // The 3D view draws its cells and their labels: the source only has to have the cell at hand.
             tiles2DSkipped = true;
-            if (mvtBackend)
-                continue;
-            produced = findCacheEntry(tilePoolKeyOf(t.x, t.y, zoomLevel)) == nullptr;
-            size_t dataSize = 0;
-            vectorCacheLookupOrLoad(t.x, t.y, zoomLevel, dataSize);
+            produced = source->loadCell(t.x, t.y, zoomLevel);
         }
         else
         {
@@ -1183,19 +1084,20 @@ bool Maps::drainPendingTiles()
 }
 
 /**
- * @brief Hands the PMTiles memory of the map to a route search.
+ * @brief Hands the memory of the map source to a route search.
  *
- * @details Only without spare PSRAM. Keeps the map mutex until reclaimRouteMemory(), so nothing is decoded.
+ * @details Only without spare PSRAM, and only a source that lends it. Keeps the map mutex until
+ *          reclaimRouteMemory(), so nothing is decoded.
  *
  * @return True when the map is held and reclaimRouteMemory() has to follow on the same task.
  */
 bool Maps::lendRouteMemory()
 {
-    if (hasSparePsram() || !mapSet.vectorMap || (!mapSet.pmtilesMap && !mvtBackend))
+    if (hasSparePsram() || !source->lendsMemory)
         return false;
 
     xSemaphoreTakeRecursive(mapMutex, portMAX_DELAY);
-    releaseMvtBuffers();
+    source->releaseMemory(false);
     return true;
 }
 
@@ -1213,22 +1115,16 @@ void Maps::reclaimRouteMemory()
  * @brief Publishes the frame of a pass, releases its memory and closes its timing.
  *
  * @details Copies the scroll offset into the displayed one, which is what the GUI reads while the next
- *          pass runs. While the 3D view follows, the MVT arena that holds its cells is kept for the next
- *          frame. The caller still owns the map mutex.
+ *          pass runs. While the 3D view follows, the source keeps the memory that holds its cells for the
+ *          next frame. The caller still owns the map mutex.
  *
  * @param passStartUs Timestamp taken before the first tile was produced.
  */
 void Maps::closePass(int64_t passStartUs)
 {
-    update3DCache();
+    updateView3D();
     placedLabelsCache.clear();
-    for (auto& entry : vectorCache)
-    {
-        if (entry.pinLeft > 0)
-            entry.pinLeft--;
-        else
-            entry.isPinned = false;
-    }
+    source->endPass();
 
     displayOffsetX = offsetX;
     displayOffsetY = offsetY;
@@ -1238,209 +1134,16 @@ void Maps::closePass(int64_t passStartUs)
     if (!composePendingView())
         xEventGroupSetBits(mapEventGroup, MAP_EVENT_DONE);
 
-    if (mvtBackend && use3DCache && followGps && decoded3DCells != 0)
-        releaseMvtMemory(true);
-    else if (mvtBackend)
-        releaseMvtBuffers();
-    else
-        releaseMvtMemory();
+    source->releaseMemory(view3DOn && followGps && decoded3DCells != 0);
     totalUs += (uint32_t)(esp_timer_get_time() - passStartUs);
     passCounter++;
 }
 
 /**
- * @brief Gets the movement direction and the tile it starts from, for the prefetch.
- *
- * @param dirTileX    Direction along the tile columns.
- * @param dirTileY    Direction along the tile rows.
- * @param centerTileX Column of the centre tile.
- * @param centerTileY Row of the centre tile.
- * @return False when neither the GPS nor the drag moves fast enough.
- */
-bool Maps::resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY)
-{
-    if (followGps)
-    {
-        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-        if (gpsSnap.speed < PREFETCH_MIN_SPEED_KMH)
-            return false;
-        const float rad = gpsSnap.heading * (float)M_PI / 180.0f;
-        dirTileX = sinf(rad);
-        dirTileY = -cosf(rad);
-        centerTileX = lon2tilex(gpsSnap.longitude, zoomLevel);
-        centerTileY = lat2tiley(gpsSnap.latitude, zoomLevel);
-    }
-    else
-    {
-        if (fabsf(velocityX) < PREFETCH_MIN_DRAG_VELOCITY && fabsf(velocityY) < PREFETCH_MIN_DRAG_VELOCITY)
-            return false;
-        dirTileX = velocityX;
-        dirTileY = velocityY;
-        centerTileX = currentMapTile.tilex;
-        centerTileY = currentMapTile.tiley;
-    }
-    return true;
-}
-
-/**
- * @brief Predictively preloads vector tiles while the render task is idle.
- *
- * @details Runs only when the pending queue is empty (no active render). On ESP32-P4 it
- *          returns before taking the mutex while the zoom, the centre tile and the 45 degree
- *          direction sector stay the same as the last completed ring, so the idle loop does
- *          not rebuild a ring that is already the right one; a ring whose loads failed is not
- *          retried until that key changes. Otherwise it loads the leading border of the next
- *          grid (Chebyshev radius tilesGrid/2 + 1), ordered by dot product with the movement
- *          direction (GPS heading while following, drag velocity otherwise), so a tile
- *          crossing or a 90 degree turn does not stall on an SD read. Loaded tiles stay
- *          pinned for PREFETCH_PIN_FRAMES render cycles. On the other targets the single-tile
- *          heading prefetch is kept unchanged. It stands down on the MVT backend, which
- *          prefetches pool slots with prefetchTile().
- */
-void Maps::prefetchNextTile()
-{
-    if (!mapSet.vectorMap)
-        return;
-    // The ring loads through the native pack cache; on the MVT backend the idle loop already
-    // prefetches pool slots with prefetchTile().
-    if (mvtBackend)
-        return;
-
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    float dirTileX;
-    float dirTileY;
-    uint32_t centerTileX;
-    uint32_t centerTileY;
-
-    if (!resolveMoveDirection(dirTileX, dirTileY, centerTileX, centerTileY))
-        return;
-
-    uint8_t dirSector = 0;
-    const float absDirX = fabsf(dirTileX);
-    const float absDirY = fabsf(dirTileY);
-    if (absDirY >= absDirX * PREFETCH_DIR_AXIS_RATIO)
-        dirSector = (dirTileY < 0.0f) ? 0 : 4;
-    else if (absDirX >= absDirY * PREFETCH_DIR_AXIS_RATIO)
-        dirSector = (dirTileX < 0.0f) ? 6 : 2;
-    else if (dirTileX < 0.0f)
-        dirSector = (dirTileY < 0.0f) ? 7 : 5;
-    else
-        dirSector = (dirTileY < 0.0f) ? 1 : 3;
-
-    if (prefetchRingValid
-        && lastPrefetchRingKey.zoom == (uint32_t)zoomLevel
-        && lastPrefetchRingKey.tileX == centerTileX
-        && lastPrefetchRingKey.tileY == centerTileY
-        && lastPrefetchRingKey.dirSector == dirSector)
-        return;
-
-    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE)
-        return;
-
-    const int16_t radius = (int16_t)tilesGrid / 2 + 1;
-    struct Neighbor
-    {
-        int16_t dx;
-        int16_t dy;
-        float dot;
-    };
-    Neighbor ring[64];
-    uint8_t n = 0;
-    for (int16_t dy = -radius; dy <= radius; dy++)
-    {
-        for (int16_t dx = -radius; dx <= radius; dx++)
-        {
-            if (std::abs(dx) < radius && std::abs(dy) < radius)
-                continue;
-            if (dx == 0 && dy == 0)
-                continue;
-            const float dot = (float)dx * dirTileX + (float)dy * dirTileY;
-            if (dot < 0.0f)
-                continue;
-            ring[n].dx = dx;
-            ring[n].dy = dy;
-            ring[n].dot = dot;
-            n++;
-        }
-    }
-    std::sort(ring, ring + n, [](const Neighbor& a, const Neighbor& b) { return a.dot > b.dot; });
-
-    uint8_t loadedInPass = 0;
-    for (uint8_t i = 0; i < n && loadedInPass < PREFETCH_MAX_LOAD_PER_PASS; i++)
-    {
-        const uint32_t targetX = centerTileX + ring[i].dx;
-        const uint32_t targetY = centerTileY + ring[i].dy;
-        const uint64_t targetHash = tilePoolKeyOf(targetX, targetY, zoomLevel);
-
-        if (findCacheEntry(targetHash) != nullptr)
-            continue;
-
-        size_t dataSize = 0;
-        if (!vectorCacheLookupOrLoad(targetX, targetY, zoomLevel, dataSize))
-            continue;
-
-        if (NavDataCache* entry = findCacheEntry(targetHash))
-            entry->pinLeft = PREFETCH_PIN_FRAMES;
-        loadedInPass++;
-    }
-
-    lastPrefetchRingKey.zoom = (uint32_t)zoomLevel;
-    lastPrefetchRingKey.tileX = centerTileX;
-    lastPrefetchRingKey.tileY = centerTileY;
-    lastPrefetchRingKey.dirSector = dirSector;
-    prefetchRingValid = true;
-
-    xSemaphoreGiveRecursive(mapMutex);
-#else
-    if (!Maps::followGps)
-        return;
-
-    const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-    if (gpsSnap.speed < PREFETCH_MIN_SPEED_KMH)
-        return;
-
-    const uint32_t centerTileX = lon2tilex(gpsSnap.longitude, zoomLevel);
-    const uint32_t centerTileY = lat2tiley(gpsSnap.latitude, zoomLevel);
-
-    const uint8_t sector = (uint8_t)(((gpsSnap.heading + 22) % 360) / 45);
-    static const int8_t dirX[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-    static const int8_t dirY[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-
-    const uint32_t targetX = centerTileX + dirX[sector];
-    const uint32_t targetY = centerTileY + dirY[sector];
-
-    const uint64_t targetHash = tilePoolKeyOf(targetX, targetY, zoomLevel);
-    if (targetHash == lastPrefetchHash)
-        return;
-
-    if (xSemaphoreTakeRecursive(mapMutex, pdMS_TO_TICKS(100)) != pdTRUE)
-        return;
-
-    size_t dataSize = 0;
-    vectorCacheLookupOrLoad(targetX, targetY, zoomLevel, dataSize);
-    lastPrefetchHash = targetHash;
-
-    if (NavDataCache* entry = findCacheEntry(targetHash))
-        entry->isPinned = false;
-
-    xSemaphoreGiveRecursive(mapMutex);
-#endif
-}
-
-/**
  * @brief Number of decoded tiles the window can need at the same time.
  *
- * @details The grid is the wrong measure. On the P4-4.3 it holds 25 tiles and the window
- *          reaches 15 straight, but a rotation reads a diagonal band: 17 tiles with the
- *          window at 54 degrees, and 21 different ones over a full turn, because each
- *          corner of the grid comes under the band in turn. Sizing on the peak left the
- *          pool one slot short of a turn, so every sweep evicted a tile it was about to
- *          need and decoded it again inside the frame, at ~32 ms each: that is what a
- *          gesture spent beyond the sampling. The diagonal of the window is what has to
- *          stay resident, and the band sits beside it for the length of a pan step, four
- *          slots being the whole reference row on a 5x5 grid and two thirds of a 3x3 one.
- *          The result is capped by the grid, so a small panel does not pay for tiles it
- *          cannot hold.
+ * @details A rotation reads a diagonal band that changes with the heading, so a full turn needs the diagonal of the
+ *          window plus the band of a pan step. Never more than the grid.
  *
  * @param wholeTurn True to hold the tiles of a full rotation, false for the straight
  *                  working set alone, which is the fallback when the larger pool does not
@@ -1481,12 +1184,8 @@ uint8_t* Maps::tilePixels(int8_t slot) const
 /**
  * @brief Allocates the decoded-tile pool on its first use.
  *
- * @details As many slots as the window can need at once (see tilePoolNeededSlots), each one
- *          holding a decoded tile, so any tile requested again is served from PSRAM. The
- *          whole pool is one aligned block because the PPA path needs 128-byte aligned tile
- *          buffers. A pool that does not fit in PSRAM is retried at the straight working
- *          set, and only if that fails too the pool stays disabled and every tile decodes
- *          as before.
+ * @details One block, aligned to 128 bytes for the PPA. If it does not fit, it is retried with the slots of the
+ *          straight view alone.
  *
  * @return True when the pool is usable.
  */
@@ -1550,10 +1249,7 @@ int8_t Maps::tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 /**
  * @brief Claims a pool slot for a tile, evicting the least recently used one.
  *
- * @details The slot is keyed and marked as not missing, but left empty: the caller
- *          fills it with the producer of its backend. Keeping the claim separate from
- *          the fill is what lets the same pool hold decoded PNG pixels and painted
- *          vector map geometry.
+ * @details The slot is keyed but left empty: the caller fills it, whatever the source draws in it.
  *
  * @param tileX Tile column.
  * @param tileY Tile row.
@@ -1597,37 +1293,7 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 }
 
 /**
- * @brief Fills one claimed slot with the producer of the active backend.
- *
- * @details The PNG path decodes the file into the slot and the vector path paints it
- *          through fillNavTile(); isNavTiled() cannot change inside a pass.
- *
- * @param slot    Claimed pool slot.
- * @param tileX   Tile column.
- * @param tileY   Tile row.
- * @param zoom    Zoom level of the tile.
- * @param paintUs Accumulator for the layer paint or the PNG decode, null outside the render pass.
- * @return True when the archive has the tile and the slot was filled.
- */
-bool Maps::produceTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
-{
-    if (isNavTiled())
-        return fillNavTile(slot, tileX, tileY, zoom, paintUs);
-
-    const int64_t decodeMarkUs = esp_timer_get_time();
-    char tilePath[128];
-    snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tileX, tileY);
-    tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
-    PngTile::load(tilePath);
-    readNextTileAhead(zoom);
-    tilePoolMissing[slot] = !PngTile::draw(tileDecodeSprite, tilePath);
-    if (paintUs != nullptr)
-        *paintUs += (uint32_t)(esp_timer_get_time() - decodeMarkUs);
-    return !tilePoolMissing[slot];
-}
-
-/**
- * @brief Finds a resident tile, or claims a slot and lets the backend fill it.
+ * @brief Finds a resident tile, or claims a slot and lets the source fill it.
  *
  * @param tileX   Tile column.
  * @param tileY   Tile row.
@@ -1648,7 +1314,7 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
     if (slot < 0)
         return -1;
 
-    produceTile(slot, tileX, tileY, zoom, paintUs);
+    tilePoolMissing[slot] = !source->renderTile(slot, tileX, tileY, zoom, paintUs);
     return slot;
 }
 
@@ -1694,10 +1360,10 @@ static inline bool readVertex(uint8_t*& p, const uint8_t* end, int32_t& x, int32
         dY = p[1];
         p += 2;
     }
-    else if (!VectMapReader::readVarInt(p, end, dX) || !VectMapReader::readVarInt(p, end, dY))
+    else if (!readVarint32(p, end, dX) || !readVarint32(p, end, dY))
         return false;
-    x += VectMapReader::decodeZigZag(dX);
-    y += VectMapReader::decodeZigZag(dY);
+    x += decodeZigZag(dX);
+    y += decodeZigZag(dY);
     return true;
 }
 
@@ -1711,7 +1377,7 @@ static inline bool readVertex(uint8_t*& p, const uint8_t* end, int32_t& x, int32
  */
 bool Maps::coversWholeTile(const FeatureRef& ref)
 {
-    if (ref.geomType != NavGeomType::Polygon || ref.casing || ref.coordCount < 4 || ref.coordCount > 5)
+    if (ref.geomType != VectorGeomType::Polygon || ref.casing || ref.coordCount < 4 || ref.coordCount > 5)
         return false;
 
     uint8_t* p = ref.ptr;
@@ -1754,15 +1420,15 @@ bool Maps::coversWholeTile(const FeatureRef& ref)
 /**
  * @brief Starts reading from the SD the next queued tile that is not painted yet.
  *
- * @details Called with the data of the current tile in hand. A PMTiles tile goes to the compressed buffer, free once
- *          the current one is inflated; a native tile, to its own cache buffer; a PNG file, to the second file buffer.
+ * @details Called with the data of the current tile in hand; the source reads it into a buffer the current
+ *          tile does not use.
  *
  * @param zoom Zoom level of the pass.
  */
 void Maps::readNextTileAhead(uint8_t zoom)
 {
     // While the 3D view follows, the queued 2D tiles are skipped.
-    if (use3DCache && followGps)
+    if (view3DOn && followGps)
         return;
 
     for (auto next = pendingTiles.rbegin(); next != pendingTiles.rend(); ++next)
@@ -1770,53 +1436,16 @@ void Maps::readNextTileAhead(uint8_t zoom)
         if (tilePoolFind(next->x, next->y, zoom) >= 0)
             continue;
 
-        if (!mapSet.vectorMap)
-        {
-            char tilePath[128];
-            snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, next->x, next->y);
-            PngTile::startReadAhead(tilePath);
-            return;
-        }
-        if (!mvtBackend)
-        {
-            startNavReadAhead(next->x, next->y, zoom);
-            return;
-        }
-        uint64_t offset = 0;
-        uint32_t length = 0;
-        if (PmtilesReader::findTile(next->x, next->y, zoom, offset, length))
-            PmtilesReader::startReadAhead(offset, length);
+        source->readNextTile(next->x, next->y, zoom);
         return;
     }
 }
 
 /**
- * @brief Reads one vector tile from the open archive, native or PMTiles.
- *
- * @param tileX       Tile column.
- * @param tileY       Tile row.
- * @param zoom        Zoom level of the tile.
- * @param outDataSize Output: byte size of the tile.
- * @return Tile data, or nullptr when the archive lacks it or it is too short.
- */
-const uint8_t* Maps::loadVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize)
-{
-    if (mvtBackend)
-        return loadMvtTile(tileX, tileY, zoom, outDataSize);
-    const uint8_t* data = vectorCacheLookupOrLoad(tileX, tileY, zoom, outDataSize);
-    return (outDataSize < NAV_TILE_HDR_SIZE) ? nullptr : data;
-}
-
-/**
  * @brief Paints one vector map tile into its pool slot with local coordinates.
  *
- * @details Both archives land in the same slot shape: the native pack through
- *          decodeVectorFeatures() and the MVT through decodeVectorFeaturesMvt(), with the
- *          tile origin at 0,0 and the surface extent at 256 px. The feature cull and every
- *          raster clip stop at the slot edge, so a shape that crosses the joint is cut by
- *          its own tile, and the 4 px a MVT tile carries past its border are cut by the
- *          same edge instead of the clip of the canvas fill. Text features are decoded but
- *          not rasterised; the label pass draws them over the composed viewport.
+ * @details The origin is 0,0 and everything is cut at the slot edge. Texts are only decoded: the label pass draws
+ *          them over the composed view.
  *
  * @param slot    Pool slot to fill.
  * @param tileX   Tile column.
@@ -1825,32 +1454,19 @@ const uint8_t* Maps::loadVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom
  * @param paintUs Accumulator for the layer paint, null outside the render pass.
  * @return True when the archive has the tile and it was painted.
  */
-bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
+bool Maps::fillVectorTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs)
 {
     tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
 
     clearFeatures();
-    if (mvtBackend)
-        resetMvtArena();
 
     size_t dataSize = 0;
-    const uint8_t* data = loadVectorTile(tileX, tileY, zoom, dataSize);
+    const uint8_t* data = source->readTile(tileX, tileY, zoom, dataSize);
     if (data == nullptr)
-    {
-        tilePoolMissing[slot] = true;
         return false;
-    }
 
     readNextTileAhead(zoom);
-    if (mvtBackend)
-    {
-        decodeVectorFeaturesMvt(data, dataSize, 0, 0, zoom);
-        // The arena holds all the paint needs, so the tile buffer takes the next tile.
-        PmtilesReader::startInflateAhead(mvtTileBuffer, mvtTileBufferSize);
-    }
-    else
-        decodeVectorFeatures(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
-    tilePoolMissing[slot] = false;
+    source->decodeTile(data, dataSize, 0, 0, zoom, mapTileSize, mapTileSize);
 
     uint8_t labelDrops = 0;
     for (uint8_t priority = 0; priority < 16; priority++)
@@ -1879,7 +1495,7 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
 
     // The first thing painted is the ground when it covers the tile: the background takes its colour.
     const bool groundCovers = !layers[0].empty() && coversWholeTile(featurePool[layers[0].front()]);
-    const uint16_t groundColor = groundCovers ? featurePool[layers[0].front()].color : mapFillColor;
+    const uint16_t groundColor = groundCovers ? featurePool[layers[0].front()].color : mapBackgroundColor;
     fillSpanRaw(reinterpret_cast<uint16_t*>(tilePixels(slot)), (int)mapTileSize * mapTileSize,
                 (uint16_t)((groundColor >> 8) | (groundColor << 8)));
 
@@ -1889,11 +1505,11 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
         for (size_t k = (i == 0 && groundCovers) ? 1 : 0; k < layers[i].size(); k++)
         {
             const FeatureRef& feat = featurePool[layers[i][k]];
-            if (feat.geomType == NavGeomType::Polygon)
+            if (feat.geomType == VectorGeomType::Polygon)
                 renderVectorPolygon(feat, tileDecodeSprite);
-            else if (feat.geomType == NavGeomType::Point)
+            else if (feat.geomType == VectorGeomType::Point)
                 renderVectorPoint(feat, tileDecodeSprite);
-            else if (feat.geomType == NavGeomType::LineString)
+            else if (feat.geomType == VectorGeomType::LineString)
                 renderVectorLine(feat, tileDecodeSprite, feat.casing);
         }
         for (uint16_t idx : layersCasing[i])
@@ -1908,16 +1524,8 @@ bool Maps::fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom
 /**
  * @brief Tells whether a grid tile can reach the viewport and is worth decoding.
  *
- * @details One criterion for the cold grid, the pan band and the composition, so none of
- *          them prepares a tile the others consider irrelevant. The viewport is 480x773 on
- *          a 5x5 grid of 256 px tiles, so two of the five columns never reach the window:
- *          they used to be decoded on every pan and thrown away on the next one.
- *          Deliberately conservative, with half a tile of slack, so a scroll offset that
- *          changed between the prefetch and the paint cannot cull a tile that ends up
- *          visible. A rotated view reaches tiles outside this rectangle; those are prepared
- *          by prefetchGridTile() and, if one is still missing, decoded by the composition
- *          on the frame it is first needed, so the rectangle is a preference and not a
- *          guarantee.
+ * @details One test for the grid, the pan band and the composition. A rotated view can also reach tiles outside this
+ *          rectangle: prefetchGridTile() or the composition fill them.
  *
  * @param gx    Grid column, 0 at the left edge of the grid.
  * @param gy    Grid row, 0 at the top edge of the grid.
@@ -1935,11 +1543,8 @@ bool Maps::tileInWindow(int gx, int gy, int16_t slack) const
 /**
  * @brief Geometry of the window test, with one margin per axis.
  *
- * @details The band pans along a single axis, so the slack that admits the incoming row
- *          is only owed on that axis. Giving it to both widened the accepted rectangle to
- *          992 px on the 480 px viewport, which on a 5x5 grid admitted the whole incoming
- *          row: five decodes at ~31 ms each on every step, when only three columns can
- *          reach the window.
+ * @details A pan moves along one axis, so only that one needs room for the incoming tiles: on both, tiles that never
+ *          reach the window would be decoded.
  *
  * @param gx      Grid column, 0 at the left edge of the grid.
  * @param gy      Grid row, 0 at the top edge of the grid.
@@ -1997,13 +1602,8 @@ uint16_t Maps::resolveMapHeading(uint16_t gpsHeading)
 /**
  * @brief Builds the grid-to-window mapping the tile composition paints with.
  *
- * @details One builder for the paint and for the prefetch: if they disagree on which tiles
- *          reach the window, one prepares a set the other never reads. Follow mode pivots on
- *          the GPS position, so the arrow stays on the same pixel; manual heading pivots on
- *          the centre of the grid; with neither, the mapping is a plain translation. The GPS
- *          anchor is measured from mapTlX/mapTlY, the same origin the tiles are keyed to, so
- *          a fix that has crossed into a tile the grid has not adopted yet still lands on the
- *          pixel of that grid instead of on the pixel of its own tile.
+ * @details The paint and the prefetch share it, so both agree on the tiles that reach the window. Following the GPS it
+ *          pivots on the fix; with a manual heading, on the centre of the view; otherwise it only shifts.
  *
  * @param view Mapping to fill: either the translation, or the pivot and the rotation.
  * @return True when the view is rotated.
@@ -2050,10 +1650,7 @@ bool Maps::buildViewXform(ViewXform& view)
 /**
  * @brief Tells whether a grid tile falls under a rotated viewport.
  *
- * @details Projects the four corners of the tile through the same rotation the paint uses
- *          and keeps the tile when its bounding box touches the window. Conservative, like
- *          the rectangle test: a tile that only grazes the window is still prepared rather
- *          than discovered by the paint, inside the frame, at the price of a decode.
+ * @details Tests the box of the four turned corners, so a tile that only grazes the window counts too.
  *
  * @param view Rotation to project with.
  * @param gx   Grid column, 0 at the left edge of the grid.
@@ -2415,7 +2012,7 @@ void Maps::drawUprightLabel(const TileLabel& label, int tw, int th, int16_t cent
  */
 void Maps::drawTileLabels(const ViewXform& view)
 {
-    if (!isNavTiled() || !startLabelFrame())
+    if (!source->drawsLabels || !startLabelFrame())
         return;
     const float angleDeg = view.rotate ?
                            atan2f(view.sinA, view.cosA) * 180.0f / (float)M_PI : 0.0f;
@@ -2495,8 +2092,7 @@ void Maps::drawTileLabels(const ViewXform& view)
 /**
  * @brief Paints the viewport from the tile pool.
  *
- * @details Replaces the grid canvas for the raster and tiled vector maps: a row copy per tile when straight
- *          (only what no tile covers is filled), one inverse-mapped pass over the window when rotated.
+ * @details Straight, a row copy per tile; rotated, one inverse-mapped pass over the window.
  */
 void Maps::composeTileViewport()
 {
@@ -2548,14 +2144,7 @@ void Maps::composeTileViewport()
 
                 if (tilePoolMissing[slot])
                 {
-                    if (isNavTiled())
-                    {
-                        mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_WHITE);
-                        continue;
-                    }
-                    mapSprite.fillRect(dx, dy, mapTileSize, mapTileSize, TFT_BLACK);
-                    mapSprite.drawPngFile(noMapFile, dx + mapTileSize / 2 - 50,
-                                          dy + mapTileSize / 2 - 50);
+                    source->drawMissingTile(dx, dy);
                     continue;
                 }
 
@@ -2588,9 +2177,7 @@ void Maps::composeTileViewport()
 /**
  * @brief Steps along a fixed-point axis before it leaves the 256 px cell it is in.
  *
- * @details The sampling advances each axis by a constant in 1/65536 of a pixel, so the
- *          distance to the next tile boundary is arithmetic and not a comparison per sample.
- *          That is what lets the inner loop run without looking up the tile on every pixel.
+ * @details Lets the inner loop run without looking up the tile on every pixel.
  *
  * @param posQ Axis position in 1/65536 px.
  * @param stepQ Axis step in 1/65536 px.
@@ -2610,16 +2197,8 @@ static inline int32_t tileRunToBoundary(int32_t posQ, int32_t stepQ, int32_t cel
 /**
  * @brief Paints the rotated viewport, sampling the tile pool once per destination pixel.
  *
- * @details Replaces the affine LovyanGFX applied per tile. Rendered in place, a rotated
- *          grid cost fifteen `pushImageRotateZoom()` calls per frame, each with its own
- *          matrix, eight integer divisions per destination row and a per-pixel copy through
- *          a function pointer into a PSRAM sprite; the same pixels are cheaper to visit
- *          once. Here every destination pixel is mapped back to grid coordinates with a
- *          fixed-point step, and the tile that owns it is read straight from the pool, with
- *          nearest neighbour, which is what the affine did by truncating the source
- *          coordinates. What the grid does not cover is painted in the same pass, so the
- *          caller does not clear the viewport first. The viewport is walked in blocks, so
- *          the tile rows a turned scanline crosses are still cached for the next one.
+ * @details Each destination pixel is mapped back to the grid with a fixed-point step, nearest neighbour. It walks the
+ *          window in blocks to keep the tile rows cached, and also paints what the grid does not cover.
  *
  * @param view Rotation the caller built: pivot and the cosine and sine of the angle.
  */
@@ -2734,13 +2313,7 @@ void Maps::composeTileRotated(const ViewXform& view)
 /**
  * @brief Decodes the nearest missing tile of the grid, off the paint.
  *
- * @details The axis band follows the grid, but a rotated window reads tiles no axis band
- *          ever enters: the footprint is the window turned around the pivot. Those tiles used
- *          to be filled by the composition, inside the frame, one fill each, which is most of
- *          what "the rotation is slow" was. One tile per idle call, nearest to the pivot
- *          first, so a heading that moves two degrees at a time is always ahead of the paint
- *          and the window never waits. A straight view takes every cell of the grid,
- *          nearest to the window first.
+ * @details One tile per idle call, nearest to the pivot first when rotated and nearest to the window when straight.
  *
  * @param view Mapping the paint is using.
  */
@@ -2791,19 +2364,14 @@ void Maps::prefetchGridTile(const ViewXform& view)
 /**
  * @brief Fills a missing grid cell of the pool ahead of the frame that needs it.
  *
- * @details Runs only when the render queue is empty. With a rotated view it prepares the
- *          nearest tile of the footprint the rotation reads. Straight, on boards with more
- *          than 8 MB of PSRAM and a pool that holds the grid, it completes the grid, which
- *          leaves the row or column ahead of a pan ready. Nothing outside the grid is
- *          prepared: the pool never holds more slots than the grid has cells. The prefetch
- *          stands down while the 3D view follows, and panned out of it only the grid is
- *          completed.
+ * @details A rotated view prepares the tiles it reads; a straight one completes the grid, only with spare PSRAM and a
+ *          pool that holds it. It does nothing while the 3D view follows.
  */
 void Maps::prefetchTile()
 {
-    if (mapSet.vectorMap && !isNavTiled())
+    if (!sourceOpen)
         return;
-    if (use3DCache && followGps)
+    if (view3DOn && followGps)
         return;
     if (!isMapFound || pendingTilesNotEmpty)
         return;
@@ -2812,7 +2380,7 @@ void Maps::prefetchTile()
     const bool rotated = buildViewXform(view);
     const bool fillGrid = !rotated && hasSparePsram() && tilePoolSlots >= tilesGrid * tilesGrid;
     // Panned out of the 3D view only the straight grid fill runs.
-    if (use3DCache && !fillGrid)
+    if (view3DOn && !fillGrid)
         return;
     // Only grid cells: a tile outside the grid would evict one of them, painted again inside the next compose.
     if (rotated || fillGrid)
@@ -2827,7 +2395,7 @@ void Maps::prefetchTile()
  */
 void Maps::composeMap()
 {
-    const bool view3D = use3DCache && followGps;
+    const bool view3D = view3DOn && followGps;
     if (!view3D)
         composeTileViewport();
     else
@@ -2904,27 +2472,13 @@ bool Maps::isNavActive() const
 }
 
 /**
- * @brief Tells whether the vector map paints into the tile pool.
- *
- * @details The pool is the only path of the vector map, in 2D and in pseudo-3D, for the native
- *          pack and for the MVT alike: a pool that does not fit leaves the window empty. No tile
- *          is painted before the first pass opens the packs of the zoom.
- *
- * @return True when the tiled vector map path is active.
- */
-bool Maps::isNavTiled() const
-{
-    return mapSet.vectorMap && vectorBackendOpen;
-}
-
-/**
  * @brief Decides whether the 3D view applies and schedules a sky repaint when it starts.
  */
-void Maps::update3DCache()
+void Maps::updateView3D()
 {
-    const bool was3D = use3DCache;
-    use3DCache = mapSet.map3D && mapSet.vectorMap && isNavActive() && !scrolling;
-    if (use3DCache && !was3D)
+    const bool was3D = view3DOn;
+    view3DOn = mapSet.map3D && source->has3D && isNavActive() && !scrolling;
+    if (view3DOn && !was3D)
         skyPainted = false;
 }
 
@@ -3412,7 +2966,7 @@ void Maps::apply3DPerspective(uint16_t heading)
     p3d.depth = focalLength * tiltCos;
     p3d.trackHalf = (float)trackWidthPx() * 0.5f * tiltCos;
 
-    if (vectorBackendOpen)
+    if (sourceOpen)
     {
         draw3DVectorTerrain(p3d, tlX, tlY);
 
@@ -3441,13 +2995,13 @@ void Maps::apply3DPerspective(uint16_t heading)
 /**
  * @brief Marks the map for a full redraw on the next render cycle.
  *
- * @details Forces the grid to be queued again and refreshes the 3D cache state. Called when the map
+ * @details Forces the grid to be queued again and refreshes the 3D view state. Called when the map
  *          content needs to be rebuilt (e.g. track or mode changes).
  */
 void Maps::updateMap()
 {
-    vectorNeedsRender = true;
-    update3DCache();
+    gridStale = true;
+    updateView3D();
 }
 
 /**
@@ -3563,8 +3117,6 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
     pendingDx = 0;
     pendingDy = 0;
 
-    const bool navTiledScroll = isNavTiled();
-
     if (dx != 0 || dy != 0)
     {
         // Following leaves the viewed tile behind: the pan has to start where the map is.
@@ -3604,7 +3156,7 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
         const int8_t deltaTileY = (int8_t)(tileY - entryTileY);
         Maps::panMap(deltaTileX, deltaTileY);
 
-        if (!mapSet.vectorMap)
+        if (source->pansByBand)
         {
             const bool singleStep = (abs(deltaTileX) == 1 && deltaTileY == 0) ||
                                     (abs(deltaTileY) == 1 && deltaTileX == 0);
@@ -3628,7 +3180,7 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
         Maps::redrawMap = true;
     }
 
-    if (navTiledScroll || pendingTiles.empty())
+    if (!source->pansByBand || pendingTiles.empty())
     {
         displayOffsetX = offsetX;
         displayOffsetY = offsetY;
@@ -3649,7 +3201,7 @@ void Maps::scrollMap(int16_t dx, int16_t dy)
 }
 
 /**
- * @brief Incrementally scroll the PNG grid by one tile row or column.
+ * @brief Incrementally scroll the grid by one tile row or column, for a source that pans by band.
  *
  * @details Queues the incoming edge tiles; the render task decodes them off the GUI thread and a
  *          tile already queued is not queued twice. Then advances the anchor (mapTlX/mapTlY)
@@ -3712,21 +3264,6 @@ static int16_t getLODThreshold(uint8_t zoom)
 }
 
 /**
- * @brief Minimum polygon area drawn at a zoom level.
- *
- * @param zoom Zoom level.
- * @return Area threshold, 0 to draw everything.
- */
-static uint32_t getPolygonAreaCullThreshold(uint8_t zoom)
-{
-    if (zoom <= 12)
-        return 256;
-    if (zoom <= 15)
-        return 64;
-    return 0;
-}
-
-/**
  * @brief Darken a color
  * 
  * @param color 
@@ -3760,10 +3297,7 @@ uint16_t Maps::darkenRGB565(const uint16_t color, const float amount)
 /**
  * @brief Fills a polygon (including shapes with holes/rings) using the Scanline AEL algorithm.
  * 
- * @details This function implements the Active Edge List (AEL) algorithm to rasterize convex, 
- *          concave, or complex polygons composed of multiple rings. It utilizes 16-bit 
- *          fixed-point arithmetic for edge slopes and sub-pixel X-coordinate precision 
- *          to ensure smooth transitions between scanlines.
+ * @details Handles several rings, holes included. The edges step in 16-bit fixed point.
  * 
  * @param map        Reference to the target MapCanvas where the polygon is rendered.
  * @param px         Array of X-coordinates for the vertices.
@@ -3813,12 +3347,12 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
         }
         catch (const std::bad_alloc&)
         {
-            ESP_LOGE(TAG, "polygon dropped, edge pool %u pts: psram free %u largest %u, internal free %u largest %u, arena %u of %u B in %u blocks",
+            ESP_LOGE(TAG, "polygon dropped, edge pool %u pts: psram free %u largest %u, internal free %u largest %u",
                      (unsigned)numPoints, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                     (unsigned)mvtArenaUsed, (unsigned)mvtArenaSize, (unsigned)mvtBlockCount);
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            source->logMemory();
             return;
         }
     }
@@ -4018,7 +3552,7 @@ void Maps::fillPolygonGeneral(MapCanvas &map, const int *px, const int *py, cons
  */
 void Maps::latLonToPixel(float lat, float lon, int16_t& px, int16_t& py)
 {
-    const float n = static_cast<float>(1u << vectorZoom);
+    const float n = static_cast<float>(1u << gridZoom);
     const float tx = (lon + 180.0f) / 360.0f * n;
     const float merc_n = calcMercatorN(lat);
     const float ty = (1.0f - merc_n / static_cast<float>(M_PI)) / 2.0f * n;
@@ -4108,10 +3642,7 @@ static bool clipSegmentRaw(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
 /**
  * @brief Rasterizes a clipped line directly into the sprite framebuffer.
  *
- * @details Bresenham line clipped to the sprite bounds with a parametric
- *          (Cohen-Sutherland) clip, writing RGB565 pixels straight into PSRAM the
- *          same way the polygon scanline does, avoiding the per-segment LGFX
- *          draw call overhead.
+ * @details Bresenham clipped to the sprite, without a LovyanGFX call per segment.
  *
  * @param buf      Framebuffer pointer (uint16_t elements).
  * @param stride   Framebuffer stride in uint16_t elements.
@@ -4576,7 +4107,7 @@ uint16_t Maps::readRingEnds(const FeatureRef& ref, const uint8_t* table)
 void Maps::drawPolygonOutline(const FeatureRef& ref, uint16_t* buf, uint32_t stride, int16_t w, int16_t h,
                               int16_t clipTop, const uint16_t* ringEnds, uint16_t ringCount)
 {
-    if (!ref.casing || vectorZoom < 16)
+    if (!ref.casing || gridZoom < 16)
         return;
 
     const uint16_t color = darkenRGB565(ref.color, 0.18f);
@@ -4620,10 +4151,7 @@ uint8_t Maps::lineStyle(const FeatureRef& ref, bool isCasing, uint16_t& rawColor
 /**
  * @brief Renders a vector line (roads, paths, etc.) onto a sprite.
  *
- * @details This function decodes compressed vector data and draws it as a series of
- *          connected segments. It supports "casing" (drawing a slightly wider, darker
- *          background line to create an outline effect) and applies dynamic Level of
- *          Detail (LOD) filtering based on the current zoom level to optimize performance.
+ * @details The casing is a wider and darker line under the main one. Vertices too close for the zoom are skipped.
  *
  * @param ref Reference to the feature data, including coordinates and style.
  * @param map The target MapCanvas for rendering.
@@ -4647,7 +4175,7 @@ void Maps::renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing
     int16_t lastPy = -32768;
     const int16_t w = (int16_t)map.width();
     const int16_t h = (int16_t)map.height();
-    const int16_t lodThreshold = getLODThreshold(vectorZoom);
+    const int16_t lodThreshold = getLODThreshold(gridZoom);
 
     uint16_t* buf = static_cast<uint16_t*>(map.getBuffer());
     const uint32_t stride = map.bufferLength() / ((size_t)h * 2);
@@ -4676,10 +4204,8 @@ void Maps::renderVectorLine(const FeatureRef& ref, MapCanvas& map, bool isCasing
 /**
  * @brief Renders a vector polygon (parks, water, buildings) onto a sprite.
  * 
- * @details This function processes encoded vector data to reconstruct polygon geometry, 
- *          including support for multiple rings (holes or multi-part polygons). It includes 
- *          coordinate simplification for performance and optional outline (casing) rendering 
- *          at high zoom levels.
+ * @details Handles several rings, holes included. Only a single ring skips the vertices too close for the zoom. High
+ *          zooms add an outline.
  *
  * @param ref  Reference to the feature data, including vertex pointers, 
  *             colors, and styling metadata.
@@ -4707,7 +4233,7 @@ void Maps::renderVectorPolygon(const FeatureRef& ref, MapCanvas& map)
     int16_t lastX = -32768;
     int16_t lastY = -32768;
     uint16_t actualPoints = 0;
-    const int16_t lodThreshold = getLODThreshold(vectorZoom);
+    const int16_t lodThreshold = getLODThreshold(gridZoom);
 
     for (size_t i = 0; i < ref.coordCount; i++)
     {
@@ -4736,7 +4262,7 @@ void Maps::renderVectorPolygon(const FeatureRef& ref, MapCanvas& map)
     const uint16_t rings = (ringCount > 0) ? ringCount : 1;
     const int* px = projBuf32X.data();
     const int* py = projBuf32Y.data();
-    if (mvtBackend)
+    if (source->clipsAtTileEdge)
         fillPolygonGeneral(map, px, py, actualPoints, ref.color, rings, ringEnds,
                            ref.tileOffsetX, ref.tileOffsetX + mapTileSize,
                            ref.tileOffsetY, ref.tileOffsetY + mapTileSize);
@@ -4954,7 +4480,7 @@ uint32_t Maps::project3DRing(const P3DView& view, const int16_t* coords, uint32_
 }
 
 /**
- * @brief Draws one polygon feature of the native pack in perspective.
+ * @brief Draws one polygon feature in perspective.
  *
  * @param view Mapping of the pass.
  * @param ref  Feature to draw.
@@ -5002,7 +4528,7 @@ void Maps::draw3DVectorPolygon(const P3DView& view, const FeatureRef& ref)
 }
 
 /**
- * @brief Draws one line feature of the native pack in perspective.
+ * @brief Draws one line feature in perspective.
  *
  * @details One pixel lines are plain segments; wider ones are a ribbon whose half width follows
  *          the depth of each vertex.
@@ -5137,7 +4663,7 @@ void Maps::draw3DVectorLine(const P3DView& view, const FeatureRef& ref, bool isC
 }
 
 /**
- * @brief Draws one point feature of the native pack in perspective.
+ * @brief Draws one point feature in perspective.
  *
  * @param view Mapping of the pass.
  * @param ref  Feature to draw.
@@ -5167,11 +4693,9 @@ void Maps::draw3DVectorPoint(const P3DView& view, const FeatureRef& ref)
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 /**
  * @brief Fills whole rows of the 3D buffer with the PPA, when the buffer is not on a cache line.
- * @details The PPA needs a picture that starts on a cache line and spans whole cache lines. The buffer
- *          of the map does not start on one, so the picture starts on the cache line just before the
- *          first row and the block is moved inside it by that distance. The block then ends short of
- *          the row by the same distance; the caller writes those last pixels. Any failure, once, turns
- *          the PPA off for the session and the caller falls back to the CPU.
+ *
+ * @details The PPA picture has to start on a cache line, so it starts just before the first row and the block ends
+ *          short by that distance: the caller writes those pixels. A failure turns it off for the session.
  *
  * @param buffer First pixel of the buffer.
  * @param stride Pixels between rows.
@@ -5334,13 +4858,10 @@ void Maps::draw3DVectorGround(const P3DView& view, uint16_t skyRaw, uint16_t pap
 }
 
 /**
- * @brief Draws the pseudo-3D terrain from the geometry of the native pack.
+ * @brief Draws the pseudo-3D terrain from the geometry of the source.
  *
- * @details Tiles that reach the viewport decode into the shared layers; a tile the pack lacks stays sky.
- *          On the MVT backend each tile is inflated and decoded into the arena, which closePass() keeps
- *          while the 3D view follows.
- *          The layers are reused while the grid origin and the zoom hold, and a cell coming into view is
- *          added alone; on MVT a new origin keeps the cells still in view. Called under mapMutex.
+ * @details The decoded cells are reused while the grid origin and the zoom hold, and a new one is added alone. A tile
+ *          the source lacks stays sky. Called under mapMutex.
  *
  * @param view Mapping of the pass.
  * @param tlX  Tile column of the grid origin.
@@ -5364,7 +4885,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
 
     // Crossing into the next tile keeps the cells still in view: re-decoding them was most of the crossing.
     bool shifted = false;
-    if (mvtBackend && decoded3DCells != 0 && zoomLevel == decoded3DZoom &&
+    if (source->shiftsCells && decoded3DCells != 0 && zoomLevel == decoded3DZoom &&
         (tlX != decoded3DTlX || tlY != decoded3DTlY))
     {
         const int32_t dx = tlX - decoded3DTlX;
@@ -5385,7 +4906,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         }
         if (keepCells != 0)
         {
-            shiftMvtCells(dx, dy, keepCells);
+            source->shiftCells(dx, dy, keepCells);
             shifted = true;
             decoded3DCells = keepCells;
             decoded3DTlX = tlX;
@@ -5401,19 +4922,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     const uint32_t decodeCells = append ? (wanted & ~decoded3DCells) : wanted;
 
     if (!reuse && !append)
-    {
         clearFeatures();
-        if (mvtBackend)
-            resetMvtArena();
-    }
-
-    // A tile found in the cache does not open the pack, and without its palette every colour index
-    // would decode as white.
-    if (!mvtBackend && !mapSet.pmtilesMap)
-    {
-        takeNavReadAhead();
-        VectMapReader::openPack(zoomLevel);
-    }
 
     const int16_t side = (int16_t)(mapTileSize * 16);
     const int16_t square[8] = {0, 0, side, 0, side, side, 0, side};
@@ -5421,19 +4930,8 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     const uint32_t baseCells = decoded3DCells;
     const size_t poolBefore = featurePool.size();
 
-    // The features of the cells already decoded point into their cache buffers: pinned before a new
-    // cell loads, so the load cannot evict them.
-    if (append && !mvtBackend)
-    {
-        for (int cell = 0; cell < tilesGrid * tilesGrid; cell++)
-        {
-            if ((baseCells & (1u << cell)) == 0)
-                continue;
-            size_t pinSize = 0;
-            vectorCacheLookupOrLoad((uint32_t)(tlX + cell % tilesGrid), (uint32_t)(tlY + cell / tilesGrid),
-                                    zoomLevel, pinSize);
-        }
-    }
+    // The cells already decoded are held before a new one is read, and on reuse the cells in view.
+    source->holdCells(tlX, tlY, zoomLevel, append ? baseCells : (reuse ? decodeCells : 0));
 
     auto markCellRanges = [&](int cell, bool atEnd)
     {
@@ -5459,33 +4957,21 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
         for (int gx = 0; gx < tilesGrid; gx++)
         {
             const uint32_t bit = 1u << (gy * tilesGrid + gx);
-            if ((decodeCells & bit) == 0)
+            if (reuse || (decodeCells & bit) == 0)
                 continue;
 
             const int16_t originX = (int16_t)(gx * mapTileSize);
             const int16_t originY = (int16_t)(gy * mapTileSize);
-            // The MVT tiles have no cache to pin: on reuse they are not read again.
-            if (mvtBackend && reuse)
-                continue;
             size_t dataSize = 0;
-            // Looked up on reuse too: it pins the tile and keeps it recent in the cache.
-            const uint8_t* data = loadVectorTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, dataSize);
+            const uint8_t* data = source->readTile((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, dataSize);
             if (data == nullptr)
             {
                 missingBits |= bit;
                 continue;
             }
-            if (!reuse)
-            {
-                if (mvtBackend)
-                    decodeVectorFeaturesMvt(data, dataSize, originX, originY, zoomLevel);
-                else
-                {
-                    markCellRanges(gy * tilesGrid + gx, false);
-                    decodeVectorFeatures(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
-                    markCellRanges(gy * tilesGrid + gx, true);
-                }
-            }
+            markCellRanges(gy * tilesGrid + gx, false);
+            source->decodeTile(data, dataSize, originX, originY, zoomLevel, tileWidth, tileHeight);
+            markCellRanges(gy * tilesGrid + gx, true);
         }
     }
 
@@ -5506,7 +4992,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     // the whole ground twice, so the ground takes its colour and the rectangle is skipped.
     auto isGroundRect = [](const FeatureRef& f)
     {
-        return f.geomType == NavGeomType::Polygon && f.coordCount >= 4 && f.coordCount <= 5 && f.x1 <= 1 &&
+        return f.geomType == VectorGeomType::Polygon && f.coordCount >= 4 && f.coordCount <= 5 && f.x1 <= 1 &&
                f.y1 <= 1 && f.x2 >= 254 && f.y2 >= 254;
     };
     uint32_t rectCount = 0;
@@ -5526,7 +5012,7 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
     // The rectangles come from every decoded tile, which on reuse or append are more than the ones wanted now.
     const bool groundFromRect = rectCount > 0 && rectSameColor &&
                                 rectCount == (uint32_t)__builtin_popcount(decoded3DCells);
-    const uint16_t groundColor = groundFromRect ? rectColor : mapFillColor;
+    const uint16_t groundColor = groundFromRect ? rectColor : mapBackgroundColor;
 
     draw3DVectorGround(view, skyRaw, (uint16_t)((groundColor >> 8) | (groundColor << 8)));
     for (int gy = 0; gy < tilesGrid; gy++)
@@ -5556,11 +5042,11 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
             return;
         if (!visible(feat))
             return;
-        if (feat.geomType == NavGeomType::Polygon)
+        if (feat.geomType == VectorGeomType::Polygon)
             draw3DVectorPolygon(view, feat);
-        else if (feat.geomType == NavGeomType::LineString)
+        else if (feat.geomType == VectorGeomType::LineString)
             draw3DVectorLine(view, feat, feat.casing);
-        else if (feat.geomType == NavGeomType::Point)
+        else if (feat.geomType == VectorGeomType::Point)
             draw3DVectorPoint(view, feat);
     };
     auto drawCasingFeature = [&](uint16_t idx)
@@ -5570,13 +5056,13 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
             draw3DVectorLine(view, feat, false);
     };
 
-    // NAV1 keeps every cell decoded while the grid holds, so only the cells in view are walked: a feature
-    // lies inside its cell, and a cell out of view has no feature in view.
+    // Cells that stay put are kept decoded while the grid holds, so only the cells in view are walked: a feature
+    // lies inside its cell, and a cell out of view has no feature in view. Cells that move lose their ranges.
     const uint32_t drawCells = wanted & decoded3DCells;
     const int cellCount = tilesGrid * tilesGrid;
     for (int i = 0; i < 16; i++)
     {
-        if (mvtBackend)
+        if (source->shiftsCells)
         {
             for (uint16_t idx : layers[i])
                 drawLayerFeature(idx, i);
@@ -5604,9 +5090,8 @@ void Maps::draw3DVectorTerrain(const P3DView& view, int32_t tlX, int32_t tlY)
 /**
  * @brief Enqueues all tiles of the viewport grid into pendingTiles.
  *
- * @details For 3x3 grids uses a spiral order (corners first, centre last) so the
- *          LIFO consumer (mapRenderTask) renders the centre tile first.
- *          For 4x4 grids uses row-major order.
+ * @details A 3x3 grid goes corners first and centre last, so the render task, which takes the last one queued,
+ *          paints the centre first. A larger grid goes row by row.
  *
  * @param centerTileIdxX Global X index of the centre tile.
  * @param centerTileIdxY Global Y index of the centre tile.
@@ -5616,8 +5101,8 @@ void Maps::enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY)
     const int8_t gridOffset = tilesGrid / 2;
     auto queueTile = [&](int gx, int gy)
     {
-        // The first vector pass takes the whole grid.
-        if ((!mapSet.vectorMap || vectorBackendOpen) && !tileInWindow(gx, gy))
+        // The first pass of a source with 3D takes the whole grid.
+        if ((!source->has3D || sourceOpen) && !tileInWindow(gx, gy))
             return;
         pendingTiles.push_back({(uint32_t)(centerTileIdxX - gridOffset + gx),
                                 (uint32_t)(centerTileIdxY - gridOffset + gy)});
@@ -5625,7 +5110,7 @@ void Maps::enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY)
     if (tilesGrid == 3)
     {
         for (int i = 0; i < 9; i++)
-            queueTile(NAV_SPIRAL_ORDER[i][0], NAV_SPIRAL_ORDER[i][1]);
+            queueTile(GRID_SPIRAL_ORDER[i][0], GRID_SPIRAL_ORDER[i][1]);
     }
     else
     {
@@ -5634,393 +5119,4 @@ void Maps::enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY)
                 queueTile(dx, dy);
     }
     pendingTilesNotEmpty = true;
-}
-
-/**
- * @brief Finds a native tile among the ones already in the cache.
- *
- * @param tileHash Key of the tile.
- * @return Entry of the tile, or nullptr when it is not cached.
- */
-Maps::NavDataCache* Maps::findCacheEntry(uint64_t tileHash)
-{
-    for (NavDataCache& entry : vectorCache)
-    {
-        if (entry.tileHash == tileHash)
-            return &entry;
-    }
-    return nullptr;
-}
-
-/**
- * @brief Looks up a vector tile in the LRU cache, loading it from storage on miss.
- *
- * @details On a cache hit, updates lastAccess and pins the entry. On a miss, opens
- *          the zoom-level pack, reads the tile into PSRAM, takes a buffer with
- *          allocCacheBuffer() and inserts the new entry. Only the native pack backend
- *          reaches this path: the MVT one reads each tile through loadMvtTile(), and
- *          with the PMTiles map type it returns nullptr.
- *
- * @param tileX      Global X tile index.
- * @param tileY      Global Y tile index.
- * @param zoom       Current zoom level.
- * @param outDataSize Output: byte size of the returned buffer.
- * @return Pointer to tile data in PSRAM, or nullptr on failure.
- */
-uint8_t* Maps::vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize)
-{
-    // A PMTiles zoom without its file stays empty instead of showing the native pack.
-    if (mapSet.pmtilesMap)
-    {
-        outDataSize = 0;
-        return nullptr;
-    }
-
-    takeNavReadAhead();
-    const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
-    if (NavDataCache* entry = findCacheEntry(tileHash))
-    {
-        entry->lastAccess = ++cacheCounter;
-        entry->isPinned = true;
-        outDataSize = entry->size;
-        return entry->data;
-    }
-
-    if (!VectMapReader::openPack(zoom))
-        return nullptr;
-
-    uint32_t offset;
-    uint32_t size;
-
-    if (!VectMapReader::findTileInPack(tileX, tileY, offset, size))
-        return nullptr;
-
-    size_t capacity = 0;
-    uint8_t* data = allocCacheBuffer(size, capacity);
-    if (!data)
-        return nullptr;
-
-    if (storage.seekAndReadDirect(VectMapReader::file(), offset, data, size) != size)
-    {
-        bufferFreeList.push_back({data, capacity});
-        return nullptr;
-    }
-
-    storeCacheEntry(data, size, tileHash, capacity);
-    outDataSize = size;
-    return data;
-}
-
-/**
- * @brief Reads from the SD the native tile startNavReadAhead() asked for.
- *
- * @param argument Request of the tile, a NavReadAhead.
- */
-void Maps::navReadAheadJob(void* argument)
-{
-    NavReadAhead* request = static_cast<NavReadAhead*>(argument);
-    request->done = storage.seekAndReadDirect(request->file, request->offset, request->data, request->size) == request->size;
-}
-
-/**
- * @brief Starts reading a native tile into a cache buffer while the caller paints the current one.
- *
- * @details The buffer stays out of the cache until takeNavReadAhead(). Any tile in use is pinned, so taking the
- *          buffer now evicts the same tile as loading it later would.
- *
- * @param tileX Global X tile index.
- * @param tileY Global Y tile index.
- * @param zoom  Current zoom level.
- */
-void Maps::startNavReadAhead(uint32_t tileX, uint32_t tileY, uint8_t zoom)
-{
-    takeNavReadAhead();
-    const uint64_t tileHash = tilePoolKeyOf(tileX, tileY, zoom);
-    uint32_t offset = 0;
-    uint32_t size = 0;
-    if (findCacheEntry(tileHash) != nullptr || !VectMapReader::openPack(zoom) ||
-        !VectMapReader::findTileInPack(tileX, tileY, offset, size) || size == 0)
-        return;
-
-    size_t capacity = 0;
-    uint8_t* data = allocCacheBuffer(size, capacity);
-    if (!data)
-        return;
-
-    navReadAhead = {data, size, capacity, tileHash, VectMapReader::file(), offset, false};
-    if (!TileWorker::post(navReadAheadJob, &navReadAhead))
-    {
-        bufferFreeList.push_back({data, capacity});
-        navReadAhead.data = nullptr;
-    }
-}
-
-/**
- * @brief Waits for the native tile being read ahead, if any, and puts it in the cache.
- *
- * @details Called before anything that looks the cache up, empties it or closes a pack.
- */
-void Maps::takeNavReadAhead()
-{
-    if (navReadAhead.data == nullptr)
-        return;
-
-    TileWorker::wait();
-    if (navReadAhead.done)
-        storeCacheEntry(navReadAhead.data, navReadAhead.size, navReadAhead.tileHash, navReadAhead.capacity);
-    else
-        bufferFreeList.push_back({navReadAhead.data, navReadAhead.capacity});
-    navReadAhead.data = nullptr;
-}
-
-/**
- * @brief Takes the smallest free buffer that still fits the request.
- *
- * @param neededSize Bytes required by the tile.
- * @param outCapacity Capacity of the returned buffer in bytes.
- * @return Buffer pointer, or nullptr when no free buffer fits.
- */
-uint8_t* Maps::acquireCacheBuffer(size_t neededSize, size_t& outCapacity)
-{
-    int best = -1;
-    for (int i = 0; i < (int)bufferFreeList.size(); i++)
-    {
-        if (bufferFreeList[i].capacity < neededSize)
-            continue;
-        if (best == -1 || bufferFreeList[i].capacity < bufferFreeList[best].capacity)
-            best = i;
-    }
-    if (best == -1)
-        return nullptr;
-    uint8_t* data = bufferFreeList[best].data;
-    outCapacity = bufferFreeList[best].capacity;
-    bufferFreeList.erase(bufferFreeList.begin() + best);
-    return data;
-}
-
-/**
- * @brief Takes a free buffer, evicting the least recently used tile until one fits.
- *
- * @details One unpinned entry is dropped per round, so a pan that needs one more tile keeps
- *          the rest of the window cached.
- *
- * @param neededSize Bytes required by the tile.
- * @param outCapacity Capacity of the returned buffer in bytes.
- * @return Buffer pointer, or nullptr when no free buffer fits and nothing is evictable.
- */
-uint8_t* Maps::claimCacheBuffer(size_t neededSize, size_t& outCapacity)
-{
-    uint8_t* data = acquireCacheBuffer(neededSize, outCapacity);
-    while (data == nullptr && evictCacheEntry())
-        data = acquireCacheBuffer(neededSize, outCapacity);
-
-    return data;
-}
-
-/**
- * @brief Drops the least recently used unpinned tile and returns its buffer to the free list.
- *
- * @details The decoded 3D cells are dropped only when the tile is one of them: their features point into it.
- *
- * @return False when every entry is pinned.
- */
-bool Maps::evictCacheEntry()
-{
-    int lru = -1;
-    for (int i = 0; i < (int)vectorCache.size(); i++)
-    {
-        if (!vectorCache[i].isPinned && (lru == -1 || vectorCache[i].lastAccess < vectorCache[lru].lastAccess))
-            lru = i;
-    }
-    if (lru == -1)
-        return false;
-
-    const uint64_t evictedHash = vectorCache[lru].tileHash;
-    bufferFreeList.push_back({vectorCache[lru].data, vectorCache[lru].capacity});
-    vectorCache.erase(vectorCache.begin() + lru);
-
-    for (int cell = 0; decoded3DCells != 0 && cell < tilesGrid * tilesGrid; cell++)
-    {
-        if ((decoded3DCells & (1u << cell)) == 0)
-            continue;
-        if (tilePoolKeyOf((uint32_t)(decoded3DTlX + cell % tilesGrid), (uint32_t)(decoded3DTlY + cell / tilesGrid),
-                          decoded3DZoom) == evictedHash)
-            decoded3DCells = 0;
-    }
-    return true;
-}
-
-/**
- * @brief Tells whether the tile cache may take more PSRAM instead of evicting a tile.
- *
- * @details Decided by the PSRAM free at this moment, so any board grows only while it has room.
- *
- * @param extraBytes Bytes about to be allocated.
- * @return True while the cache keeps its bounds and leaves the PSRAM floor free.
- */
-bool Maps::cacheCanGrow(size_t extraBytes) const
-{
-    if (vectorCache.size() >= CACHE_GROW_ENTRIES)
-        return false;
-
-    size_t held = extraBytes;
-    for (const auto& entry : vectorCache)
-        held += entry.capacity;
-    for (const auto& freeBuf : bufferFreeList)
-        held += freeBuf.capacity;
-    if (held > CACHE_GROW_BYTES)
-        return false;
-
-    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= CACHE_FREE_FLOOR_BYTES + extraBytes;
-}
-
-/**
- * @brief Gets a tile buffer from the free list, from spare PSRAM or by evicting a tile.
- *
- * @param tileSize    Bytes of the tile.
- * @param outCapacity Capacity of the returned buffer in bytes.
- * @return Buffer pointer, or nullptr when PSRAM is exhausted.
- */
-uint8_t* Maps::allocCacheBuffer(size_t tileSize, size_t& outCapacity)
-{
-    const size_t bufferSize = cacheBufferClass(tileSize);
-    uint8_t* data = acquireCacheBuffer(bufferSize, outCapacity);
-    if (!data && cacheCanGrow(bufferSize))
-    {
-        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
-        if (data)
-            outCapacity = bufferSize;
-    }
-    if (!data)
-        data = claimCacheBuffer(bufferSize, outCapacity);
-    if (!data)
-    {
-        data = static_cast<uint8_t*>(heap_caps_aligned_alloc(512, bufferSize, MALLOC_CAP_SPIRAM));
-        if (data)
-            outCapacity = bufferSize;
-        else
-            ESP_LOGW(TAG, "tile buffer %u B not allocated: psram free %u largest %u",
-                     (unsigned)bufferSize,
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    }
-    return data;
-}
-
-/**
- * @brief Adds a pinned tile to the vector cache, evicting one first when it is full.
- *
- * @param data     Tile buffer.
- * @param size     Bytes of the tile.
- * @param tileHash Key of the tile.
- * @param capacity Capacity of the buffer in bytes.
- */
-void Maps::storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity)
-{
-    if (vectorCache.size() >= NAV_DATA_CACHE_SIZE && !cacheCanGrow(0))
-        evictCacheEntry();
-    vectorCache.push_back({data, size, tileHash, ++cacheCounter, true, 0, capacity});
-}
-
-/**
- * @brief Decodes all vector features from a tile buffer into featurePool and layers.
- *
- * @details Iterates over each feature header, applies zoom LOD and frustum culling,
- *          then appends accepted features to featurePool and their index to the
- *          corresponding priority layer.
- *
- * @param data     Pointer to the raw tile data in PSRAM.
- * @param dataSize Byte size of the tile data.
- * @param screenX  Horizontal pixel offset of this tile in the sprite.
- * @param screenY  Vertical pixel offset of this tile in the sprite.
- * @param zoom     Current zoom level.
- * @param clipW    Width of the culling area in pixels; 0 uses tileWidth.
- * @param clipH    Height of the culling area in pixels; 0 uses tileHeight.
- */
-void Maps::decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW, int16_t clipH)
-{
-    const int16_t cullW = (clipW > 0) ? clipW : (int16_t)tileWidth;
-    const int16_t cullH = (clipH > 0) ? clipH : (int16_t)tileHeight;
-    uint16_t feature_count;
-    memcpy(&feature_count, data + NAV_TILE_HDR_FEAT_COUNT_OFF, 2);
-    const uint8_t* p = data + NAV_TILE_HDR_SIZE;
-    const uint8_t* end = data + dataSize;
-    for (uint16_t i = 0; i < feature_count; i++)
-    {
-        if (p + NAV_FEAT_HDR_FIXED_SIZE > end)
-            break;
-        uint8_t geomType = p[NAV_FEAT_GEOM_OFF];
-        uint8_t colorIdx = p[NAV_FEAT_COLOR_IDX_OFF];
-        uint8_t zp = p[NAV_FEAT_ZP_OFF];
-        uint8_t wp = p[NAV_FEAT_WP_OFF];
-        uint8_t bx1 = p[NAV_FEAT_BX1_OFF];
-        uint8_t by1 = p[NAV_FEAT_BY1_OFF];
-        uint8_t bx2 = p[NAV_FEAT_BX2_OFF];
-        uint8_t by2 = p[NAV_FEAT_BY2_OFF];
-
-        const uint8_t* hp = p + NAV_FEAT_HDR_FIXED_SIZE;
-        uint32_t ccVar = 0;
-        uint32_t psVar = 0;
-        if (!VectMapReader::readVarInt(hp, end, ccVar) || !VectMapReader::readVarInt(hp, end, psVar))
-            break;
-        uint16_t cc = (uint16_t)ccVar;
-        uint16_t ps = (uint16_t)psVar;
-        const uint8_t* payload = hp;
-        if (payload + ps > end)
-            break;
-        uint16_t colorRgb565 = VectMapReader::paletteColor(colorIdx);
-
-        if ((zp >> 4) <= zoom)
-        {
-            if (screenX + bx2 < 0 || screenX + bx1 > cullW || screenY + by2 < 0 || screenY + by1 > cullH)
-            {
-                p = payload + ps;
-                continue;
-            }
-            int16_t dimX = bx2 - bx1;
-            int16_t dimY = by2 - by1;
-            uint8_t minDim = (zoom >= 9 && zoom <= 11) ? 3 : 1;
-            if ((geomType == (uint8_t)NavGeomType::Polygon || geomType == (uint8_t)NavGeomType::LineString) && dimX < minDim && dimY < minDim)
-            {
-                p = payload + ps;
-                continue;
-            }
-
-            bool hasCasingHdr = (wp & 0x80) != 0;
-            if (geomType == (uint8_t)NavGeomType::Polygon && !hasCasingHdr)
-            {
-                uint32_t areaCullThreshold = getPolygonAreaCullThreshold(zoom);
-                if (areaCullThreshold > 0 && (uint32_t)dimX * (uint32_t)dimY < areaCullThreshold)
-                {
-                    p = payload + ps;
-                    continue;
-                }
-            }
-            if (featurePool.size() < MAX_FEATURE_POOL_SIZE)
-            {
-                uint16_t poolIdx = (uint16_t)featurePool.size();
-                bool hasCasing = hasCasingHdr;
-                featurePool.push_back({(uint8_t*)payload, (NavGeomType)geomType, ps, cc, screenX, screenY, colorRgb565, (uint8_t)(wp & 0x7F), hasCasing, bx1, by1, bx2, by2, (uint8_t)(zp & 0x0F)});
-                uint8_t priority = zp & 0x0F;
-                if (priority < 16)
-                {
-                    if (geomType == (uint8_t)NavGeomType::Text)
-                    {
-                        // The box of a text is only read by the cull above: from here on it keeps the measured size.
-                        FeatureRef& text = featurePool.back();
-                        text.x1 = 0;
-                        text.y1 = 0;
-                        text.x2 = 0;
-                        text.y2 = 0;
-                        layersText[priority].push_back(poolIdx);
-                    }
-                    else
-                        layers[priority].push_back(poolIdx);
-                    if (geomType == (uint8_t)NavGeomType::LineString && hasCasing)
-                        layersCasing[priority].push_back(poolIdx);
-                }
-            }
-        }
-        p = payload + ps;
-    }
 }

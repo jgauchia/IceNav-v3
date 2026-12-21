@@ -88,11 +88,8 @@ static size_t gzipSize(const uint8_t* data, size_t length)
 /**
  * @brief Decompress a gzip member into a caller buffer.
  *
- * @details The gzip wrapper is stripped here and the raw deflate stream is handed
- *          to the miniz copy bundled with LovyanGFX, which is already built for
- *          both S3 and P4. The decompressor lives in RAM, not on the stack: its
- *          Huffman tables alone take about 11 KB. The CRC and length trailer are not verified:
- *          the SD copy is checked against the archive before it is used.
+ * @details Uses the miniz copy of LovyanGFX on the raw deflate stream. The decompressor is not on the stack: its
+ *          tables take about 11 KB. The CRC is not verified.
  *
  * @param src         Compressed bytes, gzip header included.
  * @param srcLength   Length of the compressed bytes.
@@ -300,7 +297,7 @@ bool PmtilesReader::readDirectory(uint64_t offset, uint64_t length, std::vector<
 }
 
 /**
- * @brief Open the archive of one zoom level, named like the native pack.
+ * @brief Open the archive of one zoom level, named like the custom vector map pack.
  *
  * @details The archive of the previous zoom stays open in a second slot when its root
  *          directory is small, so alternating between two zooms does not pay the SD open.
@@ -398,17 +395,6 @@ bool PmtilesReader::openPack(uint8_t zoom)
     ESP_LOGD(TAG, "Open %s: z%u-%u, %u root entries", path, (unsigned)archiveMinZoom,
              (unsigned)archiveMaxZoom, (unsigned)pack.rootEntries.size());
     return true;
-}
-
-/**
- * @brief Close every archive.
- */
-void PmtilesReader::closePack()
-{
-    dropReadAhead();
-    packs.clearAll();
-    std::vector<Entry>().swap(leafEntries);
-    leafValid = false;
 }
 
 /**
@@ -761,10 +747,8 @@ void PmtilesReader::dropReadAhead()
 /**
  * @brief Take the compressed-tile buffer ahead of a pass, at a fixed capacity.
  *
- * @details A pass starts with a small tile, so a buffer sized per tile stays
- *          small and then fails on a low zoom tile once the arena has taken the
- *          heap. Taking it at a fixed capacity before the arena keeps the room it
- *          will need, and readTile only grows it for a tile beyond that.
+ * @details Taken before the arena at a fixed capacity: sized per tile, it would not find room to grow for a low zoom
+ *          one.
  *
  * @param capacity Bytes to keep for the compressed tile.
  * @return True when the buffer is ready.

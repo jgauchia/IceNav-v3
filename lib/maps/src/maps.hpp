@@ -22,7 +22,6 @@
 #include "compass.hpp"
 #include "mapVars.h"
 #include "storage.hpp"
-#include "vectMapReader.hpp"
 #include "PsramAllocator.hpp"
 
 struct wayPoint;
@@ -31,6 +30,15 @@ inline constexpr int16_t statusBarHeight = 27;
 
 inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
 
+/** @brief Geometry type of a vector feature. */
+enum class VectorGeomType : uint8_t
+{
+    Point = 1,
+    LineString = 2,
+    Polygon = 3,
+    Text = 4
+};
+
 /**
  * @class Maps
  * @brief Class for handling map rendering and display
@@ -38,10 +46,9 @@ inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
 class Maps
 {
 private:
-    /** @brief Tile identified by column, row, zoom and file path. */
+    /** @brief Tile identified by column, row and zoom. */
     struct MapTile
     {
-        char file[255];
         uint32_t tilex;
         uint32_t tiley;
         uint8_t zoom;
@@ -133,29 +140,16 @@ private:
     float tiltCos;
     float focalLength;
     bool scrolling = false;
-    bool use3DCache = false;
+    bool view3DOn = false;
     volatile bool composed3D = false;
 
     bool skyPainted = false;
 
     bool isNavActive() const;
-    bool isNavTiled() const;
-    void update3DCache();
+    void updateView3D();
     void apply3DPerspective(uint16_t heading);
     void preloadTiles(int8_t dirX, int8_t dirY);
-    uint8_t* loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize);
     void readNextTileAhead(uint8_t zoom);
-    bool ensureMvtBuffers();
-    bool ensureMvtScratch();
-    void growMvtScratch(size_t bytes);
-    bool ensureMvtArena();
-    void releaseMvtBuffers();
-    void releaseMvtMemory(bool keepArena = false);
-    bool reserveMvtArenaBlock();
-    bool takeMvtArenaBlock();
-    void resetMvtArena();
-    void shiftMvtCells(int32_t dx, int32_t dy, uint32_t keepCells);
-    void decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom);
 
 public:
     bool lendRouteMemory();
@@ -212,6 +206,13 @@ public:
     void resetScrollState();
 
 private:
+    class MapSource;
+    class PngSource;
+    class VectorSource;
+    class PmtilesSource;
+    MapSource* source = nullptr;
+    MapSource* pickSource();
+
     void initResources();
     void reserveVectorPools();
     void loadMapFont();
@@ -220,7 +221,7 @@ private:
     struct FeatureRef
     {
         uint8_t* ptr;
-        NavGeomType geomType;
+        VectorGeomType geomType;
         uint16_t payloadSize;
         uint16_t coordCount;
         int16_t tileOffsetX;
@@ -235,64 +236,6 @@ private:
         uint8_t priority;
     };
 
-    /** @brief Vector tile kept in the PSRAM cache. */
-    struct NavDataCache
-    {
-        uint8_t* data;
-        size_t size;
-        uint64_t tileHash;
-        uint32_t lastAccess;
-        bool isPinned;
-        uint8_t pinLeft;
-        size_t capacity;
-    };
-
-    /** @brief Released tile buffer kept for reuse. */
-    struct NavFreeBuffer
-    {
-        uint8_t* data;
-        size_t capacity;
-    };
-
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    static const uint8_t NAV_DATA_CACHE_SIZE = 48;
-#else
-    static const uint8_t NAV_DATA_CACHE_SIZE = 12;
-#endif
-    /** @brief Entries, bytes and free PSRAM left that bound the growth of the tile cache. */
-    static const uint8_t CACHE_GROW_ENTRIES = 48;
-    static const size_t CACHE_GROW_BYTES = 2u * 1024u * 1024u;
-    static const size_t CACHE_FREE_FLOOR_BYTES = 4u * 1024u * 1024u;
-    std::vector<NavDataCache, PsramAllocator<NavDataCache>> vectorCache;
-    std::vector<NavFreeBuffer, PsramAllocator<NavFreeBuffer>> bufferFreeList;
-    /** @brief Native tile on its way from the SD, out of the cache until it is taken. */
-    struct NavReadAhead
-    {
-        uint8_t* data;
-        size_t size;
-        size_t capacity;
-        uint64_t tileHash;
-        FILE* file;
-        uint32_t offset;
-        bool done;
-    };
-    NavReadAhead navReadAhead = {};
-    uint32_t cacheCounter = 0;
-    uint64_t lastPrefetchHash = 0;
-
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
-    /** @brief Zoom, centre tile and direction of the last prefetch. */
-    struct PrefetchRingKey
-    {
-        uint32_t zoom;
-        uint32_t tileX;
-        uint32_t tileY;
-        uint8_t dirSector;
-    };
-    bool prefetchRingValid = false;
-    PrefetchRingKey lastPrefetchRingKey = {0, 0, 0, 0};
-#endif
-
     static const uint16_t MAX_POLYGON_POINTS = 10240;
     // L12 (buildings) reached 28350 indexes in a z13 tile, past the pool quarter.
     static const uint32_t MAX_LAYER_INDEXES = 32768;
@@ -303,7 +246,6 @@ private:
     static constexpr uint16_t LABEL_SPRITE_H = 64;
     static constexpr uint8_t LABEL_MASK_SLOTS = 64;
     static const uint16_t EDGE_POOL_RESERVE = 512;
-    static const uint8_t MVT_ARENA_BLOCK_COUNT = 6;
 
     std::vector<int, PsramAllocator<int>> projBuf32X;
     std::vector<int, PsramAllocator<int>> projBuf32Y;
@@ -345,10 +287,8 @@ private:
     /**
      * @brief Grid-canvas to destination mapping used when painting the tile viewport.
      *
-     * @details Either a plain translation (crop) or the rotation around the pivot, so the
-     *          track, the waypoint and the tiles land on the same pixels. Built once per frame
-     *          by buildViewXform() and read by the paint and by the prefetch, which have to
-     *          agree on which tiles reach the window.
+     * @details A plain shift or a rotation around the pivot, shared by the tiles, the track and the waypoint. Built by
+     *          buildViewXform().
      */
     struct ViewXform
     {
@@ -425,7 +365,7 @@ private:
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
 
 public:
-    void redrawTrack();
+    bool has3D() const;
     /** @brief Whether tiles are still waiting to be rendered. */
     bool isRendering() const { return pendingTilesNotEmpty; }
     /** @brief Whether the last composed frame is the pseudo-3D view. */
@@ -459,9 +399,13 @@ private:
     int8_t tilePoolFind(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     int8_t tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     int8_t tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
-    bool produceTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs);
-    bool fillNavTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
+    bool fillVectorTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
     static constexpr size_t kTileBytes = (size_t)mapTileSize * mapTileSize * 2;
+    /** @brief Packs tile coordinates and zoom into the key of the pool and of the tile cache. */
+    static uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+    {
+        return (uint64_t(zoom + 1) << 58) | (uint64_t(tileX & 0x1FFFFFFF) << 29) | uint64_t(tileY & 0x1FFFFFFF);
+    }
     uint8_t* tilePixels(int8_t slot) const;
     bool tileInWindow(int gx, int gy, int16_t slack = -1) const;
     bool tileOverlaps(int gx, int gy, int16_t marginX, int16_t marginY) const;
@@ -474,35 +418,10 @@ private:
     void prefetchGridTile(const ViewXform& view);
     uint8_t tilePoolNeededSlots(bool wholeTurn = true) const;
     void enqueueTileGrid(uint32_t centerTileIdxX, uint32_t centerTileIdxY);
-    const uint8_t* loadVectorTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
-    NavDataCache* findCacheEntry(uint64_t tileHash);
-    uint8_t* vectorCacheLookupOrLoad(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outDataSize);
-    static void navReadAheadJob(void* argument);
-    void startNavReadAhead(uint32_t tileX, uint32_t tileY, uint8_t zoom);
-    void takeNavReadAhead();
-    uint8_t* acquireCacheBuffer(size_t neededSize, size_t& outCapacity);
-    uint8_t* claimCacheBuffer(size_t neededSize, size_t& outCapacity);
-    bool evictCacheEntry();
-    bool cacheCanGrow(size_t extraBytes) const;
-    uint8_t* allocCacheBuffer(size_t tileSize, size_t& outCapacity);
-    void storeCacheEntry(uint8_t* data, size_t size, uint64_t tileHash, size_t capacity);
-    bool resolveMoveDirection(float& dirTileX, float& dirTileY, uint32_t& centerTileX, uint32_t& centerTileY);
-    void prefetchNextTile();
-    void decodeVectorFeatures(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom, int16_t clipW = 0, int16_t clipH = 0);
 
-    uint8_t vectorZoom;
-    bool vectorNeedsRender;
-    bool mvtBackend = false;
-    bool vectorBackendOpen = false;
-    uint8_t* mvtBlocks[MVT_ARENA_BLOCK_COUNT] = { nullptr };
-    size_t mvtBlockBytes[MVT_ARENA_BLOCK_COUNT] = { 0 };
-    uint8_t mvtBlockCount = 0;
-    uint8_t mvtBlockIndex = 0;
-    uint8_t* mvtArena = nullptr;
-    size_t mvtArenaSize = 0;
-    size_t mvtArenaUsed = 0;
-    uint8_t* mvtTileBuffer = nullptr;
-    size_t mvtTileBufferSize = 0;
+    uint8_t gridZoom;
+    bool gridStale;
+    bool sourceOpen = false;
     float mapTlX;
     float mapTlY;
     volatile bool pendingTilesNotEmpty = false;

@@ -202,8 +202,6 @@ static void asyncMapUpdateCb(void * user_data)
         return;
 
     mapView.requestGenerate(zoom);
-    if (mapView.redrawMap && !mapSet.vectorMap)
-        xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
     int32_t currentHeading = lv_subject_get_int(&subject_heading);
@@ -856,9 +854,7 @@ static void scrollTile(lv_event_t *event)
 }
 
 /**
- * @brief Update map event
- *
- * @details Handles map update events by generating and displaying the map (vector or render), updating map speed, scale, and compass widgets according to current settings.
+ * @brief Asks for a new map frame.
  *
  * @param event LVGL event pointer.
  */

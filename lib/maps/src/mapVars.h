@@ -21,6 +21,6 @@ inline constexpr const char *map_scale[]     = {"5000 Km", "2500 Km", "1500 Km",
                                                  "20 m", "10 m"
                                                 }; /**< Scale label for map */
 
-/** NAV tile enqueue order: corners first, then edges, center last. */
-static constexpr int8_t NAV_SPIRAL_ORDER[9][2] =
+/** Tile enqueue order of a 3x3 grid: corners first, then edges, center last. */
+static constexpr int8_t GRID_SPIRAL_ORDER[9][2] =
     {{0,0},{2,0},{0,2},{2,2},{0,1},{1,0},{2,1},{1,2},{1,1}};

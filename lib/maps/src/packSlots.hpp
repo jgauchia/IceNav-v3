@@ -1,7 +1,7 @@
 /**
  * @file packSlots.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
- * @brief  Map archives kept open, shared by the native and the PMTiles readers
+ * @brief  Map archives kept open, shared by the custom vector map and the PMTiles readers
  * @version 0.3.3
  * @date 2026-12
  */
@@ -88,13 +88,6 @@ public:
             storage.close(pack.file);
         pack.release();
         pack = Pack();
-    }
-
-    /** @brief Closes every archive. */
-    void clearAll()
-    {
-        for (Pack& pack : slots)
-            clear(pack);
     }
 
 private:

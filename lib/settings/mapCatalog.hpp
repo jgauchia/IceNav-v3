@@ -16,7 +16,7 @@
 enum class MapKind : uint8_t
 {
     Png = 0,     /**< Rendered PNG tiles in /sdcard/MAP/{z} */
-    Vector = 1,  /**< Native NAV packs /sdcard/NAVMAP/Z{z}.nav */
+    Vector = 1,  /**< Custom vector map packs /sdcard/NAVMAP/Z{z}.nav */
     Pmtiles = 2  /**< PMTiles archives /sdcard/PMTILES/Z{z}.pmtiles */
 };
 

@@ -1,12 +1,12 @@
 /**
- * @file mvtTile.cpp
- * @author Jordi Gauchía (jgauchia@jgauchia.com)
- * @brief  MVT (PMTiles) decoder that feeds the existing vector render pipeline
+ * @file pmtilesSource.cpp
+ * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
+ * @brief  PMTiles source of the map engine: reads, inflates and decodes MVT tiles into its arena
  * @version 0.3.3
- * @date 2026-11
+ * @date 2026-12
  */
 
-#include "maps.hpp"
+#include "mapSource.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -15,33 +15,30 @@
 #include "esp_log.h"
 
 #include "pmtilesReader.hpp"
-#include "vectMapReader.hpp"
 #include "varint.hpp"
 #include "PsramAllocator.hpp"
 
-static const char* TAG = "MVTTILE";
+static const char* TAG = "MAPS";
 
 /// Vertices kept for a single layer feature. Matches Maps::MAX_POLYGON_POINTS,
 /// which is private: a longer ring would be refused by the renderer.
-static constexpr uint16_t MVT_MAX_POINTS = 8192;
+static constexpr uint16_t PMTILES_MAX_POINTS = 8192;
 /// Inflated tile scratch: the densest measured z15 tile is 566 KB.
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
-static constexpr size_t MVT_TILE_BYTES = 1024 * 1024;
+static constexpr size_t PMTILES_TILE_BYTES = 1024 * 1024;
 #else
-static constexpr size_t MVT_TILE_BYTES = 768 * 1024;
+static constexpr size_t PMTILES_TILE_BYTES = 768 * 1024;
 #endif
 
 /**
  * @brief Arena block size for the PSRAM the board actually has.
  *
- * @details On 8 MB a 3D pass leaves holes of about 200 KB, and a block freed last
- *          pass reports 12 B less than it was asked for, so the block is 128 KB: it
- *          fits with room to spare and the hole re-forms. Sizes follow installed
- *          PSRAM, not the target: 512 KB on 32 MB, 256 KB on 16 MB.
+ * @details Sizes follow the installed PSRAM: 512 KB on 32 MB, 256 KB on 16 MB. On 8 MB, 128 KB, which fits in the
+ *          holes of about 200 KB a 3D pass leaves.
  *
  * @return Bytes per arena block.
  */
-static size_t mvtArenaBlockBytes()
+static size_t pmtilesArenaBlockBytes()
 {
     const size_t psramTotal = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
     if (psramTotal >= 32u * 1024u * 1024u)
@@ -53,22 +50,22 @@ static size_t mvtArenaBlockBytes()
 
 /// Scratch a pass falls back to when the full ceiling cannot share PSRAM with an
 /// arena block. Kept small: a bigger tile grows it, and 384 KB may not exist.
-static constexpr size_t MVT_TILE_FLOOR_BYTES = 192 * 1024;
+static constexpr size_t PMTILES_TILE_FLOOR_BYTES = 192 * 1024;
 
 /// Smallest block accepted when PSRAM keeps no room for a full one. A densest 3D
 /// tile needs about 230 KB, so a 100 KB leftover still decodes most of it.
-static constexpr size_t MVT_ARENA_MIN_BLOCK_BYTES = 32 * 1024;
+static constexpr size_t PMTILES_ARENA_MIN_BLOCK_BYTES = 32 * 1024;
 
 /// Blocks below this size keep the eager second-block reserve.
-static constexpr size_t MVT_ARENA_EAGER_BELOW_BYTES = 512 * 1024;
+static constexpr size_t PMTILES_ARENA_EAGER_BELOW_BYTES = 512 * 1024;
 
 /// Compressed tile room kept for the whole pass. A z10 tile reached 197 KB, and the
 /// buffer has to exist before the arena takes the heap, or the low zooms lose tiles.
-static constexpr size_t MVT_COMPRESSED_BYTES = 256 * 1024;
+static constexpr size_t PMTILES_COMPRESSED_BYTES = 256 * 1024;
 
 /// Highest zoom that takes the fixed compressed buffer. From z13 up the tiles are
 /// small and the buffer grows to the tile, which leaves the arena more room.
-static constexpr uint8_t MVT_COMPRESSED_RESERVE_MAX_ZOOM = 12;
+static constexpr uint8_t PMTILES_COMPRESSED_RESERVE_MAX_ZOOM = 12;
 
 /**
  * @brief Pick the first inflated-tile scratch size from the PSRAM of the module.
@@ -79,17 +76,17 @@ static constexpr uint8_t MVT_COMPRESSED_RESERVE_MAX_ZOOM = 12;
  *
  * @return Bytes to request for the inflated tile scratch.
  */
-static size_t mvtInitialTileBytes()
+static size_t pmtilesInitialTileBytes()
 {
     if (!hasSparePsram() ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < MVT_TILE_BYTES + mvtArenaBlockBytes())
-        return MVT_TILE_FLOOR_BYTES;
-    return MVT_TILE_BYTES;
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < PMTILES_TILE_BYTES + pmtilesArenaBlockBytes())
+        return PMTILES_TILE_FLOOR_BYTES;
+    return PMTILES_TILE_BYTES;
 }
 
 /// A drawable kind derived from a style rule. None marks a class the firmware knows
 /// about on purpose only to keep it off the map.
-enum class MvtKind : uint8_t
+enum class PmtilesKind : uint8_t
 {
     Fill,
     Line,
@@ -98,7 +95,7 @@ enum class MvtKind : uint8_t
 };
 
 /// One row of the compiled style table: layer and optional class to a drawable.
-struct MvtStyleRule
+struct PmtilesStyleRule
 {
     const char* layer;
     const char* cls;
@@ -106,7 +103,7 @@ struct MvtStyleRule
     uint8_t width;
     uint8_t priority;
     uint8_t minZoom;
-    MvtKind kind;
+    PmtilesKind kind;
 };
 
 /**
@@ -134,100 +131,100 @@ static constexpr uint16_t rgb565(uint8_t red, uint8_t green, uint8_t blue)
 /// the rows where a basemap class means something other than the OSM tag of the
 /// same name (`water`, `basin`, `boundaries`). The priority is the z-order nibble
 /// of that file, which is also what the aggressive LOD pass skips while panning.
-static const MvtStyleRule MVT_STYLE[] =
+static const PmtilesStyleRule PMTILES_STYLE[] =
 {
-    {"earth",      "cliff",          rgb565(153, 153, 153),   2,  2, 11, MvtKind::Line},
-    {"earth",      "earth",          rgb565(242, 239, 233),   0,  0,  0, MvtKind::Fill},
-    {"earth",      nullptr,          rgb565(242, 239, 233),   0,  0,  0, MvtKind::Fill},
-    {"landcover",  "farmland",       rgb565(238, 240, 214),   0,  2,  9, MvtKind::Fill},
-    {"landcover",  "forest",         rgb565(173, 209, 158),   0,  2,  8, MvtKind::Fill},
-    {"landcover",  "glacier",        rgb565(222, 237, 237),   0,  2, 10, MvtKind::Fill},
-    {"landcover",  "grassland",      rgb565(206, 236, 177),   0,  5,  9, MvtKind::Fill},
-    {"landcover",  "sand",           rgb565(245, 233, 199),   0,  2, 12, MvtKind::Fill},
-    {"landcover",  "scrub",          rgb565(201, 215, 172),   0,  2, 10, MvtKind::Fill},
-    {"landcover",  "urban_area",     rgb565(225, 224, 224),   0,  1,  8, MvtKind::Fill},
-    {"landcover",  "wood",           rgb565(173, 209, 158),   0,  2,  8, MvtKind::Fill},
-    {"landcover",  nullptr,          rgb565(242, 239, 233),   0,  0,  8, MvtKind::Fill},
-    {"landuse",    "aerodrome",      rgb565(231, 230, 222),   0,  1, 10, MvtKind::Fill},
-    {"landuse",    "allotments",     rgb565(202, 226, 193),   0,  2, 10, MvtKind::Fill},
-    {"landuse",    "bare_rock",      rgb565(238, 230, 221),   0,  6,  8, MvtKind::Fill},
-    {"landuse",    "cemetery",       rgb565(170, 203, 175),   0,  3, 11, MvtKind::Fill},
-    {"landuse",    "dam",            rgb565(173, 173, 173),   0,  6, 12, MvtKind::Fill},
-    {"landuse",    "farmland",       rgb565(238, 240, 214),   0,  2,  9, MvtKind::Fill},
-    {"landuse",    "forest",         rgb565(173, 209, 158),   0,  2,  8, MvtKind::Fill},
-    {"landuse",    "grass",          rgb565(206, 236, 177),   0,  5,  9, MvtKind::Fill},
-    {"landuse",    "grassland",      rgb565(206, 236, 177),   0,  5,  9, MvtKind::Fill},
-    {"landuse",    "industrial",     rgb565(235, 219, 232),   0,  1, 10, MvtKind::Fill},
-    {"landuse",    "meadow",         rgb565(206, 236, 177),   0,  5, 10, MvtKind::Fill},
-    {"landuse",    "military",       rgb565(245, 191, 191),   0,  2, 10, MvtKind::Fill},
-    {"landuse",    "nature_reserve", rgb565(242, 239, 233),   0,  1, 12, MvtKind::Fill},
-    {"landuse",    "other",          rgb565(242, 239, 233),   0,  1, 10, MvtKind::Fill},
-    {"landuse",    "park",           rgb565(199, 250, 203),   0,  4, 12, MvtKind::Fill},
-    {"landuse",    "pitch",          rgb565(169, 224, 203),   0,  5, 13, MvtKind::Fill},
-    {"landuse",    "playground",     rgb565(214, 255, 218),   0,  4, 12, MvtKind::Fill},
-    {"landuse",    "residential",    rgb565(225, 224, 224),   0,  1,  8, MvtKind::Fill},
-    {"landuse",    "runway",         rgb565(178, 181, 209),   0,  6, 12, MvtKind::Fill},
-    {"landuse",    "school",         rgb565(255, 255, 229),   0,  4, 13, MvtKind::Fill},
-    {"landuse",    "scrub",          rgb565(201, 215, 172),   0,  2, 10, MvtKind::Fill},
-    {"landuse",    "wetland",        rgb565(172, 210, 191),   0,  4, 11, MvtKind::Fill},
-    {"landuse",    "wood",           rgb565(173, 209, 158),   0,  2,  8, MvtKind::Fill},
-    {"landuse",    "zoo",            rgb565(214, 255, 218),   0,  4, 10, MvtKind::Fill},
-    {"landuse",    nullptr,          rgb565(242, 239, 233),   0,  1, 10, MvtKind::Fill},
-    {"water",      "basin",          rgb565(170, 211, 223),   0,  7, 11, MvtKind::Fill},
-    {"water",      "canal",          rgb565(170, 211, 223),   2,  7, 10, MvtKind::Line},
-    {"water",      "lake",           rgb565(170, 211, 223),   0,  7,  6, MvtKind::Fill},
-    {"water",      "ocean",          rgb565(170, 211, 223),   0,  7,  6, MvtKind::Fill},
-    {"water",      "river",          rgb565(170, 211, 223),   2,  7,  8, MvtKind::Line},
-    {"water",      "stream",         rgb565(170, 211, 223),   2,  7, 13, MvtKind::Line},
-    {"water",      "swimming_pool",  rgb565(170, 211, 223),   0,  7, 14, MvtKind::Fill},
-    {"water",      "water",          rgb565(170, 211, 223),   0,  7,  8, MvtKind::Fill},
-    {"water",      nullptr,          rgb565(170, 211, 223),   0,  7,  6, MvtKind::Fill},
-    {"buildings",  "building",       rgb565(217, 208, 201),   0,  7, 13, MvtKind::Fill},
-    {"buildings",  "building_part",  rgb565(217, 208, 201),   0,  7, 14, MvtKind::Fill},
-    {"buildings",  nullptr,          rgb565(217, 208, 201),   0,  7, 13, MvtKind::Fill},
-    {"boundaries", "country",        rgb565(141, 97, 139),    3,  3,  6, MvtKind::Line},
-    {"boundaries", "county",         rgb565(141, 97, 139),    2,  3,  9, MvtKind::Line},
-    {"boundaries", "locality",       rgb565(141, 97, 139),    2,  3, 13, MvtKind::Line},
-    {"boundaries", "region",         rgb565(141, 97, 139),    2,  3,  6, MvtKind::Line},
-    {"boundaries", nullptr,          rgb565(141, 97, 139),    2,  3,  6, MvtKind::Line},
-    {"roads",      "aeroway",        rgb565(178, 181, 209),   2,  6, 12, MvtKind::Line},
-    {"roads",      "ferry",          rgb565(0, 0, 0),         0,  0,  0, MvtKind::None},
-    {"roads",      "highway",        rgb565(232, 146, 162),   8, 14,  6, MvtKind::Fill},
-    {"roads",      "major_road",     rgb565(252, 214, 164),   7, 13,  7, MvtKind::Fill},
-    {"roads",      "minor_road",     rgb565(255, 255, 255),   4, 12, 12, MvtKind::Fill},
-    {"roads",      "path",           rgb565(248, 133, 118),   2,  8, 14, MvtKind::Fill},
-    {"roads",      "rail",           rgb565(136, 136, 136),   2, 15, 10, MvtKind::Fill},
-    {"roads",      nullptr,          rgb565(255, 255, 255),   4, 12, 12, MvtKind::Line},
-    {"places",     "locality",       rgb565(85, 85, 85),      0, 12,  8, MvtKind::Text},
-    {"places",     "macrohood",      rgb565(102, 102, 102),   0, 12, 12, MvtKind::Text},
-    {"places",     "neighbourhood",  rgb565(102, 102, 102),   0, 12, 13, MvtKind::Text},
+    {"earth",      "cliff",          rgb565(153, 153, 153),   2,  2, 11, PmtilesKind::Line},
+    {"earth",      "earth",          rgb565(242, 239, 233),   0,  0,  0, PmtilesKind::Fill},
+    {"earth",      nullptr,          rgb565(242, 239, 233),   0,  0,  0, PmtilesKind::Fill},
+    {"landcover",  "farmland",       rgb565(238, 240, 214),   0,  2,  9, PmtilesKind::Fill},
+    {"landcover",  "forest",         rgb565(173, 209, 158),   0,  2,  8, PmtilesKind::Fill},
+    {"landcover",  "glacier",        rgb565(222, 237, 237),   0,  2, 10, PmtilesKind::Fill},
+    {"landcover",  "grassland",      rgb565(206, 236, 177),   0,  5,  9, PmtilesKind::Fill},
+    {"landcover",  "sand",           rgb565(245, 233, 199),   0,  2, 12, PmtilesKind::Fill},
+    {"landcover",  "scrub",          rgb565(201, 215, 172),   0,  2, 10, PmtilesKind::Fill},
+    {"landcover",  "urban_area",     rgb565(225, 224, 224),   0,  1,  8, PmtilesKind::Fill},
+    {"landcover",  "wood",           rgb565(173, 209, 158),   0,  2,  8, PmtilesKind::Fill},
+    {"landcover",  nullptr,          rgb565(242, 239, 233),   0,  0,  8, PmtilesKind::Fill},
+    {"landuse",    "aerodrome",      rgb565(231, 230, 222),   0,  1, 10, PmtilesKind::Fill},
+    {"landuse",    "allotments",     rgb565(202, 226, 193),   0,  2, 10, PmtilesKind::Fill},
+    {"landuse",    "bare_rock",      rgb565(238, 230, 221),   0,  6,  8, PmtilesKind::Fill},
+    {"landuse",    "cemetery",       rgb565(170, 203, 175),   0,  3, 11, PmtilesKind::Fill},
+    {"landuse",    "dam",            rgb565(173, 173, 173),   0,  6, 12, PmtilesKind::Fill},
+    {"landuse",    "farmland",       rgb565(238, 240, 214),   0,  2,  9, PmtilesKind::Fill},
+    {"landuse",    "forest",         rgb565(173, 209, 158),   0,  2,  8, PmtilesKind::Fill},
+    {"landuse",    "grass",          rgb565(206, 236, 177),   0,  5,  9, PmtilesKind::Fill},
+    {"landuse",    "grassland",      rgb565(206, 236, 177),   0,  5,  9, PmtilesKind::Fill},
+    {"landuse",    "industrial",     rgb565(235, 219, 232),   0,  1, 10, PmtilesKind::Fill},
+    {"landuse",    "meadow",         rgb565(206, 236, 177),   0,  5, 10, PmtilesKind::Fill},
+    {"landuse",    "military",       rgb565(245, 191, 191),   0,  2, 10, PmtilesKind::Fill},
+    {"landuse",    "nature_reserve", rgb565(242, 239, 233),   0,  1, 12, PmtilesKind::Fill},
+    {"landuse",    "other",          rgb565(242, 239, 233),   0,  1, 10, PmtilesKind::Fill},
+    {"landuse",    "park",           rgb565(199, 250, 203),   0,  4, 12, PmtilesKind::Fill},
+    {"landuse",    "pitch",          rgb565(169, 224, 203),   0,  5, 13, PmtilesKind::Fill},
+    {"landuse",    "playground",     rgb565(214, 255, 218),   0,  4, 12, PmtilesKind::Fill},
+    {"landuse",    "residential",    rgb565(225, 224, 224),   0,  1,  8, PmtilesKind::Fill},
+    {"landuse",    "runway",         rgb565(178, 181, 209),   0,  6, 12, PmtilesKind::Fill},
+    {"landuse",    "school",         rgb565(255, 255, 229),   0,  4, 13, PmtilesKind::Fill},
+    {"landuse",    "scrub",          rgb565(201, 215, 172),   0,  2, 10, PmtilesKind::Fill},
+    {"landuse",    "wetland",        rgb565(172, 210, 191),   0,  4, 11, PmtilesKind::Fill},
+    {"landuse",    "wood",           rgb565(173, 209, 158),   0,  2,  8, PmtilesKind::Fill},
+    {"landuse",    "zoo",            rgb565(214, 255, 218),   0,  4, 10, PmtilesKind::Fill},
+    {"landuse",    nullptr,          rgb565(242, 239, 233),   0,  1, 10, PmtilesKind::Fill},
+    {"water",      "basin",          rgb565(170, 211, 223),   0,  7, 11, PmtilesKind::Fill},
+    {"water",      "canal",          rgb565(170, 211, 223),   2,  7, 10, PmtilesKind::Line},
+    {"water",      "lake",           rgb565(170, 211, 223),   0,  7,  6, PmtilesKind::Fill},
+    {"water",      "ocean",          rgb565(170, 211, 223),   0,  7,  6, PmtilesKind::Fill},
+    {"water",      "river",          rgb565(170, 211, 223),   2,  7,  8, PmtilesKind::Line},
+    {"water",      "stream",         rgb565(170, 211, 223),   2,  7, 13, PmtilesKind::Line},
+    {"water",      "swimming_pool",  rgb565(170, 211, 223),   0,  7, 14, PmtilesKind::Fill},
+    {"water",      "water",          rgb565(170, 211, 223),   0,  7,  8, PmtilesKind::Fill},
+    {"water",      nullptr,          rgb565(170, 211, 223),   0,  7,  6, PmtilesKind::Fill},
+    {"buildings",  "building",       rgb565(217, 208, 201),   0,  7, 13, PmtilesKind::Fill},
+    {"buildings",  "building_part",  rgb565(217, 208, 201),   0,  7, 14, PmtilesKind::Fill},
+    {"buildings",  nullptr,          rgb565(217, 208, 201),   0,  7, 13, PmtilesKind::Fill},
+    {"boundaries", "country",        rgb565(141, 97, 139),    3,  3,  6, PmtilesKind::Line},
+    {"boundaries", "county",         rgb565(141, 97, 139),    2,  3,  9, PmtilesKind::Line},
+    {"boundaries", "locality",       rgb565(141, 97, 139),    2,  3, 13, PmtilesKind::Line},
+    {"boundaries", "region",         rgb565(141, 97, 139),    2,  3,  6, PmtilesKind::Line},
+    {"boundaries", nullptr,          rgb565(141, 97, 139),    2,  3,  6, PmtilesKind::Line},
+    {"roads",      "aeroway",        rgb565(178, 181, 209),   2,  6, 12, PmtilesKind::Line},
+    {"roads",      "ferry",          rgb565(0, 0, 0),         0,  0,  0, PmtilesKind::None},
+    {"roads",      "highway",        rgb565(232, 146, 162),   8, 14,  6, PmtilesKind::Fill},
+    {"roads",      "major_road",     rgb565(252, 214, 164),   7, 13,  7, PmtilesKind::Fill},
+    {"roads",      "minor_road",     rgb565(255, 255, 255),   4, 12, 12, PmtilesKind::Fill},
+    {"roads",      "path",           rgb565(248, 133, 118),   2,  8, 14, PmtilesKind::Fill},
+    {"roads",      "rail",           rgb565(136, 136, 136),   2, 15, 10, PmtilesKind::Fill},
+    {"roads",      nullptr,          rgb565(255, 255, 255),   4, 12, 12, PmtilesKind::Line},
+    {"places",     "locality",       rgb565(85, 85, 85),      0, 12,  8, PmtilesKind::Text},
+    {"places",     "macrohood",      rgb565(102, 102, 102),   0, 12, 12, PmtilesKind::Text},
+    {"places",     "neighbourhood",  rgb565(102, 102, 102),   0, 12, 13, PmtilesKind::Text},
 };
 
 /// A decoded vertex, in tile units.
-struct MvtPoint
+struct PmtilesPoint
 {
     int32_t x;
     int32_t y;
 };
 
 /// Position inside the geometry of a feature while its commands are read.
-struct MvtPath
+struct PmtilesPath
 {
     int32_t cursorX = 0;            /**< Last vertex read, in layer units. */
     int32_t cursorY = 0;
     int32_t lastPixelX = INT32_MIN; /**< Pixel of the last vertex kept. No vertex reaches INT32_MIN. */
     int32_t lastPixelY = INT32_MIN;
-    uint32_t pointCount = 0;        /**< Vertices kept in mvtPoints. */
+    uint32_t pointCount = 0;        /**< Vertices kept in pmtilesPoints. */
     bool truncated = false;         /**< A vertex did not fit. */
 };
 
 /// Geometry scratch reused across features of the same pass. Kept in PSRAM: at
 /// the renderer's point ceiling it is 64 KB, too much internal SRAM on the S3.
-static std::vector<MvtPoint, PsramAllocator<MvtPoint>> mvtPoints;
-static std::vector<uint16_t, PsramAllocator<uint16_t>> mvtRingEnds;
+static std::vector<PmtilesPoint, PsramAllocator<PmtilesPoint>> pmtilesPoints;
+static std::vector<uint16_t, PsramAllocator<uint16_t>> pmtilesRingEnds;
 
 /// What the decoder reads from an attribute.
-enum class MvtKeyUse : uint8_t
+enum class PmtilesKeyUse : uint8_t
 {
     None,
     Class,
@@ -238,17 +235,17 @@ enum class MvtKeyUse : uint8_t
 
 /// Layer dictionaries. Static because a tile with hundreds of values does not
 /// fit on the render task stack next to the decode call.
-static const uint8_t* mvtKeySlices[128];
-static size_t mvtKeyLengths[128];
-static MvtKeyUse mvtKeyUses[128];
-static const uint8_t* mvtValueSlices[512];
-static size_t mvtValueLengths[512];
+static const uint8_t* pmtilesKeySlices[128];
+static size_t pmtilesKeyLengths[128];
+static PmtilesKeyUse pmtilesKeyUses[128];
+static const uint8_t* pmtilesValueSlices[512];
+static size_t pmtilesValueLengths[512];
 
 /// Rule resolved for each value of the current layer, so a class shared by every
 /// feature is looked up once. 0xFF marks a value not seen yet.
-static constexpr uint8_t MVT_RULE_UNSET = 0xFF;
-static constexpr uint8_t MVT_RULE_NONE = 0xFE;
-static uint8_t mvtValueRule[512];
+static constexpr uint8_t PMTILES_RULE_UNSET = 0xFF;
+static constexpr uint8_t PMTILES_RULE_NONE = 0xFE;
+static uint8_t pmtilesValueRule[512];
 
 /**
  * @brief Append an unsigned varint to a buffer.
@@ -329,7 +326,7 @@ static inline bool readShortVarint(const uint8_t*& p, const uint8_t* end, uint32
 }
 
 /**
- * @brief Read the vertices of one MoveTo or LineTo command into mvtPoints.
+ * @brief Read the vertices of one MoveTo or LineTo command into pmtilesPoints.
  *
  * @details A vertex on the pixel of the previous one draws nothing at 256 px and is dropped, so a dense
  *          ring stays whole. A ring over the budget is closed where it stops.
@@ -341,8 +338,8 @@ static inline bool readShortVarint(const uint8_t*& p, const uint8_t* end, uint32
  * @param path         Position inside the feature, updated.
  * @return False when the geometry ends before the command.
  */
-static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const uint8_t* geomEnd, uint32_t commandCount, uint32_t extent,
-                                                    MvtPath& path)
+static __attribute__((noinline)) bool readPmtilesPoints(const uint8_t*& geom, const uint8_t* geomEnd, uint32_t commandCount, uint32_t extent,
+                                                    PmtilesPath& path)
 {
     // At extent 4096 scaling is the identity, and the division costs a __divdi3 per vertex.
     const bool nativeExtent = (extent == 4096);
@@ -351,8 +348,8 @@ static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const 
     int32_t cursorY = path.cursorY;
     int32_t lastPixelX = path.lastPixelX;
     int32_t lastPixelY = path.lastPixelY;
-    MvtPoint* next = mvtPoints.data() + path.pointCount;
-    const MvtPoint* pointsEnd = mvtPoints.data() + MVT_MAX_POINTS;
+    PmtilesPoint* next = pmtilesPoints.data() + path.pointCount;
+    const PmtilesPoint* pointsEnd = pmtilesPoints.data() + PMTILES_MAX_POINTS;
 
     for (uint32_t left = commandCount; left > 0; left--)
     {
@@ -360,8 +357,8 @@ static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const 
         uint32_t deltaY = 0;
         if (!readShortVarint(cursor, geomEnd, deltaX) || !readShortVarint(cursor, geomEnd, deltaY))
             return false;
-        cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
-        cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
+        cursorX += decodeZigZag((int32_t)deltaX);
+        cursorY += decodeZigZag((int32_t)deltaY);
 
         int32_t scaledX = cursorX;
         int32_t scaledY = cursorY;
@@ -392,12 +389,12 @@ static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const 
     path.cursorY = cursorY;
     path.lastPixelX = lastPixelX;
     path.lastPixelY = lastPixelY;
-    path.pointCount = (uint32_t)(next - mvtPoints.data());
+    path.pointCount = (uint32_t)(next - pmtilesPoints.data());
     return true;
 }
 
 /**
- * @brief Write a slice of mvtPoints as deltas in zigzag varints, and its bounding box in pixels.
+ * @brief Write a slice of pmtilesPoints as deltas in zigzag varints, and its bounding box in pixels.
  *
  * @details The box is clamped to the tile at the end: clamping keeps the order, so the result is the
  *          same as clamping every vertex.
@@ -409,10 +406,10 @@ static __attribute__((noinline)) bool readMvtPoints(const uint8_t*& geom, const 
  * @param box        Output: left, top, right and bottom pixels.
  * @return True when every vertex fitted.
  */
-static __attribute__((noinline)) bool writeMvtPoints(uint8_t*& dst, uint8_t* dstEnd, uint32_t firstPoint,
+static __attribute__((noinline)) bool writePmtilesPoints(uint8_t*& dst, uint8_t* dstEnd, uint32_t firstPoint,
                                                      uint32_t count, uint8_t* box)
 {
-    const MvtPoint* point = mvtPoints.data() + firstPoint;
+    const PmtilesPoint* point = pmtilesPoints.data() + firstPoint;
     uint8_t* write = dst;
     int32_t lastX = 0;
     int32_t lastY = 0;
@@ -460,12 +457,12 @@ static __attribute__((noinline)) bool writeMvtPoints(uint8_t*& dst, uint8_t* dst
  * @param layerLen  Length of the layer name.
  * @param cls       Class or kind value, may be nullptr.
  * @param clsLen    Length of the class value.
- * @return Index into MVT_STYLE, or -1 when no rule matches.
+ * @return Index into PMTILES_STYLE, or -1 when no rule matches.
  */
 static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cls, size_t clsLen)
 {
     int16_t index = 0;
-    for (const MvtStyleRule& rule : MVT_STYLE)
+    for (const PmtilesStyleRule& rule : PMTILES_STYLE)
     {
         if (strlen(rule.layer) == layerLen && strncmp(rule.layer, layer, layerLen) == 0)
         {
@@ -482,10 +479,8 @@ static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cl
 /**
  * @brief Report whether a layer has style rules and which one is its default.
  *
- * @details A layer without a default rule is only drawn feature by feature, when
- *          the class matches: `places` keeps the locality names and drops the
- *          neighbourhood ones, like the native packs do. A zeroed rule means the
- *          layer has no default, so anything that does not match a class is skipped.
+ * @details Without a default rule only the features whose class matches are drawn: `places` keeps the localities and
+ *          drops the neighbourhoods.
  *
  * @param layer       Layer name of the MVT feature.
  * @param layerLen    Length of the layer name.
@@ -493,18 +488,18 @@ static int16_t findStyleIndex(const char* layer, size_t layerLen, const char* cl
  * @param hasText     Output: true when a rule of the layer draws labels.
  * @return True when the layer appears in the style table.
  */
-static bool layerHasRules(const char* layer, size_t layerLen, MvtStyleRule& defaultRule, bool& hasText)
+static bool layerHasRules(const char* layer, size_t layerLen, PmtilesStyleRule& defaultRule, bool& hasText)
 {
     bool found = false;
     hasText = false;
-    for (const MvtStyleRule& rule : MVT_STYLE)
+    for (const PmtilesStyleRule& rule : PMTILES_STYLE)
     {
         if (strlen(rule.layer) != layerLen || strncmp(rule.layer, layer, layerLen) != 0)
             continue;
         found = true;
         if (rule.cls == nullptr)
             defaultRule = rule;
-        if (rule.kind == MvtKind::Text)
+        if (rule.kind == PmtilesKind::Text)
             hasText = true;
     }
     return found;
@@ -533,31 +528,46 @@ static bool isHiddenDetail(const char* detail, size_t length)
  * @param hasText  True when the layer draws labels, the only ones that use the name and its zoom.
  * @return Use of the attribute.
  */
-static MvtKeyUse classifyKey(const char* name, size_t length, bool hasText)
+static PmtilesKeyUse classifyKey(const char* name, size_t length, bool hasText)
 {
     if ((length == 5 && strncmp(name, "class", 5) == 0) ||
         (length == 4 && strncmp(name, "kind", 4) == 0) ||
         (length == 8 && strncmp(name, "subclass", 8) == 0))
-        return MvtKeyUse::Class;
+        return PmtilesKeyUse::Class;
     if (length == 11 && strncmp(name, "kind_detail", 11) == 0)
-        return MvtKeyUse::Detail;
+        return PmtilesKeyUse::Detail;
     if (hasText && length == 4 && strncmp(name, "name", 4) == 0)
-        return MvtKeyUse::Name;
+        return PmtilesKeyUse::Name;
     if (hasText && length == 8 && strncmp(name, "min_zoom", 8) == 0)
-        return MvtKeyUse::MinZoom;
-    return MvtKeyUse::None;
+        return PmtilesKeyUse::MinZoom;
+    return PmtilesKeyUse::None;
 }
 
 /**
- * @brief Fetch and inflate one MVT tile into the scratch buffer.
+ * @brief Opens the PMTiles archive of the zoom and its decode scratch.
  *
- * @param tileX     Global tile column.
- * @param tileY     Global tile row.
- * @param zoom      Zoom level.
- * @param outSize   Output: inflated size.
- * @return Pointer to the inflated tile, or nullptr.
+ * @param zoom        Zoom level of the pass.
+ * @param zoomChanged True on the first pass of a new zoom; the archive is opened on any first pass.
  */
-uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize)
+void Maps::PmtilesSource::openZoom(uint8_t zoom, bool zoomChanged)
+{
+    (void)zoomChanged;
+    if (PmtilesReader::openPack(zoom))
+        ensurePmtilesScratch();
+    else
+        ESP_LOGW(TAG, "PMTiles z%u not opened (%s)", (unsigned)zoom, PmtilesReader::lastError());
+}
+
+/**
+ * @brief Reads and inflates a PMTiles tile into the tile buffer.
+ *
+ * @param tileX   Tile column.
+ * @param tileY   Tile row.
+ * @param zoom    Zoom level of the tile.
+ * @param outSize Output: byte size of the inflated tile.
+ * @return Tile data, or nullptr when the archive lacks it.
+ */
+const uint8_t* Maps::PmtilesSource::readTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t& outSize)
 {
     outSize = 0;
     if (!PmtilesReader::isOpen())
@@ -572,29 +582,29 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
         return nullptr;
     }
 
-    if (!ensureMvtScratch())
+    if (!ensurePmtilesScratch())
         return nullptr;
 
     // Low zooms carry tiles of 100 KB and more compressed, and the first tile of the
     // pass is the only moment the buffer can be sized before the arena takes the heap.
-    if (zoom <= MVT_COMPRESSED_RESERVE_MAX_ZOOM)
-        PmtilesReader::reserveTileBuffer(MVT_COMPRESSED_BYTES);
+    if (zoom <= PMTILES_COMPRESSED_RESERVE_MAX_ZOOM)
+        PmtilesReader::reserveTileBuffer(PMTILES_COMPRESSED_BYTES);
 
     // A low zoom tile inflates past the floor a 3D pass can afford. The archive
     // announces the size in the gzip trailer, so the scratch is grown before the
     // tile is inflated and that tile is read only once.
     const size_t inflatedBytes = PmtilesReader::inflatedSize(offset, length);
-    if (inflatedBytes > mvtTileBufferSize)
+    if (inflatedBytes > pmtilesTileBufferSize)
     {
-        growMvtScratch(inflatedBytes);
-        if (!mvtTileBuffer)
+        growPmtilesScratch(inflatedBytes);
+        if (!pmtilesTileBuffer)
             return nullptr;
     }
 
-    if (!PmtilesReader::readTile(offset, length, mvtTileBuffer, mvtTileBufferSize, outSize))
+    if (!PmtilesReader::readTile(offset, length, pmtilesTileBuffer, pmtilesTileBufferSize, outSize))
     {
         ESP_LOGW(TAG, "z%u tile %u,%u: %s (scratch %u B)", (unsigned)zoom, (unsigned)tileX,
-                 (unsigned)tileY, PmtilesReader::lastError(), (unsigned)mvtTileBufferSize);
+                 (unsigned)tileY, PmtilesReader::lastError(), (unsigned)pmtilesTileBufferSize);
         outSize = 0;
         return nullptr;
     }
@@ -602,13 +612,28 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
     // The arena is taken once the tile is in hand: a low zoom tile needs several
     // hundred KB in the compressed buffer, and a block reserved before that left
     // the tile without room.
-    if (!ensureMvtArena())
+    if (!ensurePmtilesArena())
         return nullptr;
-    return mvtTileBuffer;
+    return pmtilesTileBuffer;
 }
 
 /**
- * @brief Allocate the MVT working buffers.
+ * @brief Starts reading the next compressed PMTiles tile.
+ *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ */
+void Maps::PmtilesSource::readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    uint64_t offset = 0;
+    uint32_t length = 0;
+    if (PmtilesReader::findTile(tileX, tileY, zoom, offset, length))
+        PmtilesReader::startReadAhead(offset, length);
+}
+
+/**
+ * @brief Allocate the PMTiles working buffers.
  *
  * @details The tile scratch is taken first and the arena block after it: on a
  *          board with 8 MB of PSRAM a 3D pass only has about 1 MB left, and an
@@ -616,42 +641,40 @@ uint8_t* Maps::loadMvtTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, size_t&
  *
  * @return True when both buffers are ready.
  */
-bool Maps::ensureMvtBuffers()
+bool Maps::PmtilesSource::ensurePmtilesBuffers()
 {
-    return ensureMvtScratch() && ensureMvtArena();
+    return ensurePmtilesScratch() && ensurePmtilesArena();
 }
 
 /**
  * @brief Allocate the inflated-tile scratch alone.
  *
- * @details A low zoom tile arrives compressed at several hundred KB, so the
- *          compressed buffer has to be taken before any arena block: with the
- *          arena already reserved a z11 tile found no room and left the window
- *          empty.
+ * @details The compressed buffer is taken before any arena block: a low zoom tile needs several hundred KB and would
+ *          find no room after it.
  *
  * @return True when the scratch is ready.
  */
-bool Maps::ensureMvtScratch()
+bool Maps::PmtilesSource::ensurePmtilesScratch()
 {
-    if (!mvtTileBuffer)
+    if (!pmtilesTileBuffer)
     {
-        size_t tileBytes = mvtInitialTileBytes();
-        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
-        if (!mvtTileBuffer && tileBytes > MVT_TILE_FLOOR_BYTES)
+        size_t tileBytes = pmtilesInitialTileBytes();
+        pmtilesTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+        if (!pmtilesTileBuffer && tileBytes > PMTILES_TILE_FLOOR_BYTES)
         {
-            tileBytes = MVT_TILE_FLOOR_BYTES;
-            mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
+            tileBytes = PMTILES_TILE_FLOOR_BYTES;
+            pmtilesTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(tileBytes, MALLOC_CAP_SPIRAM));
         }
-        if (!mvtTileBuffer)
+        if (!pmtilesTileBuffer)
         {
-            ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u, internal free %u, internal largest %u",
+            ESP_LOGE(TAG, "no memory for the PMTiles tile buffer (%u B): psram free %u, psram largest %u, internal free %u, internal largest %u",
                      (unsigned)tileBytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             return false;
         }
-        mvtTileBufferSize = tileBytes;
+        pmtilesTileBufferSize = tileBytes;
     }
 
     return true;
@@ -660,45 +683,41 @@ bool Maps::ensureMvtScratch()
 /**
  * @brief Grow the inflated-tile scratch to hold a tile of a known size.
  *
- * @details The size comes from the archive, so the buffer is sized before the
- *          tile is inflated instead of inflating into a buffer known to be too
- *          small and reading the same tile again. The request is clamped to the
- *          scratch ceiling and to the largest free PSRAM block; when the new
- *          block leaves no room, the previous size is taken back so the next
- *          tile is not lost.
+ * @details The size is clamped to the scratch ceiling and to the largest free block. If the new buffer does not fit,
+ *          the previous size is taken back.
  *
  * @param bytes Inflated size of the tile about to be read.
  */
-void Maps::growMvtScratch(size_t bytes)
+void Maps::PmtilesSource::growPmtilesScratch(size_t bytes)
 {
-    if (mvtTileBuffer && mvtTileBufferSize >= bytes)
+    if (pmtilesTileBuffer && pmtilesTileBufferSize >= bytes)
         return;
 
-    const size_t previous = mvtTileBufferSize;
-    size_t target = (bytes > MVT_TILE_BYTES) ? MVT_TILE_BYTES : bytes;
-    heap_caps_free(mvtTileBuffer);
-    mvtTileBuffer = nullptr;
-    mvtTileBufferSize = 0;
+    const size_t previous = pmtilesTileBufferSize;
+    size_t target = (bytes > PMTILES_TILE_BYTES) ? PMTILES_TILE_BYTES : bytes;
+    heap_caps_free(pmtilesTileBuffer);
+    pmtilesTileBuffer = nullptr;
+    pmtilesTileBufferSize = 0;
 
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
     if (largest < target)
         target = largest;
     if (target > previous)
     {
-        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
-        if (mvtTileBuffer)
-            mvtTileBufferSize = target;
+        pmtilesTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(target, MALLOC_CAP_SPIRAM));
+        if (pmtilesTileBuffer)
+            pmtilesTileBufferSize = target;
     }
 
-    if (!mvtTileBuffer)
+    if (!pmtilesTileBuffer)
     {
-        mvtTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(previous, MALLOC_CAP_SPIRAM));
-        if (mvtTileBuffer)
-            mvtTileBufferSize = previous;
+        pmtilesTileBuffer = static_cast<uint8_t*>(heap_caps_malloc(previous, MALLOC_CAP_SPIRAM));
+        if (pmtilesTileBuffer)
+            pmtilesTileBufferSize = previous;
     }
 
-    if (!mvtTileBuffer)
-        ESP_LOGE(TAG, "no memory for the MVT tile buffer (%u B): psram free %u, psram largest %u",
+    if (!pmtilesTileBuffer)
+        ESP_LOGE(TAG, "no memory for the PMTiles tile buffer (%u B): psram free %u, psram largest %u",
                  (unsigned)bytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 }
@@ -706,21 +725,19 @@ void Maps::growMvtScratch(size_t bytes)
 /**
  * @brief Allocate the first arena block and, below 512 KB, take the second one ahead of time.
  *
- * @details Called once the tile is inflated, so the arena only keeps what the
- *          scratch and the compressed tile left over. A 512 KB block holds the
- *          densest measured tile, so the second one is left to the decoder;
- *          smaller blocks keep the eager reserve against fragmentation.
+ * @details Called with the tile already inflated, so it takes only what is left. A 512 KB block holds the densest tile
+ *          measured; smaller ones reserve the second ahead, against fragmentation.
  *
  * @return True when the first block is ready.
  */
-bool Maps::ensureMvtArena()
+bool Maps::PmtilesSource::ensurePmtilesArena()
 {
-    if (!mvtArena)
+    if (!pmtilesArena)
     {
-        if (!takeMvtArenaBlock())
+        if (!takePmtilesArenaBlock())
         {
             ESP_LOGE(TAG, "no memory for the feature arena (%u B block): psram free %u, psram largest %u, internal free %u, internal largest %u",
-                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)pmtilesArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -728,9 +745,9 @@ bool Maps::ensureMvtArena()
         }
         // A 512 KB block holds the densest measured tile; the decoder asks for the next one.
         // S3: re-measure its per-tile peak before extending this to 128/256 KB blocks.
-        if (mvtArenaSize < MVT_ARENA_EAGER_BELOW_BYTES && !reserveMvtArenaBlock())
+        if (pmtilesArenaSize < PMTILES_ARENA_EAGER_BELOW_BYTES && !reservePmtilesArenaBlock())
             ESP_LOGW(TAG, "no second arena block (%u B): psram free %u, psram largest %u",
-                     (unsigned)mvtArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)pmtilesArenaBlockBytes(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
     }
 
@@ -742,18 +759,18 @@ bool Maps::ensureMvtArena()
  *
  * @return True when the block was allocated; false when PSRAM has no room left.
  */
-bool Maps::reserveMvtArenaBlock()
+bool Maps::PmtilesSource::reservePmtilesArenaBlock()
 {
-    if (mvtBlockCount >= MVT_ARENA_BLOCK_COUNT)
+    if (pmtilesBlockCount >= PMTILES_ARENA_BLOCK_COUNT)
         return false;
 
-    const size_t blockBytes = mvtArenaBlockBytes();
+    const size_t blockBytes = pmtilesArenaBlockBytes();
     size_t bytes = blockBytes;
     uint8_t* block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
     if (!block)
     {
         const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-        if (largest >= MVT_ARENA_MIN_BLOCK_BYTES && largest < blockBytes)
+        if (largest >= PMTILES_ARENA_MIN_BLOCK_BYTES && largest < blockBytes)
         {
             // A full block no longer fits, but the leftover hole still holds part
             // of the tile: a smaller last block decodes that part instead of
@@ -762,16 +779,16 @@ bool Maps::reserveMvtArenaBlock()
             block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
             if (!block)
             {
-                bytes = MVT_ARENA_MIN_BLOCK_BYTES;
+                bytes = PMTILES_ARENA_MIN_BLOCK_BYTES;
                 block = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
             }
         }
     }
     if (!block)
         return false;
-    mvtBlocks[mvtBlockCount] = block;
-    mvtBlockBytes[mvtBlockCount] = bytes;
-    mvtBlockCount++;
+    pmtilesBlocks[pmtilesBlockCount] = block;
+    pmtilesBlockBytes[pmtilesBlockCount] = bytes;
+    pmtilesBlockCount++;
     return true;
 }
 
@@ -780,32 +797,32 @@ bool Maps::reserveMvtArenaBlock()
  *
  * @return True when a block was taken; false when all blocks are already in use.
  */
-bool Maps::takeMvtArenaBlock()
+bool Maps::PmtilesSource::takePmtilesArenaBlock()
 {
-    if (mvtBlockIndex >= MVT_ARENA_BLOCK_COUNT)
+    if (pmtilesBlockIndex >= PMTILES_ARENA_BLOCK_COUNT)
         return false;
 
-    if (mvtBlockIndex >= mvtBlockCount && !reserveMvtArenaBlock())
+    if (pmtilesBlockIndex >= pmtilesBlockCount && !reservePmtilesArenaBlock())
         return false;
 
-    mvtArena = mvtBlocks[mvtBlockIndex];
-    mvtArenaSize = mvtBlockBytes[mvtBlockIndex];
-    mvtBlockIndex++;
-    mvtArenaUsed = 0;
+    pmtilesArena = pmtilesBlocks[pmtilesBlockIndex];
+    pmtilesArenaSize = pmtilesBlockBytes[pmtilesBlockIndex];
+    pmtilesBlockIndex++;
+    pmtilesArenaUsed = 0;
     return true;
 }
 
 /**
- * @brief Point the decoder back at the first block of the pass.
+ * @brief Points the decoder back at the first arena block, once the features are forgotten.
  */
-void Maps::resetMvtArena()
+void Maps::PmtilesSource::resetFeatures()
 {
-    mvtBlockIndex = 0;
-    mvtArena = nullptr;
-    mvtArenaSize = 0;
-    mvtArenaUsed = 0;
-    if (mvtBlockCount > 0)
-        takeMvtArenaBlock();
+    pmtilesBlockIndex = 0;
+    pmtilesArena = nullptr;
+    pmtilesArenaSize = 0;
+    pmtilesArenaUsed = 0;
+    if (pmtilesBlockCount > 0)
+        takePmtilesArenaBlock();
 }
 
 /**
@@ -818,140 +835,141 @@ void Maps::resetMvtArena()
  * @param dy        Rows the grid origin moved.
  * @param keepCells Cells to keep, as bits of the new grid.
  */
-void Maps::shiftMvtCells(int32_t dx, int32_t dy, uint32_t keepCells)
+void Maps::PmtilesSource::shiftCells(int32_t dx, int32_t dy, uint32_t keepCells)
 {
     const int16_t shiftX = (int16_t)(dx * mapTileSize);
     const int16_t shiftY = (int16_t)(dy * mapTileSize);
-    resetMvtArena();
+    resetFeatures();
 
     size_t kept = 0;
-    for (size_t i = 0; i < featurePool.size(); i++)
+    for (size_t i = 0; i < maps.featurePool.size(); i++)
     {
-        FeatureRef feat = featurePool[i];
+        FeatureRef feat = maps.featurePool[i];
         const int32_t cellX = feat.tileOffsetX / mapTileSize - dx;
         const int32_t cellY = feat.tileOffsetY / mapTileSize - dy;
-        if (cellX < 0 || cellY < 0 || cellX >= tilesGrid || cellY >= tilesGrid)
+        if (cellX < 0 || cellY < 0 || cellX >= maps.tilesGrid || cellY >= maps.tilesGrid)
             continue;
-        if ((keepCells & (1u << (cellY * tilesGrid + cellX))) == 0)
+        if ((keepCells & (1u << (cellY * maps.tilesGrid + cellX))) == 0)
             continue;
 
         bool fits = true;
-        while (fits && mvtArenaUsed + feat.payloadSize > mvtArenaSize)
-            fits = takeMvtArenaBlock();
+        while (fits && pmtilesArenaUsed + feat.payloadSize > pmtilesArenaSize)
+            fits = takePmtilesArenaBlock();
         if (!fits)
             continue;
 
-        uint8_t* dest = mvtArena + mvtArenaUsed;
+        uint8_t* dest = pmtilesArena + pmtilesArenaUsed;
         memmove(dest, feat.ptr, feat.payloadSize);
-        mvtArenaUsed += feat.payloadSize;
+        pmtilesArenaUsed += feat.payloadSize;
         feat.ptr = dest;
         feat.tileOffsetX = (int16_t)(feat.tileOffsetX - shiftX);
         feat.tileOffsetY = (int16_t)(feat.tileOffsetY - shiftY);
-        featurePool[kept] = feat;
+        maps.featurePool[kept] = feat;
         kept++;
     }
-    featurePool.resize(kept);
+    maps.featurePool.resize(kept);
 
     // MVT emits no casing, so priority and kind rebuild each layer in its old order.
-    clearLayers();
+    maps.clearLayers();
     for (size_t i = 0; i < kept; i++)
     {
-        const FeatureRef& feat = featurePool[i];
-        if (feat.geomType == NavGeomType::Text)
-            layersText[feat.priority].push_back((uint16_t)i);
+        const FeatureRef& feat = maps.featurePool[i];
+        if (feat.geomType == VectorGeomType::Text)
+            maps.layersText[feat.priority].push_back((uint16_t)i);
         else
-            layers[feat.priority].push_back((uint16_t)i);
+            maps.layers[feat.priority].push_back((uint16_t)i);
     }
 }
 
 /**
- * @brief Release the MVT working buffers at the end of a pass.
+ * @brief Frees the PMTiles working buffers of a closed pass, or of a route search.
  *
- * @param keepArena Keeps the arena blocks and their cursor, which the 3D layers still point into.
+ * @param keepCells Keeps the arena blocks and their cursor, which the 3D cells of the next frame still point
+ *                  into; without it the feature lists of the pass go too.
  */
-void Maps::releaseMvtMemory(bool keepArena)
+void Maps::PmtilesSource::releaseMemory(bool keepCells)
 {
     // Blocks are only taken as the pass needs them, so the peak is the last one.
-    if (mvtBlockCount > 0 && mvtBlockIndex > 0)
+    if (pmtilesBlockCount > 0 && pmtilesBlockIndex > 0)
     {
-        size_t used = mvtArenaUsed;
+        size_t used = pmtilesArenaUsed;
         size_t total = 0;
-        for (uint8_t block = 0; block < mvtBlockCount; block++)
+        for (uint8_t block = 0; block < pmtilesBlockCount; block++)
         {
-            total += mvtBlockBytes[block];
-            if (block + 1 < mvtBlockIndex)
-                used += mvtBlockBytes[block];
+            total += pmtilesBlockBytes[block];
+            if (block + 1 < pmtilesBlockIndex)
+                used += pmtilesBlockBytes[block];
         }
         ESP_LOGI(TAG, "arena peak %u of %u B in %u blocks", (unsigned)used,
-                 (unsigned)total, (unsigned)mvtBlockCount);
+                 (unsigned)total, (unsigned)pmtilesBlockCount);
     }
 
-    if (!keepArena)
+    if (!keepCells)
     {
-        for (uint8_t block = 0; block < MVT_ARENA_BLOCK_COUNT; block++)
+        for (uint8_t block = 0; block < PMTILES_ARENA_BLOCK_COUNT; block++)
         {
-            if (mvtBlocks[block])
-                heap_caps_free(mvtBlocks[block]);
-            mvtBlocks[block] = nullptr;
-            mvtBlockBytes[block] = 0;
+            if (pmtilesBlocks[block])
+                heap_caps_free(pmtilesBlocks[block]);
+            pmtilesBlocks[block] = nullptr;
+            pmtilesBlockBytes[block] = 0;
         }
-        mvtBlockCount = 0;
-        mvtBlockIndex = 0;
-        mvtArena = nullptr;
-        mvtArenaSize = 0;
-        mvtArenaUsed = 0;
+        pmtilesBlockCount = 0;
+        pmtilesBlockIndex = 0;
+        pmtilesArena = nullptr;
+        pmtilesArenaSize = 0;
+        pmtilesArenaUsed = 0;
     }
 
     // First the reader: it may still be inflating into the tile buffer.
     PmtilesReader::releaseBuffers();
 
-    if (mvtTileBuffer)
-        heap_caps_free(mvtTileBuffer);
-    mvtTileBuffer = nullptr;
-    mvtTileBufferSize = 0;
+    if (pmtilesTileBuffer)
+        heap_caps_free(pmtilesTileBuffer);
+    pmtilesTileBuffer = nullptr;
+    pmtilesTileBufferSize = 0;
+
+    if (!keepCells)
+        maps.clearFeatures();
 }
 
 /**
- * @brief Release the MVT working buffers and the feature lists of the pass.
+ * @brief Writes how much of the arena is taken, after the engine failed to allocate.
  */
-void Maps::releaseMvtBuffers()
+void Maps::PmtilesSource::logMemory()
 {
-    releaseMvtMemory();
-    clearFeatures();
+    ESP_LOGE(TAG, "arena %u of %u B in %u blocks", (unsigned)pmtilesArenaUsed, (unsigned)pmtilesArenaSize,
+             (unsigned)pmtilesBlockCount);
 }
 
 /**
- * @brief Decode one MVT tile into the feature pool, in the NAV1 payload shape.
+ * @brief Decode one MVT tile into the feature pool, in the payload shape of the custom vector map.
  *
- * @details Layers are walked twice: the first pass collects the name, keys,
- *          values and extent, which the protobuf encoding places after the
- *          features; the second pass decodes each feature. Geometry is
- *          re-encoded as delta plus zigzag varints and a trailing ring table, so
- *          the existing renderer works untouched. Attributes are dropped except
- *          the class used by the style table and the name used by labels. A
- *          polygon keeps all its rings in one feature, holes included, while a
- *          line is emitted as one feature per part: a border arrives split where
- *          it meets a tile edge or the coast, and the parts are strokes of the
- *          same line, not a tail to throw away.
+ * @details Each layer is walked twice, because its keys and values come after its features. A polygon keeps its rings
+ *          in one feature; each part of a line is a feature of its own.
  *
  * @param data     Inflated tile.
  * @param dataSize Inflated size.
  * @param screenX  Tile origin on the sprite, horizontal.
  * @param screenY  Tile origin on the sprite, vertical.
  * @param zoom     Zoom level.
+ * @param clipW    Unused: a MVT tile is cut at its own edge.
+ * @param clipH    Unused: a MVT tile is cut at its own edge.
  */
-void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom)
+void Maps::PmtilesSource::decodeTile(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY,
+                                     uint8_t zoom, int16_t clipW, int16_t clipH)
 {
-    if (!data || dataSize == 0)
-        return;
-
-    if (!ensureMvtBuffers())
-        return;
-
-    if (mvtPoints.empty())
+    (void)clipW;
+    (void)clipH;
+    if (!data || dataSize == 0 || !ensurePmtilesBuffers())
     {
-        mvtPoints.resize(MVT_MAX_POINTS);
-        mvtRingEnds.reserve(MVT_MAX_POINTS / 4);
+        PmtilesReader::startInflateAhead(pmtilesTileBuffer, pmtilesTileBufferSize);
+        return;
+    }
+
+    if (pmtilesPoints.empty())
+    {
+        pmtilesPoints.resize(PMTILES_MAX_POINTS);
+        pmtilesRingEnds.reserve(PMTILES_MAX_POINTS / 4);
     }
 
     bool arenaExhausted = false;
@@ -982,11 +1000,11 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
 
                 const char* layerName = nullptr;
                 size_t layerNameLength = 0;
-                const uint8_t** keySlices = mvtKeySlices;
-                size_t* keyLengths = mvtKeyLengths;
+                const uint8_t** keySlices = pmtilesKeySlices;
+                size_t* keyLengths = pmtilesKeyLengths;
                 uint16_t keyCount = 0;
-                const uint8_t** valueSlices = mvtValueSlices;
-                size_t* valueLengths = mvtValueLengths;
+                const uint8_t** valueSlices = pmtilesValueSlices;
+                size_t* valueLengths = pmtilesValueLengths;
                 uint16_t valueCount = 0;
                 uint32_t extent = 4096;
 
@@ -1039,15 +1057,15 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                         break;
                 }
 
-                MvtStyleRule defaultRule = {};
+                PmtilesStyleRule defaultRule = {};
                 bool layerHasText = false;
                 const bool layerKnown = (layerName != nullptr) &&
                                         layerHasRules(layerName, layerNameLength, defaultRule, layerHasText);
                 if (layerKnown)
                 {
-                    memset(mvtValueRule, MVT_RULE_UNSET, sizeof(mvtValueRule));
+                    memset(pmtilesValueRule, PMTILES_RULE_UNSET, sizeof(pmtilesValueRule));
                     for (uint16_t i = 0; i < keyCount; i++)
-                        mvtKeyUses[i] = classifyKey(reinterpret_cast<const char*>(keySlices[i]), keyLengths[i], layerHasText);
+                        pmtilesKeyUses[i] = classifyKey(reinterpret_cast<const char*>(keySlices[i]), keyLengths[i], layerHasText);
                 }
                 // The basemap encodes every layer at extent 4096, where scaling a
                 // coordinate to the tile is the identity and the division costs a
@@ -1118,7 +1136,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     break;
                             }
 
-                            MvtStyleRule rule = defaultRule;
+                            PmtilesStyleRule rule = defaultRule;
                             const char* textPointer = nullptr;
                             size_t textLength = 0;
                             uint8_t textMinZoom = 0xFF;
@@ -1137,13 +1155,13 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         break;
                                     if (keyIndex >= keyCount || valueIndex >= valueCount)
                                         continue;
-                                    const MvtKeyUse keyUse = mvtKeyUses[keyIndex];
-                                    if (keyUse == MvtKeyUse::None)
+                                    const PmtilesKeyUse keyUse = pmtilesKeyUses[keyIndex];
+                                    if (keyUse == PmtilesKeyUse::None)
                                         continue;
-                                    if (keyUse == MvtKeyUse::Class && mvtValueRule[valueIndex] != MVT_RULE_UNSET)
+                                    if (keyUse == PmtilesKeyUse::Class && pmtilesValueRule[valueIndex] != PMTILES_RULE_UNSET)
                                     {
-                                        if (mvtValueRule[valueIndex] != MVT_RULE_NONE)
-                                            rule = MVT_STYLE[mvtValueRule[valueIndex]];
+                                        if (pmtilesValueRule[valueIndex] != PMTILES_RULE_NONE)
+                                            rule = PMTILES_STYLE[pmtilesValueRule[valueIndex]];
                                         continue;
                                     }
 
@@ -1161,7 +1179,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     // be read before the string-only path below drops it. It lets a
                                     // capital show at z6 without labelling every village, and it never
                                     // pulls a label later than the class rule does.
-                                    if (keyUse == MvtKeyUse::MinZoom)
+                                    if (keyUse == PmtilesKeyUse::MinZoom)
                                     {
                                         if (valueWire != 0 || valueField < 4 || valueField > 6)
                                             continue;
@@ -1184,12 +1202,12 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     if (stringLength > (uint64_t)(valueEnd - stringCursor))
                                         continue;
 
-                                    if (keyUse == MvtKeyUse::Detail)
+                                    if (keyUse == PmtilesKeyUse::Detail)
                                     {
                                         hidden = isHiddenDetail(reinterpret_cast<const char*>(stringCursor), (size_t)stringLength);
                                         continue;
                                     }
-                                    if (keyUse == MvtKeyUse::Name)
+                                    if (keyUse == PmtilesKeyUse::Name)
                                     {
                                         textPointer = reinterpret_cast<const char*>(stringCursor);
                                         textLength = (size_t)stringLength;
@@ -1199,23 +1217,23 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     const int16_t found = findStyleIndex(layerName, layerNameLength,
                                                                         reinterpret_cast<const char*>(stringCursor),
                                                                         (size_t)stringLength);
-                                    mvtValueRule[valueIndex] = (found < 0) ? MVT_RULE_NONE : (uint8_t)found;
+                                    pmtilesValueRule[valueIndex] = (found < 0) ? PMTILES_RULE_NONE : (uint8_t)found;
                                     if (found >= 0)
-                                        rule = MVT_STYLE[found];
+                                        rule = PMTILES_STYLE[found];
                                 }
                             }
 
                             uint8_t effectiveMinZoom = rule.minZoom;
-                            if (rule.kind == MvtKind::Text && textMinZoom < effectiveMinZoom)
+                            if (rule.kind == PmtilesKind::Text && textMinZoom < effectiveMinZoom)
                                 effectiveMinZoom = textMinZoom;
-                            if (hidden || rule.layer == nullptr || zoom < effectiveMinZoom || rule.kind == MvtKind::None)
+                            if (hidden || rule.layer == nullptr || zoom < effectiveMinZoom || rule.kind == PmtilesKind::None)
                             {
                                 styleDropped++;
                                 featureCursor += length2;
                                 continue;
                             }
 
-                            if (rule.kind == MvtKind::Text)
+                            if (rule.kind == PmtilesKind::Text)
                             {
                                 if (textPointer == nullptr || textLength == 0 || geometry == nullptr)
                                 {
@@ -1240,21 +1258,21 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     featureCursor += length2;
                                     continue;
                                 }
-                                cursorX += VectMapReader::decodeZigZag((int32_t)deltaX);
-                                cursorY += VectMapReader::decodeZigZag((int32_t)deltaY);
+                                cursorX += decodeZigZag((int32_t)deltaX);
+                                cursorY += decodeZigZag((int32_t)deltaY);
 
                                 size_t textSize = textLength;
                                 if (textSize > 127)
                                     textSize = 127;
                                 const size_t payloadSize = 5 + textSize;
-                                if (mvtArenaUsed + payloadSize > mvtArenaSize && !takeMvtArenaBlock())
+                                if (pmtilesArenaUsed + payloadSize > pmtilesArenaSize && !takePmtilesArenaBlock())
                                 {
                                     arenaExhausted = true;
                                     featureCursor += length2;
                                     continue;
                                 }
-                                uint8_t* payload = mvtArena + mvtArenaUsed;
-                                mvtArenaUsed += payloadSize;
+                                uint8_t* payload = pmtilesArena + pmtilesArenaUsed;
+                                pmtilesArenaUsed += payloadSize;
 
                                 const int16_t px = (int16_t)(nativeExtent ? cursorX : (int32_t)((int64_t)cursorX * 4096 / (int64_t)extent));
                                 const int16_t py = (int16_t)(nativeExtent ? cursorY : (int32_t)((int64_t)cursorY * 4096 / (int64_t)extent));
@@ -1263,13 +1281,13 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 payload[4] = (uint8_t)textSize;
                                 memcpy(payload + 5, textPointer, textSize);
 
-                                if (featurePool.size() < MAX_FEATURE_POOL_SIZE)
+                                if (maps.featurePool.size() < MAX_FEATURE_POOL_SIZE)
                                 {
-                                    const uint16_t poolIndex = (uint16_t)featurePool.size();
-                                    featurePool.push_back({payload, NavGeomType::Text, (uint16_t)payloadSize, 1,
-                                                           screenX, screenY, rule.color, rule.width, false,
-                                                           0, 0, 0, 0, rule.priority});
-                                    layersText[rule.priority].push_back(poolIndex);
+                                    const uint16_t poolIndex = (uint16_t)maps.featurePool.size();
+                                    maps.featurePool.push_back({payload, VectorGeomType::Text, (uint16_t)payloadSize, 1,
+                                                                screenX, screenY, rule.color, rule.width, false,
+                                                                0, 0, 0, 0, rule.priority});
+                                    maps.layersText[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }
                                 else
@@ -1285,12 +1303,12 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 continue;
                             }
 
-                            const NavGeomType navType = (geomType == 3) ? NavGeomType::Polygon : NavGeomType::LineString;
-                            const bool isPolygon = (navType == NavGeomType::Polygon);
+                            const VectorGeomType vectorType = (geomType == 3) ? VectorGeomType::Polygon : VectorGeomType::LineString;
+                            const bool isPolygon = (vectorType == VectorGeomType::Polygon);
                             bool emittedAny = false;
-                            MvtPath path;
+                            PmtilesPath path;
 
-                            mvtRingEnds.clear();
+                            pmtilesRingEnds.clear();
 
                             // Writes one feature from a slice of the decoded points.
                             // A polygon comes with its ring table; a line comes with none
@@ -1304,14 +1322,14 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 // front is what keeps a feature from being written half way;
                                 // when the block has no room left, the next one takes it.
                                 const size_t payloadNeed = (size_t)sliceCount * 11 + 4 + (size_t)ringCount * 2;
-                                if (mvtArenaUsed + payloadNeed > mvtArenaSize)
-                                    takeMvtArenaBlock();
+                                if (pmtilesArenaUsed + payloadNeed > pmtilesArenaSize)
+                                    takePmtilesArenaBlock();
 
-                                uint8_t* payload = mvtArena + mvtArenaUsed;
-                                uint8_t* payloadEnd = mvtArena + mvtArenaSize;
+                                uint8_t* payload = pmtilesArena + pmtilesArenaUsed;
+                                uint8_t* payloadEnd = pmtilesArena + pmtilesArenaSize;
                                 uint8_t* write = payload;
                                 uint8_t box[4] = {};
-                                bool writeOk = writeMvtPoints(write, payloadEnd, sliceStart, sliceCount, box);
+                                bool writeOk = writePmtilesPoints(write, payloadEnd, sliceStart, sliceCount, box);
 
                                 if (writeOk && ringCount > 0)
                                 {
@@ -1324,8 +1342,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                         write += 2;
                                         for (uint16_t r = 0; r < ringCount; r++)
                                         {
-                                            write[0] = (uint8_t)(mvtRingEnds[r] & 0xFF);
-                                            write[1] = (uint8_t)(mvtRingEnds[r] >> 8);
+                                            write[0] = (uint8_t)(pmtilesRingEnds[r] & 0xFF);
+                                            write[1] = (uint8_t)(pmtilesRingEnds[r] >> 8);
                                             write += 2;
                                         }
                                     }
@@ -1335,16 +1353,16 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                     return false;
 
                                 const uint16_t payloadSize = (uint16_t)(write - payload);
-                                mvtArenaUsed += payloadSize;
+                                pmtilesArenaUsed += payloadSize;
 
-                                if (featurePool.size() < MAX_FEATURE_POOL_SIZE)
+                                if (maps.featurePool.size() < MAX_FEATURE_POOL_SIZE)
                                 {
-                                    const uint16_t poolIndex = (uint16_t)featurePool.size();
-                                    featurePool.push_back({payload, navType, payloadSize, sliceCount,
-                                                           screenX, screenY, rule.color, rule.width, false,
-                                                           box[0], box[1], box[2], box[3],
-                                                           rule.priority});
-                                    layers[rule.priority].push_back(poolIndex);
+                                    const uint16_t poolIndex = (uint16_t)maps.featurePool.size();
+                                    maps.featurePool.push_back({payload, vectorType, payloadSize, sliceCount,
+                                                                screenX, screenY, rule.color, rule.width, false,
+                                                                box[0], box[1], box[2], box[3],
+                                                                rule.priority});
+                                    maps.layers[rule.priority].push_back(poolIndex);
                                     featuresAdded++;
                                 }
                                 else
@@ -1360,9 +1378,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 const uint16_t sliceCount = (uint16_t)path.pointCount;
                                 if (sliceCount < 3)
                                     return true;
-                                if (mvtRingEnds.empty() || mvtRingEnds.back() != sliceCount)
-                                    mvtRingEnds.push_back(sliceCount);
-                                if (!emitSlice(0, sliceCount, (uint16_t)mvtRingEnds.size()))
+                                if (pmtilesRingEnds.empty() || pmtilesRingEnds.back() != sliceCount)
+                                    pmtilesRingEnds.push_back(sliceCount);
+                                if (!emitSlice(0, sliceCount, (uint16_t)pmtilesRingEnds.size()))
                                     return false;
                                 emittedAny = true;
                                 return true;
@@ -1377,8 +1395,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 for (uint16_t i = firstPoint; i < ringEnd; i++)
                                 {
                                     const uint16_t next = (i + 1 == ringEnd) ? firstPoint : (uint16_t)(i + 1);
-                                    twiceArea += (int64_t)mvtPoints[i].x * mvtPoints[next].y -
-                                                 (int64_t)mvtPoints[next].x * mvtPoints[i].y;
+                                    twiceArea += (int64_t)pmtilesPoints[i].x * pmtilesPoints[next].y -
+                                                 (int64_t)pmtilesPoints[next].x * pmtilesPoints[i].y;
                                 }
                                 return twiceArea > 0;
                             };
@@ -1388,7 +1406,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             auto splitBeforeRing = [&](uint16_t firstPoint) -> bool
                             {
                                 uint16_t ringCount = 0;
-                                while (ringCount < (uint16_t)mvtRingEnds.size() && mvtRingEnds[ringCount] <= firstPoint)
+                                while (ringCount < (uint16_t)pmtilesRingEnds.size() && pmtilesRingEnds[ringCount] <= firstPoint)
                                     ringCount++;
                                 if (ringCount == 0)
                                     return true;
@@ -1397,9 +1415,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 emittedAny = true;
                                 const uint16_t moved = (uint16_t)(path.pointCount - firstPoint);
                                 for (uint16_t i = 0; i < moved; i++)
-                                    mvtPoints[i] = mvtPoints[firstPoint + i];
+                                    pmtilesPoints[i] = pmtilesPoints[firstPoint + i];
                                 path.pointCount = moved;
-                                mvtRingEnds.assign(1, moved);
+                                pmtilesRingEnds.assign(1, moved);
                                 return true;
                             };
 
@@ -1421,9 +1439,9 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 if (commandId == 7)
                                 {
                                     if (isPolygon && path.pointCount > 0 &&
-                                        (mvtRingEnds.empty() || mvtRingEnds.back() != (uint16_t)path.pointCount))
-                                        mvtRingEnds.push_back((uint16_t)path.pointCount);
-                                    if (isPolygon && ringStart >= MVT_MAX_POINTS / 2 && ringIsExterior(ringStart))
+                                        (pmtilesRingEnds.empty() || pmtilesRingEnds.back() != (uint16_t)path.pointCount))
+                                        pmtilesRingEnds.push_back((uint16_t)path.pointCount);
+                                    if (isPolygon && ringStart >= PMTILES_MAX_POINTS / 2 && ringIsExterior(ringStart))
                                     {
                                         sliceOk = splitBeforeRing(ringStart);
                                         if (!sliceOk)
@@ -1445,8 +1463,8 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                                 // feature here kept only the first part, which at z6 and
                                 // z7 is a handful of pixels of a border that is 12 parts.
                                 if (commandId == 1 && !isPolygon && path.pointCount > 0)
-                                    mvtRingEnds.push_back((uint16_t)path.pointCount);
-                                if (!readMvtPoints(geom, geomEnd, commandCount, extent, path))
+                                    pmtilesRingEnds.push_back((uint16_t)path.pointCount);
+                                if (!readPmtilesPoints(geom, geomEnd, commandCount, extent, path))
                                 {
                                     geometryOk = false;
                                     break;
@@ -1486,16 +1504,16 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
                             }
                             if (path.truncated)
                                 truncatedCount++;
-                            if (mvtRingEnds.empty() || mvtRingEnds.back() != coordCount)
-                                mvtRingEnds.push_back(coordCount);
+                            if (pmtilesRingEnds.empty() || pmtilesRingEnds.back() != coordCount)
+                                pmtilesRingEnds.push_back(coordCount);
 
                             // One feature per part: a border that arrives split into
                             // twelve parts is a line drawn in twelve strokes, not the
                             // first of them and nothing else.
                             uint16_t sliceStart = 0;
-                            for (uint16_t r = 0; r < (uint16_t)mvtRingEnds.size() && sliceOk; r++)
+                            for (uint16_t r = 0; r < (uint16_t)pmtilesRingEnds.size() && sliceOk; r++)
                             {
-                                const uint16_t sliceEnd = mvtRingEnds[r];
+                                const uint16_t sliceEnd = pmtilesRingEnds[r];
                                 const uint16_t sliceCount = (uint16_t)(sliceEnd - sliceStart);
                                 if (sliceCount >= 2)
                                     sliceOk = emitSlice(sliceStart, sliceCount, 0);
@@ -1542,7 +1560,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
 
     if (arenaExhausted)
         ESP_LOGW(TAG, "feature arena exhausted (%u of %u B used), features dropped",
-                 (unsigned)mvtArenaUsed, (unsigned)mvtArenaSize);
+                 (unsigned)pmtilesArenaUsed, (unsigned)pmtilesArenaSize);
 
     // A tile that draws nothing, loses features or truncates a ring explains a
     // hole in the viewport, so it is worth one line per offending tile.
@@ -1550,4 +1568,7 @@ void Maps::decodeVectorFeaturesMvt(const uint8_t* data, size_t dataSize, int16_t
         ESP_LOGW(TAG, "z%u tile at %d,%d: %u features | dropped style %u geom %u pool %u | truncated %u",
                  (unsigned)zoom, screenX, screenY, featuresAdded, styleDropped, geomDropped,
                  poolDropped, truncatedCount);
+
+    // The arena holds all the paint needs, so the tile buffer takes the next tile.
+    PmtilesReader::startInflateAhead(pmtilesTileBuffer, pmtilesTileBufferSize);
 }

@@ -15,7 +15,7 @@
 
 static const char* TAG = "VECTMAPREADER";
 
-PackSlots<VectMapReader::Pack, NAV_PACK_SLOTS> VectMapReader::packs;
+PackSlots<VectMapReader::Pack, VECTOR_PACK_SLOTS> VectMapReader::packs;
 
 // RAM index cache: keeps sparse-index lookups (bitmap block + rank + entry)
 // off the SD card across viewport rows. Falls back to plain per-read lookups
@@ -63,7 +63,7 @@ static void invalidateIndexCache();
 static void allocateIndexCache()
 {
     freeIndexCache();
-    idxBlkMem   = static_cast<uint8_t*>(allocPsramFirst(IDX_CACHE_BLKS * NAV_RANK_STRIDE_BYTES));
+    idxBlkMem   = static_cast<uint8_t*>(allocPsramFirst(IDX_CACHE_BLKS * VECTOR_RANK_STRIDE_BYTES));
     idxBlkTag   = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
     idxRankMem  = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
     idxRankTag  = static_cast<uint32_t*>(allocPsramFirst(IDX_CACHE_BLKS * sizeof(uint32_t)));
@@ -200,9 +200,9 @@ bool VectMapReader::parsePackHeader(uint8_t zoom)
     }
 
     pack.bitmapBytes = ((uint64_t)pack.tilesWide * pack.tilesHigh + 7) / 8;
-    uint32_t rankCount = (pack.bitmapBytes + NAV_RANK_STRIDE_BYTES - 1) / NAV_RANK_STRIDE_BYTES;
+    uint32_t rankCount = (pack.bitmapBytes + VECTOR_RANK_STRIDE_BYTES - 1) / VECTOR_RANK_STRIDE_BYTES;
 
-    pack.indexBase   = NAV_PACK_HDR_SIZE + NAV_SPARSE_COUNT_SIZE;
+    pack.indexBase   = VECTOR_PACK_HDR_SIZE + VECTOR_SPARSE_COUNT_SIZE;
     pack.rankBase    = pack.indexBase + pack.bitmapBytes;
     pack.entriesBase = pack.rankBase + rankCount * sizeof(uint32_t);
     uint32_t paletteOff = pack.entriesBase + (uint64_t)indexCount * sizeof(IndexEntry);
@@ -224,15 +224,6 @@ bool VectMapReader::parsePackHeader(uint8_t zoom)
     pack.zoom = zoom;
     packs.touch();
     return true;
-}
-
-/**
- * @brief Closes every pack and frees the index cache.
- */
-void VectMapReader::closePack()
-{
-    packs.clearAll();
-    freeIndexCache();
 }
 
 /**
@@ -268,11 +259,11 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
     uint32_t blockIdx  = bitByte >> 6;
     uint32_t blockStart = blockIdx << 6;
 
-    uint8_t blockTmp[NAV_RANK_STRIDE_BYTES];
+    uint8_t blockTmp[VECTOR_RANK_STRIDE_BYTES];
     uint8_t* block = blockTmp;
     bool blkLoaded = false;
     uint8_t blkSlot = IDX_CACHE_BLKS;
-    uint32_t blockLen = NAV_RANK_STRIDE_BYTES;
+    uint32_t blockLen = VECTOR_RANK_STRIDE_BYTES;
     if (blockLen > pack.bitmapBytes - blockStart)
         blockLen = pack.bitmapBytes - blockStart;
 
@@ -283,7 +274,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
         {
             if (idxBlkTag[i] == blockIdx)
             {
-                block = idxBlkMem + i * NAV_RANK_STRIDE_BYTES;
+                block = idxBlkMem + i * VECTOR_RANK_STRIDE_BYTES;
                 blkLoaded = true;
                 blkHit = true;
             }
@@ -292,7 +283,7 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
         {
             blkSlot = idxBlkFresh;
             idxBlkFresh = (idxBlkFresh + 1) % IDX_CACHE_BLKS;
-            block = idxBlkMem + blkSlot * NAV_RANK_STRIDE_BYTES;
+            block = idxBlkMem + blkSlot * VECTOR_RANK_STRIDE_BYTES;
             idxBlkTag[blkSlot] = UINT32_MAX;
         }
     }

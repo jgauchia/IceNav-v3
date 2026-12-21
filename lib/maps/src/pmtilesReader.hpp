@@ -42,7 +42,6 @@ public:
     };
 
     static bool openPack(uint8_t zoom);
-    static void closePack();
     static bool isOpen();
     static bool findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length);
     static size_t inflatedSize(uint64_t offset, uint32_t length);
