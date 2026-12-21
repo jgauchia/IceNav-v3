@@ -777,10 +777,9 @@ void navTask(void *pvParameters)
                 }
 
                 // Queue a map render so the new route is drawn immediately.
-                // redrawTrack()/updateMap() only set render flags; triggerMapRedraw()
+                // updateMap() only sets render flags; triggerMapRedraw()
                 // is what wakes the GUI render pipeline (LV_EVENT_REFRESH sent later
                 // has no wired handler on mapTile).
-                mapView.redrawTrack();
                 mapView.updateMap();
                 triggerMapRedraw();
             }

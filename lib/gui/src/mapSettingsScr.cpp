@@ -367,7 +367,7 @@ void createMapSettingsScr()
     else
         lv_obj_remove_state(checkClimb, LV_STATE_CHECKED);
     lv_obj_add_event_cb(checkClimb, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
-    // 3D Map View (vector only)
+    // 3D Map View, hidden with a PNG map
     list3DMap = lv_list_add_button(mapSettingsOptions, NULL, "3D Navigation Map View");
     lv_obj_set_style_text_font(list3DMap, fontOptions, 0);
     lv_obj_remove_flag(list3DMap, LV_OBJ_FLAG_CLICKABLE);
@@ -378,7 +378,7 @@ void createMapSettingsScr()
         lv_obj_add_state(check3DMap, LV_STATE_CHECKED);
     else
         lv_obj_remove_state(check3DMap, LV_STATE_CHECKED);
-    if (!mapSet.vectorMap)
+    if (!mapView.has3D())
         lv_obj_add_flag(list3DMap, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(check3DMap, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
     // Back button
