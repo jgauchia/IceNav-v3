@@ -44,7 +44,7 @@ struct CellIndexEntry
     uint32_t node_offset;    // global index of first node (for cellForNode / nearestNode)
     uint16_t node_count;
     uint32_t data_offset;    // byte offset from start of data block: cell stores [nodes][edges] contiguously
-    uint16_t edge_count;
+    uint16_t edge_count;     // wraps above 65535: RouteReader works it out from data_offset
 };
 static_assert(sizeof(CellIndexEntry) == 20, "CellIndexEntry size mismatch");
 
