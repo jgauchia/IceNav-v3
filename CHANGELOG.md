@@ -44,6 +44,12 @@ routes and settings are kept.
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
 - **GPX tracks** written on a single line load all their points.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.
+- **Walking routes in dense cities**, such as Barcelona, could fail or start far from you, because part of the streets was not
+  read. Your `ROUTE.bin` files are still valid.
+- **Turn restrictions** are now followed on foot, by bike and by car. Almost all of them were ignored, so some routes change and
+  can be longer.
+- **Route memory**: a route only takes the PSRAM that is free, so longer ones fit on boards with 8 MB.
+- Routes no longer start or end on a stretch of street that is not connected to the rest.
 - **Climb profile**: the data of the previous track is cleared when the route changes.
 - **Track data** is protected while the screen, the navigation and the map use it at the same time.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.

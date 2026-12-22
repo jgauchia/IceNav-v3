@@ -20,7 +20,7 @@ Router router;
 /**
  * @brief Compute an A* route from source to destination coordinates.
  *
- * Loads the graph of the active profile when needed and preloads src↔dst bbox pages.
+ * Loads the graph of the active profile when needed.
  * Finds the nearest graph node to each coordinate, runs A*, and returns
  * the resulting TrackVector.
  *
@@ -62,9 +62,6 @@ RouterResult Router::route(float srcLat, float srcLon,
         ESP_LOGI(TAG_ROUTER, "graph loaded: %s", graphPath);
     }
 
-    loader.preloadPoint(srcLat, srcLon);
-    loader.preloadPoint(dstLat, dstLon);
-
     uint32_t srcNode = loader.nearestNode(srcLat, srcLon);
     uint32_t dstNode = loader.nearestNode(dstLat, dstLon);
 
@@ -73,7 +70,7 @@ RouterResult Router::route(float srcLat, float srcLon,
 
     if (srcNode == NODE_NONE || dstNode == NODE_NONE)
     {
-        ESP_LOGW(TAG_ROUTER, "No cached node near origin (%d) or destination (%d); route skipped",
+        ESP_LOGW(TAG_ROUTER, "No road near origin (%d) or destination (%d); route skipped",
                  (srcNode != NODE_NONE), (dstNode != NODE_NONE));
         return RouterResult::NO_PATH;
     }
