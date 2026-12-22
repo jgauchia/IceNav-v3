@@ -2,8 +2,8 @@
  * @file i2c_espidf.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Native ESP-IDF I2C master wrapper - Replaces Arduino Wire.h
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "i2c_espidf.hpp"

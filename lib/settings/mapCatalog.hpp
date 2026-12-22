@@ -2,7 +2,7 @@
  * @file mapCatalog.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Map types and zoom levels available on the SD card
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

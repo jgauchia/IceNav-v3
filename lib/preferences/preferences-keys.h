@@ -2,7 +2,7 @@
  * @file preferences-keys.h
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Keys and types of the stored preferences
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

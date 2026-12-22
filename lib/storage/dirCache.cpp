@@ -2,7 +2,7 @@
  * @file dirCache.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Cache of the SD directories for the files that are searched one after another
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

@@ -2,8 +2,8 @@
  * @file nmeaDebugScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - NMEA Debug screen (temporary diagnostic tile)
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "nmeaDebugScr.hpp"

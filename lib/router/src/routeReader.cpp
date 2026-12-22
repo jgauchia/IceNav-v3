@@ -2,8 +2,8 @@
  * @file routeReader.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  ROUTE.bin paged route reader with on-demand PSRAM cache and turn-restriction support
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "routeReader.hpp"

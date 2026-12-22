@@ -2,8 +2,8 @@
  * @file pmtilesReader.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  PMTiles reader for the optional MVT base map
- * @version 0.3.3
- * @date 2026-11
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once

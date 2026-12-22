@@ -2,8 +2,8 @@
  * @file webserver.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Web file server functions implementation
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "webserver.h"
@@ -429,7 +429,7 @@ static std::string processTemplate(const char* html)
     std::string result = std::string(html);
     SDCardInfo info = storage.getSDCardInfo();
 
-    std::string firmware = std::string(VERSION) + " - Rev: " + std::to_string(REVISION);
+    std::string firmware = "v" + std::string(VERSION);
 
     auto replaceAll = [](std::string& s, const std::string& from, const std::string& to)
     {

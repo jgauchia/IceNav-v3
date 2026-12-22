@@ -2,7 +2,7 @@
  * @file varint.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Varint readers shared by the map engine, its sources and the PMTiles reader
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

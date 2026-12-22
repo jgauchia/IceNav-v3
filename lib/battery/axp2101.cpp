@@ -2,8 +2,8 @@
  * @file axp2101.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  AXP2101 PMIC battery monitor definition and functions 
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "axp2101.hpp"

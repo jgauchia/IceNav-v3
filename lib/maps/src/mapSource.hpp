@@ -2,7 +2,7 @@
  * @file mapSource.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
  * @brief  The PNG, custom vector map and PMTiles sources of the map engine
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

@@ -2,8 +2,8 @@
  * @file vectMapReader.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  NAV tile reader for ESP32 - IceNav Navigation Tiles
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  *
  * NPK2 pack: MapHeader (23B) + sparse index (u32 count, coverage bitmap, popcount rank
  * table, compact 8B entries) + global RGB565 color palette + tile data. Coverage bitmap

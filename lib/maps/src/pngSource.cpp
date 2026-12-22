@@ -2,7 +2,7 @@
  * @file pngSource.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
  * @brief  The PNG source of the map engine: one rendered file per tile, decoded into its slot
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

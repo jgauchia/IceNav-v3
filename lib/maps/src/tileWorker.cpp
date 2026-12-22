@@ -2,7 +2,7 @@
  * @file tileWorker.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Task that prepares the next map tile while the render task paints the current one
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

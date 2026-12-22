@@ -2,7 +2,7 @@
  * @file packSlots.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Map archives kept open, shared by the custom vector map and the PMTiles readers
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

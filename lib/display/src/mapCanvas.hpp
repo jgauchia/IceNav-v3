@@ -2,8 +2,8 @@
  * @file mapCanvas.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief Layer-1 map drawing surface
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once

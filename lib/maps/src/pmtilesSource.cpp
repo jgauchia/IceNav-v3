@@ -2,7 +2,7 @@
  * @file pmtilesSource.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
  * @brief  PMTiles source of the map engine: reads, inflates and decodes MVT tiles into its arena
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

@@ -55,7 +55,7 @@ The project has strict naming and formatting rules. Code that doesn't follow the
 - **Variables:** one variable per line. Underscores in variable names (`my_var` or `var_`) are forbidden.
 - **Functions and methods:** new functions/methods use camelCase with word splitting (e.g., `changeDirectoryHandler`, `notFoundHandler`). snake_case is forbidden for new functions.
 - **Comments:** English only, single line, and only when they add real value. Never state what the code does.
-- **Documentation:** A function defined in a `.cpp` is documented there, not in its header. Symbols that only exist in a header (types, members, constants, pure virtual, inline and template functions) are documented in the `.hpp`. The Doxygen file header (`@file`, `@author`, `@brief`, `@version`, `@date`) is kept in both `.cpp` and `.hpp`. Never bump the version field in Doxygen headers.
+- **Documentation:** A function defined in a `.cpp` is documented there, not in its header. Symbols that only exist in a header (types, members, constants, pure virtual, inline and template functions) are documented in the `.hpp`. The Doxygen file header (`@file`, `@author`, `@brief`, `@version`, `@date`) is kept in both `.cpp` and `.hpp`. Leave `@version` and `@date` alone: a script sets them in every file for each version. New files copy both from any other file.
 
 ### Folder layout
 
@@ -98,14 +98,14 @@ If you add a new user preference (accessible via the `klist`/`kset` CLI commands
    - Screenshots if the change affects the UI
 5. Wait for review. PRs touching multiple boards or the core rendering path may take longer to review.
 
-Releases are prepared separately: the version is bumped, then `devel` is merged to `master` through a dedicated release PR.
+Do not change the version in `platformio.ini`: the maintainer sets it when merging. While a version is in progress it ends in `-devel`; releases drop the suffix and reach `master` through a dedicated release PR. The changes of each version are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## How to report a bug
 
 Always include:
 
 - Board and environment used (`env:` from `platformio.ini`)
-- Firmware version (see the `info` command in the CLI)
+- Firmware version, shown on the splash screen, on the web file server page and in each boot line of `DIAG.log`. If it ends in `-devel`, add the commit you built (`git rev-parse --short HEAD`)
 - Steps to reproduce
 - Relevant logs: you can capture them via Serial or Telnet, and use `scshot` to attach a screenshot from the device if the bug is visual
 - For memory-related issues, also include the output of the `mem` CLI command (boot profile is stored in `DIAG.log`)

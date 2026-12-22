@@ -2,7 +2,7 @@
  * @file mapSource.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
  * @brief  What the map sources share, and the pick of the active one
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

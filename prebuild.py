@@ -23,7 +23,6 @@ config.read("platformio.ini")
 # get platformio source path
 srcdir = env.get("PROJECTSRC_DIR")
 flavor = env.get("PIOENV")
-revision = config.get("common","revision")
 version = config.get("common", "version")
 
 dfl_lat = os.environ.get('ICENAV3_LAT')
@@ -87,7 +86,6 @@ if required and installed and required != installed:
 
 # get runtime credentials and put them to compiler directive
 env.Append(BUILD_FLAGS=[
-    u'-DREVISION=' + revision + '',
     u'-DVERSION=\\"' + version + '\\"',
     u'-DFLAVOR=\\"' + flavor + '\\"',
     u'-D'+ flavor + '=1'

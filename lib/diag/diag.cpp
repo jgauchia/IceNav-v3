@@ -2,8 +2,8 @@
  * @file diag.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Boot diagnostics: reset reason logging and crash coredump recovery
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include <stdio.h>
@@ -185,7 +185,7 @@ void diagBootReport()
     }
 
     char line[96];
-    snprintf(line, sizeof(line), "--- Boot v%s rev %d ---", VERSION, (int)REVISION);
+    snprintf(line, sizeof(line), "--- Boot v%s ---", VERSION);
     storage.println(log, line);
     snprintf(line, sizeof(line), "Reset reason: %s (%d)", resetReasonStr(reason), (int)reason);
     storage.println(log, line);

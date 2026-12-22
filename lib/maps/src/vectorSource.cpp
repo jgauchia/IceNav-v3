@@ -2,7 +2,7 @@
  * @file vectorSource.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) - Render Maps
  * @brief  The custom vector map source: its tile cache, read ahead, prefetch and decoder
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 

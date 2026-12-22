@@ -2,7 +2,7 @@
  * @file lvglSwapBlend.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL blend hooks: byte-swapped map image and half opacity fills
- * @version 0.3.3
+ * @version 0.4.0
  * @date 2026-12
  */
 
