@@ -92,7 +92,7 @@ static const char* TAG = "TASK";
 static struct
 {
     time_t  lastTimeSent  = 0;
-    uint8_t lastTempSent  = 255;
+    int32_t lastTempSent  = INT32_MIN;
     bool    lastWifiState = false;
     int     lastSentValue = -1;
 } sensorState;
@@ -392,17 +392,17 @@ void sensorTask(void *pvParameters)
             }
 
             #ifdef ENABLE_TEMP
-            uint8_t currentTemp = 20;
+            int32_t currentTemp = 20;
             if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, pdMS_TO_TICKS(50)) == pdTRUE)
             {
-                currentTemp = (uint8_t)(globalSensorData.temperature + tempOffset);
+                currentTemp = (int32_t)(globalSensorData.temperature + tempOffset);
                 xSemaphoreGive(sensorMutex);
             }
             if (isMainScreen && currentTemp != sensorState.lastTempSent)
             {
                 if (lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, MUTEX_TIMEOUT_SLOW) == pdTRUE)
                 {
-                    lv_subject_set_int(&subject_temp, (int32_t)currentTemp);
+                    lv_subject_set_int(&subject_temp, currentTemp);
                     sensorState.lastTempSent = currentTemp;
                     xSemaphoreGive(lvgl_mutex);
                 }

@@ -221,6 +221,25 @@ static void urlDecode(char* str)
 }
 
 /**
+ * @brief Escape a file name for the JavaScript of a button
+ *
+ * @param name File name.
+ * @return Name that can go inside onclick, with single or double quotes around it.
+ */
+static std::string escapeForScript(const std::string& name)
+{
+    std::string escaped = "";
+    for (char c : name)
+    {
+        if (c == '\'')
+            escaped += "\\x27";
+        else
+            escaped += c;
+    }
+    return escaped;
+}
+
+/**
  * @brief List files HTML generation
  *
  * @param ishtml True for the HTML table, false for plain text.
@@ -251,20 +270,21 @@ static std::string listFiles(bool ishtml, int page)
 
         if (ishtml)
         {
+            std::string scriptName = escapeForScript(entry.name);
             returnText += "<tr align='left'><td style=\"width:300px\">";
             if (entry.isDirectory)
             {
-                returnText += "<img src=\"folder\"> <a href='#' onclick='changeDirectory(\"" + entry.name + "\")'>" + entry.name + "</a>";
+                returnText += "<img src=\"folder\"> <a href='#' onclick='changeDirectory(\"" + scriptName + "\")'>" + entry.name + "</a>";
                 returnText += "</td><td style=\"text-align:center\">dir</td>";
-                returnText += "<td><button class=\"button\" onclick=\"downloadFolder('" + entry.name + "')\"><img src=\"down\"> Download (ZIP)</button></td>";
-                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + entry.name + "', 'deldir')\"><img src=\"del\"> Delete</button></td>";
+                returnText += "<td><button class=\"button\" onclick=\"downloadFolder('" + scriptName + "')\"><img src=\"down\"> Download (ZIP)</button></td>";
+                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + scriptName + "', 'deldir')\"><img src=\"del\"> Delete</button></td>";
             }
             else
             {
                 returnText += "<img src=\"files\"> " + entry.name;
                 returnText += "</td><td style=\"text-align:right\">" + humanReadableSize(entry.size) + "</td>";
-                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + entry.name + "', 'download')\"><img src=\"down\"> Download</button></td>";
-                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + entry.name + "', 'delete')\"><img src=\"del\"> Delete</button></td>";
+                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + scriptName + "', 'download')\"><img src=\"down\"> Download</button></td>";
+                returnText += "<td><button class=\"button\" onclick=\"downloadDeleteButton('" + scriptName + "', 'delete')\"><img src=\"del\"> Delete</button></td>";
             }
             returnText += "</tr>";
         }
@@ -600,8 +620,15 @@ static esp_err_t sendFileChunked(httpd_req_t *req, FILE *file)
         }
     }
 
+    // A failed read also returns 0: only the end of the file completes the reply
+    bool complete = feof(file) != 0;
     heap_caps_free(chunk);
     storage.close(file);
+    if (!complete)
+    {
+        ESP_LOGE(WEB_TAG, "Read error, download cut");
+        return ESP_FAIL;
+    }
     httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }
@@ -927,6 +954,55 @@ struct ScreenRefreshGuard
     ~ScreenRefreshGuard() { waitScreenRefresh = false; }
 };
 
+static constexpr int MAX_FAILED_NAMES = 10; /**< Failed files named in the upload reply */
+
+/**
+ * @brief Outcome of an upload request
+ */
+struct UploadResult
+{
+    int uploaded = 0;        /**< Files written whole */
+    int failed = 0;          /**< Files that could not be saved */
+    std::string failedNames; /**< Names of the first failed files */
+};
+
+/**
+ * @brief Note a file that could not be saved
+ *
+ * @param result Outcome to update.
+ * @param name   Name of the file.
+ */
+static void addFailedUpload(UploadResult& result, const std::string& name)
+{
+    if (result.failed < MAX_FAILED_NAMES)
+        result.failedNames += (result.failed > 0 ? ", " : "") + name;
+    result.failed++;
+}
+
+/**
+ * @brief Close an uploaded file, deleting it if it was not written whole
+ *
+ * @param file       Open file.
+ * @param path       Full path of the file.
+ * @param name       Name sent by the client.
+ * @param writeError True when a write has failed.
+ * @param result     Outcome to update.
+ */
+static void closeUpload(FILE* file, const char* path, const char* name, bool writeError, UploadResult& result)
+{
+    // Closing writes what is still buffered, so it can fail too
+    bool closed = storage.close(file) == 0;
+    if (closed && !writeError)
+    {
+        ESP_LOGI(WEB_TAG, "File uploaded: %s", name);
+        result.uploaded++;
+        return;
+    }
+    ESP_LOGE(WEB_TAG, "File not saved: %s", name);
+    storage.remove(path);
+    addFailedUpload(result, name);
+}
+
 /**
  * @brief File upload handler - supports multiple files in single request
  *
@@ -959,6 +1035,7 @@ static esp_err_t uploadHandler(httpd_req_t *req)
 
     static constexpr size_t UPLOAD_BUF_SIZE = 32768;
     static constexpr size_t MAX_UPLOAD_SIZE = 512UL * 1024 * 1024;
+    static constexpr int MAX_RECV_TIMEOUTS = 6; // In a row: 30 s with the 5 s of HTTPD_DEFAULT_CONFIG
 
     if ((size_t)req->content_len > MAX_UPLOAD_SIZE)
     {
@@ -976,11 +1053,14 @@ static esp_err_t uploadHandler(httpd_req_t *req)
 
     FILE* file = NULL;
     char currentFilename[256] = "";
-    int filesUploaded = 0;
+    char fullPath[512] = "";
+    UploadResult result;
+    int recvTimeouts = 0;
     int remaining = req->content_len;
     size_t bufUsed = 0;
     bool firstPart = true;
     bool writeError = false;
+    bool interrupted = false;
 
     while (remaining > 0 || bufUsed > 0)
     {
@@ -990,10 +1070,12 @@ static esp_err_t uploadHandler(httpd_req_t *req)
             int recv = httpd_req_recv(req, (char*)(buf + bufUsed), toRead);
             if (recv <= 0)
             {
-                if (recv == HTTPD_SOCK_ERR_TIMEOUT)
+                if (recv == HTTPD_SOCK_ERR_TIMEOUT && ++recvTimeouts < MAX_RECV_TIMEOUTS)
                     continue;
+                interrupted = true;
                 break;
             }
+            recvTimeouts = 0;
             remaining -= recv;
             bufUsed += recv;
         }
@@ -1017,29 +1099,21 @@ static esp_err_t uploadHandler(httpd_req_t *req)
             }
             if (remaining == 0 && bufUsed > 0)
             {
-                uint8_t* finalBoundary = findBytes(buf, bufUsed, (const uint8_t*)boundary, boundaryLen);
-                if (finalBoundary)
+                if (fwrite(buf, 1, bufUsed, file) != bufUsed)
                 {
-                    size_t dataLen = finalBoundary - buf;
-                    if (dataLen > 0)
-                        if (fwrite(buf, 1, dataLen, file) != dataLen)
-                        {
-                            ESP_LOGE(WEB_TAG, "fwrite error (SD full?)");
-                            writeError = true;
-                        }
-                    bufUsed = 0;
+                    ESP_LOGE(WEB_TAG, "fwrite error (SD full?)");
+                    writeError = true;
                 }
-                else
-                {
-                    if (fwrite(buf, 1, bufUsed, file) != bufUsed)
-                    {
-                        ESP_LOGE(WEB_TAG, "fwrite error (SD full?)");
-                        writeError = true;
-                    }
-                    bufUsed = 0;
-                }
+                bufUsed = 0;
             }
             continue;
+        }
+
+        // No file to write to: drop the data, but keep a tail that may hold half a boundary
+        if (!boundaryPos && bufUsed > boundaryLen)
+        {
+            memmove(buf, buf + bufUsed - boundaryLen, boundaryLen);
+            bufUsed = boundaryLen;
         }
 
         if (boundaryPos)
@@ -1053,16 +1127,26 @@ static esp_err_t uploadHandler(httpd_req_t *req)
                         ESP_LOGE(WEB_TAG, "fwrite error (SD full?)");
                         writeError = true;
                     }
-                storage.close(file);
+                closeUpload(file, fullPath, currentFilename, writeError, result);
                 file = NULL;
-                ESP_LOGI(WEB_TAG, "File uploaded: %s", currentFilename);
-                filesUploaded++;
             }
 
             size_t offset = (boundaryPos - buf) + searchLen;
+            size_t partLen = bufUsed - (boundaryPos - buf);
+            bool lastPart = offset + 2 <= bufUsed && buf[offset] == '-' && buf[offset + 1] == '-';
+
+            // Header still arriving: keep the boundary and look for it again with more data
+            if (!lastPart && remaining > 0 && partLen < bufSize - 8192 &&
+                !findBytes(buf + offset, bufUsed - offset, (const uint8_t*)"\r\n\r\n", 4))
+            {
+                memmove(buf, boundaryPos, partLen);
+                bufUsed = partLen;
+                continue;
+            }
+
             firstPart = false;
 
-            if (offset + 2 <= bufUsed && buf[offset] == '-' && buf[offset + 1] == '-')
+            if (lastPart)
             {
                 bufUsed = 0;
                 break;
@@ -1075,9 +1159,6 @@ static esp_err_t uploadHandler(httpd_req_t *req)
             bufUsed -= offset;
 
             uint8_t* headerEnd = findBytes(buf, bufUsed, (const uint8_t*)"\r\n\r\n", 4);
-            if (!headerEnd && remaining > 0)
-                continue;
-
             if (headerEnd)
             {
                 *headerEnd = '\0';
@@ -1101,12 +1182,17 @@ static esp_err_t uploadHandler(httpd_req_t *req)
                                 createDirectories(pathDir);
                             }
 
-                            char fullPath[512];
                             snprintf(fullPath, sizeof(fullPath), "/sdcard%s/%s", oldDir.c_str(), currentFilename);
+                            writeError = false;
                             file = storage.open(fullPath, "w");
                             if (!file)
+                            {
                                 ESP_LOGE(WEB_TAG, "Failed to open: %s", fullPath);
+                                addFailedUpload(result, currentFilename);
+                            }
                         }
+                        else
+                            addFailedUpload(result, std::string(fnStart, 40) + "...");
                     }
                 }
 
@@ -1120,36 +1206,37 @@ static esp_err_t uploadHandler(httpd_req_t *req)
             break;
     }
 
-    if (file)
+    if (interrupted)
     {
-        if (bufUsed > 0)
+        ESP_LOGE(WEB_TAG, "Upload interrupted");
+        heap_caps_free(buf);
+        if (file)
         {
-            uint8_t* finalBoundary = findBytes(buf, bufUsed, (const uint8_t*)boundary, boundaryLen);
-            size_t writeLen = finalBoundary ? (finalBoundary - buf) : bufUsed;
-            if (writeLen > 0)
-                if (fwrite(buf, 1, writeLen, file) != writeLen)
-                {
-                    ESP_LOGE(WEB_TAG, "fwrite error (SD full?)");
-                    writeError = true;
-                }
+            storage.close(file);
+            storage.remove(fullPath);
         }
-        storage.close(file);
-        ESP_LOGI(WEB_TAG, "File uploaded: %s", currentFilename);
-        filesUploaded++;
-    }
-
-    heap_caps_free(buf);
-
-    if (writeError)
-    {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write error (SD full?)");
+        updateList = true;
+        httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Upload interrupted");
         return ESP_FAIL;
     }
 
+    if (file)
+        closeUpload(file, fullPath, currentFilename, writeError, result);
+
+    heap_caps_free(buf);
     updateList = true;
-    char response[64];
-    snprintf(response, sizeof(response), "Upload complete: %d file(s)", filesUploaded);
-    httpd_resp_send(req, response, strlen(response));
+
+    std::string response = std::to_string(result.uploaded) + " file(s) uploaded";
+    if (result.failed > 0)
+    {
+        response += ", " + std::to_string(result.failed) + " failed: " + result.failedNames;
+        if (result.failed > MAX_FAILED_NAMES)
+            response += " and " + std::to_string(result.failed - MAX_FAILED_NAMES) + " more";
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, response.c_str());
+        return ESP_FAIL;
+    }
+
+    httpd_resp_send(req, response.c_str(), response.size());
     return ESP_OK;
 }
 

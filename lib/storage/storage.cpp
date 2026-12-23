@@ -238,6 +238,11 @@ esp_err_t Storage::initSD()
 
 		host.max_freq_khz = 20000;
 
+		// Without it the driver allocates a sector of internal RAM on every access
+		// to non-DMA memory, and the access fails when WiFi has used it all
+		static void *sectorBuffer = heap_caps_malloc(SD_SECTOR_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+		host.dma_aligned_buffer = sectorBuffer;
+
 		ret = spi_bus_initialize((spi_host_device_t)host.slot, &bus_cfg, SPI_DMA_CH_AUTO);
 		if (ret != ESP_OK)
 		{
