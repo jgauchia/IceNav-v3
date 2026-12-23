@@ -366,6 +366,7 @@ private:
 
 public:
     bool has3D() const;
+    bool hasOldFormat() const;
     /** @brief Whether tiles are still waiting to be rendered. */
     bool isRendering() const { return pendingTilesNotEmpty; }
     /** @brief Whether the last composed frame is the pseudo-3D view. */

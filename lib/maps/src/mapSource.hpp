@@ -30,6 +30,7 @@ public:
     bool clipsAtTileEdge = false; /**< Polygons are cut at the tile edge: the tiles carry a border */
     bool shiftsCells = false;     /**< The 3D cells move with the grid, so the 3D view walks whole layers */
     bool lendsMemory = false;     /**< Its memory can be lent to a route search */
+    bool oldFormat = false;       /**< The map of the start-up zoom has an old format and is not drawn */
 
     virtual void start();
     /** @brief Opens the archive of a zoom on the first pass of that zoom. */
