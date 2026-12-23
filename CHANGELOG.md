@@ -27,6 +27,7 @@ routes and settings are kept.
 - **Map settings**: the map type and the rotation are dropdowns, and active switches use the accent colour.
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
+- **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.
 - The version is a single number: `rev.` is gone, and firmware built from `devel` ends in `-devel`.
 
