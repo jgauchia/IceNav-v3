@@ -42,6 +42,9 @@ routes and settings are kept.
 - **Zoom buttons** keep the point you are looking at in the centre, by @Slocan.
   ([#399](https://github.com/jgauchia/IceNav-v3/issues/399))
 - **Waypoints** with empty GPX elements no longer crash the device.
+- **Vector maps in an old format**, made with a Tile-Generator earlier than 1.0.0, were read as if they were valid. They are now left
+  blank and, if it is the map of the default zoom, a message at start-up says that it has to be generated again.
+  ([Tile-Generator#21](https://github.com/jgauchia/Tile-Generator/issues/21))
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
 - **GPX tracks** written on a single line load all their points.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.

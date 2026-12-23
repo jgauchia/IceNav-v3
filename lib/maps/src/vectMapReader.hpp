@@ -62,6 +62,9 @@ public:
         return index < packs.active->paletteCount ? packs.active->palette[index] : 0xFFFF;
     }
 
+    /** @brief Whether the last pack parsed was rejected for its old index layout. */
+    static inline bool isOldFormat() { return oldFormat; }
+
     /** @brief File of the active pack, null when none is open. */
     static inline FILE* file() { return packs.active->file; }
 
@@ -84,6 +87,7 @@ private:
     };
 
     static PackSlots<Pack, VECTOR_PACK_SLOTS> packs;
+    static bool oldFormat;
 
     static bool parsePackHeader(uint8_t zoom);
 };

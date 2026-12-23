@@ -133,6 +133,11 @@ void setup()
         showMsg(LV_SYMBOL_WARNING, "SD card not found\nMap data unavailable");
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+    if (mapView.hasOldFormat())
+    {
+        showMsg(LV_SYMBOL_WARNING, "Old map format\nPlease generate the map again");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
     gps.gpsData.latitude = gps.getLat();
     gps.gpsData.longitude = gps.getLon();
     gps.publishSnapshot();
