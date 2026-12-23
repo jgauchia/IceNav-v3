@@ -8,7 +8,6 @@
 
 #include "climbAnalyzer.hpp"
 #include "navigation.hpp"
-#include "lvglSubjects.hpp"
 #include "lvgl.h"
 #include "lvglSubjects.hpp"
 
