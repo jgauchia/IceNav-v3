@@ -68,13 +68,16 @@ static uint32_t getPolygonAreaCullThreshold(uint8_t zoom)
 }
 
 /**
- * @brief Reserves the feature pools and the room of the tile cache, before the render task starts.
+ * @brief Reserves the feature pools and the room of the tile cache, and opens the pack of the start-up zoom.
+ *
+ * @details Runs before the render task starts, so nothing else uses the reader. The pack stays open for the first pass.
  */
 void Maps::VectorSource::start()
 {
     maps.reserveVectorPools();
     vectorCache.reserve(CACHE_GROW_ENTRIES);
     bufferFreeList.reserve(CACHE_GROW_ENTRIES);
+    oldFormat = !VectMapReader::openPack(::zoom) && VectMapReader::isOldFormat();
 }
 
 /**

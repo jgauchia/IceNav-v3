@@ -16,6 +16,7 @@
 static const char* TAG = "VECTMAPREADER";
 
 PackSlots<VectMapReader::Pack, VECTOR_PACK_SLOTS> VectMapReader::packs;
+bool VectMapReader::oldFormat = false;
 
 // RAM index cache: keeps sparse-index lookups (bitmap block + rank + entry)
 // off the SD card across viewport rows. Falls back to plain per-read lookups
@@ -142,12 +143,15 @@ bool VectMapReader::openPack(uint8_t zoom)
 /**
  * @brief Opens the pack file of one zoom in the active slot and reads its header, palette and index geometry.
  *
+ * @details Older index layouts share the NPK2 magic. Only the current one has its first tile right after the palette.
+ *
  * @param zoom Zoom level.
  * @return True if the pack opened and parsed.
  */
 bool VectMapReader::parsePackHeader(uint8_t zoom)
 {
     Pack& pack = *packs.active;
+    oldFormat = false;
     char path[64];
     snprintf(path, sizeof(path), mapVectorFolder, zoom);
     pack.file = storage.open(path, "rb");
@@ -206,6 +210,17 @@ bool VectMapReader::parsePackHeader(uint8_t zoom)
     pack.rankBase    = pack.indexBase + pack.bitmapBytes;
     pack.entriesBase = pack.rankBase + rankCount * sizeof(uint32_t);
     uint32_t paletteOff = pack.entriesBase + (uint64_t)indexCount * sizeof(IndexEntry);
+
+    IndexEntry first = {};
+    const bool firstRead = indexCount > 0 &&
+                           storage.seekAndReadDirect(pack.file, pack.entriesBase, (uint8_t*)&first, sizeof(first)) == sizeof(first);
+    if (!firstRead || first.offset != (uint64_t)paletteOff + colorCount * sizeof(uint16_t))
+    {
+        ESP_LOGE(TAG, "Old map format in %s: generate it again", path);
+        oldFormat = true;
+        packs.clear(pack);
+        return false;
+    }
 
     if (colorCount > 0)
     {

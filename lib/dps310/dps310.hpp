@@ -53,7 +53,6 @@ class DPS310_Driver : public I2CDriverBase
         #ifdef TOUCH_CAPACITIVE
             bool beginShared(int i2cPort, uint8_t addr = 0);
         #endif
-        uint8_t getAddress() const { return i2cAddr; }
         float readAltitude(float pressure);
         bool isDetected() const { return detected; }
         void readAll(float &temp, float &pres, float &humi);

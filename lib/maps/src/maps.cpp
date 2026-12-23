@@ -715,6 +715,16 @@ bool Maps::has3D() const
 }
 
 /**
+ * @brief Tells whether the map of the start-up zoom has an old format, so it has to be generated again.
+ *
+ * @return True when the map was rejected. Valid after initMap().
+ */
+bool Maps::hasOldFormat() const
+{
+    return source->oldFormat;
+}
+
+/**
  * @brief Geographic point currently at the screen center.
  *
  * @details Pan stores the center tile index plus a pixel offset. The viewed point is that
