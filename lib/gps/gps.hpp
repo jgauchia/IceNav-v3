@@ -23,9 +23,7 @@ extern uint8_t GPS_RX; /**< GPS RX pin number. */
 #define MAX_SATELLITES 120		   /**< Maximum number of satellites supported. */
 #define MAX_SATELLITES_IN_VIEW 32 /**< Maximum number of satellites in view. */
 
-#define DEBUG_PORT Serial 		/**< Serial port used for debug output. */
 #define gpsPort Serial2			/**< Serial port used for GPS communication. */
-#define GPS_PORT_NAME "Serial2" /**< Name of the GPS serial port. */
 
 extern gps_fix fix; /**< Latest parsed GPS fix data. */
 extern NMEAGPS GPS; /**< NMEAGPS parser instance. */

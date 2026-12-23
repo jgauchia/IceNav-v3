@@ -63,6 +63,8 @@ routes and settings are kept.
 - **Web file server, names**: files and folders with an apostrophe can be opened, downloaded and deleted.
 - **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
+- **Touch**: on boards with the FT5x06 controller, such as the IceNav board, a failed read is no longer taken as a touch. On the
+  LILYGO T4-S3, using three or more fingers no longer writes out of bounds in memory.
 - **Waveshare ESP32-P4 4.3**: the screen is released before sleep and rebuilt on wake-up.
 - Loading waypoints no longer loses memory each time.
 - `tools/mass_copy/rsync_copy.sh` copies the `NAVMAP` and `PMTILES` folders, and fails if the check of the copy fails.
@@ -85,7 +87,7 @@ routes and settings are kept.
 
 ### Internal
 
-- LVGL 9.6.1 and LovyanGFX 1.3.0.
+- LVGL 9.6.1 and LovyanGFX 1.3.2.
 - One map engine for PNG, vector and PMTiles maps, with one source per format.
 - Shared SDK options and libraries live in `[esp32_common]`, `[esp32s3_opi]` and `[esp32p4_base]` of `platformio.ini`.
 - The CI pins pioarduino 6.2.0, and unused code is gone.
