@@ -365,12 +365,13 @@ const char index_html[] = R"rawliteral(
 
             function completeHandler(event)
             {
-                _("status").innerHTML = "Upload Complete";
+                var result = event.target.responseText.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                _("status").innerHTML = result;
                 _("progressBar").value = 0;
                 xhr = new XMLHttpRequest();
                 xhr.open("GET", "/listfiles", false);
                 xhr.send();
-                sessionStorage.setItem("msgStatus","File Uploaded");
+                sessionStorage.setItem("msgStatus", result);
                 _("detailsheader").innerHTML = "<h3>Files<h3>";
                 _("details").innerHTML = xhr.responseText;
                 document.location.reload(true);

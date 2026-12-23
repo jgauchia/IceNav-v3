@@ -27,6 +27,7 @@ routes and settings are kept.
 - **Map settings**: the map type and the rotation are dropdowns, and active switches use the accent colour.
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
+- **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.
 - The version is a single number: `rev.` is gone, and firmware built from `devel` ends in `-devel`.
 
@@ -52,6 +53,12 @@ routes and settings are kept.
 - Routes no longer start or end on a stretch of street that is not connected to the rest.
 - **Climb profile**: the data of the previous track is cleared when the route changes.
 - **Track data** is protected while the screen, the navigation and the map use it at the same time.
+- **Web file server, uploads**: the device no longer freezes when a file cannot be saved or the WiFi drops, and no file of a
+  large upload is lost. The page says how many files were uploaded and which ones failed, and unfinished files are deleted.
+- **Web file server, downloads**: files no longer arrive cut without warning on boards with the SD card on its own SPI bus, such as
+  the IceNav board. On any board, a download that fails is now shown as failed.
+- **Web file server, names**: files and folders with an apostrophe can be opened, downloaded and deleted.
+- **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
 - **Waveshare ESP32-P4 4.3**: the screen is released before sleep and rebuilt on wake-up.
 - Loading waypoints no longer loses memory each time.

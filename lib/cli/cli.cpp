@@ -10,6 +10,7 @@
 #include "cli.hpp"
 #include "connectivity.hpp"
 #include "esp_heap_caps.h"
+#include <array>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "esp_system.h"
@@ -191,18 +192,36 @@ void captureScreenshot(const char *filename, const char *pc_ip, uint16_t pc_port
     response->println("Screenshot sent over WiFi");
 }
 
-static const char logo[] =
+/**
+ * @brief Startup logo, with the firmware version right-aligned under the letters.
+ *
+ * @details Built at compile time: the version overwrites the last blanks of the bottom row.
+ */
+static constexpr auto logo = []
+{
+    constexpr char art[] =
 "\r\n"
-"░▒▓█▓▒░  ░▒▓██████▓▒░  ░▒▓████████▓▒░ ░▒▓███████▓▒░   ░▒▓██████▓▒░  ░▒▓█▓▒░░▒▓█▓▒░ \r\n"
-"░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░        ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░ \r\n"
-"░▒▓█▓▒░ ░▒▓█▓▒░        ░▒▓█▓▒░        ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░  ░▒▓█▓▒▒▓█▓▒░  \r\n"
-"░▒▓█▓▒░ ░▒▓█▓▒░        ░▒▓██████▓▒░   ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓████████▓▒░  ░▒▓█▓▒▒▓█▓▒░  \r\n"
-"░▒▓█▓▒░ ░▒▓█▓▒░        ░▒▓█▓▒░        ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░   ░▒▓█▓▓█▓▒░   \r\n"
-"░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░        ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░   ░▒▓█▓▓█▓▒░   \r\n"
-"░▒▓█▓▒░  ░▒▓██████▓▒░  ░▒▓████████▓▒░ ░▒▓█▓▒░░▒▓█▓▒░ ░▒▓█▓▒░░▒▓█▓▒░    ░▒▓██▓▒░    \r\n"
-"\r\n"
-""
-;
+"\033[1;38;5;32m                ▗▄▛\r\n"
+"            ░▒▓███▘\r\n"
+"        ░▒▓██████▘  \033[1;39m░▓██  ░▓██████  ░▓████████ ░▓███████   ░▓██████  ░▓██  ░▓██\r\n"
+"\033[1;38;5;32m    ░▒▓█████████▘   \033[1;39m░▓██ ░▓██  ░▓██ ░▓██       ░▓██  ░▓██ ░▓██  ░▓██ ░▓██  ░▓██\r\n"
+"\033[1;38;5;32m ░▒▓███████████▛    \033[1;39m░▓██ ░▓██       ░▓██████   ░▓██  ░▓██ ░▓██  ░▓██ ░▓██  ░▓██\r\n"
+"\033[1;38;5;32m      ░▒▓█████▌     \033[1;39m░▓██ ░▓██       ░▓██       ░▓██  ░▓██ ░▓████████  ░▓██░▓██\r\n"
+"\033[1;38;5;32m         ▓███▛      \033[1;39m░▓██ ░▓██  ░▓██ ░▓██       ░▓██  ░▓██ ░▓██  ░▓██   ░▓████\r\n"
+"\033[1;38;5;32m         ▒██▛       \033[1;39m░▓██  ░▓██████  ░▓████████ ░▓██  ░▓██ ░▓██  ░▓██    ░▓██\r\n"
+"\033[1;38;5;32m         ░█▛\r\n"
+"          ▐▘\033[0m                                                                   \r\n"
+"\r\n";
+    constexpr char version[] = "v" VERSION;
+    constexpr size_t versionLength = sizeof(version) - 1;
+    constexpr size_t versionStart = sizeof(art) - sizeof("\r\n\r\n") - versionLength;
+    std::array<char, sizeof(art)> text{};
+    for (size_t i = 0; i < sizeof(art); i++)
+        text[i] = art[i];
+    for (size_t i = 0; i < versionLength; i++)
+        text[versionStart + i] = version[i];
+    return text;
+}();
 
 static const char* TAG = "CLI";
 
@@ -476,7 +495,7 @@ void initRemoteShell()
 {
     #ifndef DISABLE_CLI_TELNET 
         if (wcli.isTelnetRunning())
-            wcli.shellTelnet->attachLogo(logo);
+            wcli.shellTelnet->attachLogo(logo.data());
     #endif
 }
 
@@ -486,7 +505,7 @@ void initRemoteShell()
  */
 void initShell()
 {
-    wcli.shell->attachLogo(logo);
+    wcli.shell->attachLogo(logo.data());
     wcli.setSilentMode(true);
     // Main Commands:
     wcli.add("reboot", &wcli_reboot, "\tperform a ESP32 reboot");
