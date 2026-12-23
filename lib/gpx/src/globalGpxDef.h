@@ -2,8 +2,8 @@
  * @file globalGpxDef.h
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Global GPX Variables
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -37,6 +37,8 @@ struct wayPoint
     float     vdop;    /**< Vertical dilution of precision. */
     float     pdop;    /**< Position dilution of precision. */
     float     accumDist; /**< Accumulated distance from start (meters). */
+    int32_t   worldX = 0; /**< Map projection X of lon, 0 until the track is first drawn. */
+    int32_t   worldY = 0; /**< Map projection Y of lat, 0 until the track is first drawn. */
 };
 
 /**

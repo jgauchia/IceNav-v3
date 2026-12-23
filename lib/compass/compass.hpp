@@ -2,8 +2,8 @@
  * @file compass.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief Compass definition and functions - Native ESP-IDF drivers
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -162,7 +162,7 @@ private:
 
     uint8_t read8(uint8_t addr, uint8_t reg);
     void write8(uint8_t addr, uint8_t reg, uint8_t value);
-    void readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, size_t len);
+    bool readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, size_t len);
     int16_t read16LE(uint8_t addr, uint8_t reg);
     bool bringUp(uint8_t addr);
 };

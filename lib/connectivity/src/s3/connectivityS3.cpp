@@ -2,8 +2,8 @@
  * @file connectivityS3.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief ESP32-S3 connectivity implementation (native WiFi + mDNS)
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "connectivity.hpp"
@@ -27,6 +27,9 @@ static const char *CONN_HOSTNAME = "icenav";
 class ConnectivityS3 : public IConnectivity
 {
 public:
+    /**
+     * @brief Starts mDNS once WiFi is connected.
+     */
     void begin() override
     {
         if (WiFi.status() != WL_CONNECTED)
@@ -38,6 +41,11 @@ public:
             ESP_LOGI(CONN_TAG, "mDNS initialized");
     }
 
+    /**
+     * @brief Reports the WiFi link state.
+     *
+     * @return true when connected.
+     */
     bool isConnected() override
     {
         return WiFi.status() == WL_CONNECTED;
@@ -47,6 +55,7 @@ public:
 /**
  * @brief Provides the S3 connectivity implementation as the Layer-1 .
  *
+ * @return The S3 connectivity implementation.
  */
 IConnectivity &connectivity()
 {

@@ -2,8 +2,8 @@
  * @file webserver.h
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Web file server functions declarations
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -17,7 +17,6 @@
 #include "esp_system.h"
 
 static const char* WEB_TAG = "WebServer";
-static const char* hostname = "icenav";
 
 // Global state
 static std::string oldDir = "";

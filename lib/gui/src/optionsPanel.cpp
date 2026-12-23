@@ -2,8 +2,8 @@
  * @file optionsPanel.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Options Panel
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "optionsPanel.hpp"
@@ -260,12 +260,12 @@ void openSubPanel()
 }
 
 /**
- * @brief Closes the sub-panel, sliding it down.
+ * @brief Slides the sub-panel down and marks it closed.
+ *
+ * @param doneCb Callback run when the animation finishes.
  */
-void closeSubPanel()
+static void slideSubPanelDown(lv_anim_completed_cb_t doneCb)
 {
-    if (!isSubPanelOpen)
-        return;
     isSubPanelOpen = false;
     isScrollingMap = true;
     lv_anim_t a;
@@ -275,8 +275,18 @@ void closeSubPanel()
     lv_anim_set_values(&a, lv_obj_get_y(subPanel), TFT_HEIGHT);
     lv_anim_set_duration(&a, 200);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
-    lv_anim_set_completed_cb(&a, subCloseDone);
+    lv_anim_set_completed_cb(&a, doneCb);
     lv_anim_start(&a);
+}
+
+/**
+ * @brief Closes the sub-panel, sliding it down.
+ */
+void closeSubPanel()
+{
+    if (!isSubPanelOpen)
+        return;
+    slideSubPanelDown(subCloseDone);
 }
 
 /**
@@ -289,19 +299,7 @@ void hideShowEvent(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_CLICKED)
     {
         if (isSubPanelOpen)
-        {
-            isSubPanelOpen = false;
-            isScrollingMap = true;
-            lv_anim_t a;
-            lv_anim_init(&a);
-            lv_anim_set_var(&a, subPanel);
-            lv_anim_set_exec_cb(&a, slideAnim);
-            lv_anim_set_values(&a, lv_obj_get_y(subPanel), TFT_HEIGHT);
-            lv_anim_set_duration(&a, 200);
-            lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
-            lv_anim_set_completed_cb(&a, subCloseThenMainOpen);
-            lv_anim_start(&a);
-        }
+            slideSubPanelDown(subCloseThenMainOpen);
         else if (isBarOpen)
             closeOptionsPanel();
         else
@@ -339,6 +337,10 @@ static void scrimEvent(lv_event_t *e)
  * @param cb       Event callback (optionsPanelEvent or optionEvent).
  * @param cellW    Cell width in pixels.
  * @param cellH    Cell height in pixels.
+ *
+ * @param outIcon  Receives the icon object; may be nullptr.
+ * @param outLbl   Receives the label object; may be nullptr.
+ * @return Cell object.
  */
 static lv_obj_t *createOptionCell(lv_obj_t *parent, const char *iconSrc, const char *label, char *action,
                                   lv_event_cb_t cb, int32_t cellW, int32_t cellH,
@@ -489,8 +491,7 @@ void createOptionsPanel()
     menuBtn = menuBtnWrap;
     LV_IMG_DECLARE(menu);
     lv_obj_t *menuIcon = lv_image_create(menuBtnWrap);
-    lv_image_set_src(menuIcon, &menu);
-    lv_image_set_scale(menuIcon, buttonScale);
+    setScaledIcon(menuIcon, &menu, buttonScale);
     lv_obj_update_layout(menuIcon);
     lv_obj_set_size(menuIcon, iconSize, iconSize);
     lv_obj_center(menuIcon);

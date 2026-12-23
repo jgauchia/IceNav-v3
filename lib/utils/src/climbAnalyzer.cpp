@@ -2,29 +2,17 @@
  * @file climbAnalyzer.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Climb profile analysis from loaded GPX track
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "climbAnalyzer.hpp"
 #include "navigation.hpp"
 #include "lvglSubjects.hpp"
 #include "lvgl.h"
+#include "lvglSubjects.hpp"
 
 const int triMask[TRI_ROWS] = { 9, 7, 5, 3, 1 };
-
-extern lv_subject_t subject_climb_active;
-extern lv_subject_t subject_climb_dist;
-extern lv_subject_t subject_climb_gain;
-extern lv_subject_t subject_climb_grade;
-extern lv_subject_t subject_climb_idx;
-extern lv_subject_t subject_climb_seg;
-extern lv_subject_t subject_climb_total;
-extern lv_subject_t subject_climb_cat;
-extern lv_subject_t subject_climb_avg_grade;
-extern lv_subject_t subject_climb_total_dist;
-extern lv_subject_t subject_climb_total_gain;
-extern lv_subject_t subject_climb_approaching;
 
 /**
  * @brief Apply a simple moving-average smoothing to the raw elevation array.
@@ -61,6 +49,8 @@ static void smoothElevation(const TrackVector& trackData, std::vector<float>& sm
  *          >= CLIMB_MIN_DIST_M and average grade >= CLIMB_MIN_GRADE are kept.
  *
  * @param trackData Loaded track points with ele and accumDist populated.
+ *
+ * @param startOffset Index of trackData[0] in the full track.
  */
 void ClimbAnalyzer::analyze(const TrackVector& trackData, int startOffset)
 {
@@ -216,18 +206,14 @@ void ClimbAnalyzer::clear()
  *
  * @param lat      Current latitude.
  * @param lon      Current longitude.
- * @param simMode  True when simulation navigation is active (unused).
- * @param simIndex Current simulation track index (unused).
  * @param track    Loaded track points with ele and accumDist populated.
  */
-void ClimbAnalyzer::updatePosition(float lat, float lon, bool simMode, int simIndex, const TrackVector& track)
+void ClimbAnalyzer::updatePosition(float lat, float lon, const TrackVector& track)
 {
     if (track.empty() || !hasClimbs())
         return;
 
     int idx = findClosestTrackPoint(lat, lon, track, lastTrackIdx);
-    (void)simMode;
-    (void)simIndex;
     if (idx < 0)
         return;
 

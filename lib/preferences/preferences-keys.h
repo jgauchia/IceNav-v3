@@ -1,3 +1,11 @@
+/**
+ * @file preferences-keys.h
+ * @author Jordi Gauchía (jgauchia@jgauchia.com)
+ * @brief  Keys and types of the stored preferences
+ * @version 0.4.0
+ * @date 2026-12
+ */
+
 #define CONFIG_KEYS_LIST                 \
   X(KCOMP_X, "Compass_X", INT)           \
   X(KCOMP_Y, "Compass_Y", INT)           \
@@ -24,6 +32,8 @@
   X(KMAP_COMP_ROT, "mapCompRot", BOOL)   \
   X(KMAP_CLIMB, "showClimb", BOOL)       \
   X(KMAP_3D, "map3D", BOOL)             \
+  X(KMAP_PMTILES, "pmtiles", BOOL)       \
+  X(KMAP_TYPE, "mapType", UINT)          \
   X(KSIM_NAV, "simNav", BOOL)            \
   X(KGPS_TX, "gpsTX", UINT)              \
   X(KGPS_RX, "gpsRX", UINT)              \

@@ -2,8 +2,8 @@
  * @file mainScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Main Screen
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "mainScr.hpp"
@@ -11,6 +11,7 @@
 #include "lvglSubjects.hpp"
 #include "navContext.hpp"
 #include "logger.hpp"
+#include "lvgl_private.h"
 #if defined(EXTRA_LARGE_SCREEN)
 #include "esp_timer.h"
 #endif
@@ -23,7 +24,6 @@ static const char *zoomInIconFile = "/gfx/zoomin.bin";
 static const char *zoomOutIconFile = "/gfx/zoomout.bin";
 
 bool isMainScreen = false;
-bool isScrolled = true;      
 bool isScrollingMap = false;  
 bool canScrollMap = false;   
 uint8_t activeTile = 0;
@@ -32,9 +32,6 @@ uint8_t gpxAction = WPT_NONE;
 lv_timer_t *mapInertiaTimer = NULL;
 
 extern uint32_t DOUBLE_TOUCH_EVENT;
-#ifdef ENABLE_COMPASS
-    extern Compass compass;
-#endif
 extern Gps gps;
 extern wayPoint loadWpt;
 
@@ -81,11 +78,7 @@ static constexpr float MAP_INERTIA_PERIOD_MAX_MS = 40.0f; /**< Upper clamp for t
 #endif
 
 /**
- * @brief Update compass screen event
- *
- * @details Updates the compass screen UI elements (heading, coordinates, altitude, speed, sunrise/sunset) with current GPS and heading data when the relevant event is triggered.
- *
- * @param event LVGL event pointer.
+ * @brief Updates the sunrise and sunset labels of the compass screen.
  */
 static void updateCompassScr(lv_observer_t *observer, lv_subject_t *subject)
 {
@@ -155,6 +148,50 @@ static struct
 static volatile bool redrawPending = false;
 
 /**
+ * @brief Shortest angle between two headings.
+ *
+ * @param from Heading in degrees.
+ * @param to   Heading in degrees.
+ * @return Difference in degrees, from 0 to 180.
+ */
+static int32_t headingDelta(int32_t from, int32_t to)
+{
+    const int32_t delta = abs(from - to) % 360;
+    return delta > 180 ? 360 - delta : delta;
+}
+
+/**
+ * @brief Remembers the view a frame is asked for and drops the mark of the finished one.
+ *
+ * @param heading Heading in degrees.
+ * @param lat     Latitude of the fix.
+ * @param lon     Longitude of the fix.
+ */
+static void keepRenderState(int32_t heading, float lat, float lon)
+{
+    mapRenderState.lastDispX           = mapView.offsetX;
+    mapRenderState.lastDispY           = mapView.offsetY;
+    mapRenderState.lastRenderedHeading = heading;
+    mapRenderState.lastRenderedLat     = lat;
+    mapRenderState.lastRenderedLon     = lon;
+    mapRenderState.lastManualHeading   = mapView.manualHeading;
+    xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+}
+
+/**
+ * @brief Shows the composed frame and puts the heading arrow where that frame has the fix.
+ */
+static void showMapFrame()
+{
+    map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
+    lv_obj_invalidate(mapImage);
+    if (mapView.is3DActive())
+        lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -(mapView.mapScrHeight / 4 + mapView.mapClimbShift));
+    else
+        lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+}
+
+/**
  * @brief Async callback on the UI thread that requests map composition and displays it.
  */
 static void asyncMapUpdateCb(void * user_data)
@@ -165,16 +202,18 @@ static void asyncMapUpdateCb(void * user_data)
         return;
 
     mapView.requestGenerate(zoom);
-    if (mapView.redrawMap && !mapSet.vectorMap)
-        xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
 
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
     int32_t currentHeading = lv_subject_get_int(&subject_heading);
     float currentLat = gpsSnap.latitude;
     float currentLon = gpsSnap.longitude;
 
-    bool headingChanged = (abs(currentHeading - mapRenderState.lastRenderedHeading) > MAP_HEADING_THRESHOLD);
+    bool headingChanged = (headingDelta(currentHeading, mapRenderState.lastRenderedHeading) > MAP_HEADING_THRESHOLD);
     bool positionChanged = (currentLat != mapRenderState.lastRenderedLat || currentLon != mapRenderState.lastRenderedLon);
+
+    mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
+                                ? lv_obj_get_height(climbOverlay) / 2
+                                : 0;
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     // ESP32-P4 keeps composition on the GUI thread (no handshake latency; the
@@ -187,34 +226,29 @@ static void asyncMapUpdateCb(void * user_data)
         mapView.redrawMap ||
         (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE))
     {
-        mapRenderState.lastDispX           = mapView.offsetX;
-        mapRenderState.lastDispY           = mapView.offsetY;
-        mapRenderState.lastRenderedHeading = currentHeading;
-        mapRenderState.lastRenderedLat     = currentLat;
-        mapRenderState.lastRenderedLon     = currentLon;
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
-        mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                                    ? lv_obj_get_height(climbOverlay) / 2
-                                    : 0;
-        mapView.displayMap();
-        map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-        lv_obj_invalidate(mapImage);
-        mapView.redrawMap = false;
-
-        if (mapView.is3DActive())
+        keepRenderState(currentHeading, currentLat, currentLon);
+        if (!mapView.displayMap())
         {
-            int navOffset = mapView.mapScrHeight / 4;
-            if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                navOffset += lv_obj_get_height(climbOverlay) / 2;
-            lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
+            // The map mutex was busy: keep the frame pending instead of marking it painted.
+            mapView.redrawMap = true;
+            triggerMapRedraw();
         }
         else
-            lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+        {
+            showMapFrame();
+            mapView.redrawMap = false;
+        }
     }
 #else
-    mapView.mapClimbShift = (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                                ? lv_obj_get_height(climbOverlay) / 2
-                                : 0;
+    // The finished frame goes first: asking for the next one clears its flag, and a moving pan would
+    // drop every frame before it was shown.
+    if (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE)
+    {
+        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+        mapView.displayMap();
+        showMapFrame();
+        lv_refr_now(lv_display_get_default());
+    }
 
     bool composeNeeded = (mapView.offsetX != mapRenderState.lastDispX ||
                           mapView.offsetY != mapRenderState.lastDispY ||
@@ -224,40 +258,15 @@ static void asyncMapUpdateCb(void * user_data)
 
     if (composeNeeded)
     {
-        mapRenderState.lastDispX           = mapView.offsetX;
-        mapRenderState.lastDispY           = mapView.offsetY;
-        mapRenderState.lastRenderedHeading = currentHeading;
-        mapRenderState.lastRenderedLat     = currentLat;
-        mapRenderState.lastRenderedLon     = currentLon;
-        mapRenderState.lastManualHeading   = mapView.manualHeading;
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
+        keepRenderState(currentHeading, currentLat, currentLon);
         mapView.mapComposePending = true;
         mapView.redrawMap = false;
-    }
-
-    if (xEventGroupGetBits(mapView.mapEventGroup) & Maps::MAP_EVENT_DONE)
-    {
-        xEventGroupClearBits(mapView.mapEventGroup, Maps::MAP_EVENT_DONE);
-        mapView.displayMap();
-        map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
-        lv_obj_invalidate(mapImage);
-        if (mapView.is3DActive())
-        {
-            int navOffset = mapView.mapScrHeight / 4;
-            if (climbOverlay != NULL && !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN))
-                navOffset += lv_obj_get_height(climbOverlay) / 2;
-            lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -navOffset);
-        }
-        else
-            lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
-        lv_refr_now(lv_display_get_default());
-        xEventGroupSetBits(mapView.mapEventGroup, Maps::MAP_EVENT_FREE);
     }
 #endif
 
     lv_obj_set_pos(mapImage, 0, 0);
     if (mapSet.showClimb)
-        navCtx.climbAnalyzer.updatePosition(currentLat, currentLon, navSet.simNavigation, gps.getSimulationIndex(), navCtx.trackData);
+        navCtx.climbAnalyzer.updatePosition(currentLat, currentLon, navCtx.trackData);
 
     if (mapSet.showMapSpeed)
         lv_label_set_text_fmt(mapSpeedLabel, "%3d", gpsSnap.speed);
@@ -356,7 +365,7 @@ static void mapHeadingObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
     int32_t newHeading = lv_subject_get_int(subject);
     
-    if (abs(newHeading - global_last_heading) > MAP_HEADING_THRESHOLD)
+    if (headingDelta(newHeading, global_last_heading) > MAP_HEADING_THRESHOLD)
     {
         global_last_heading = newHeading;
         triggerMapRedraw();
@@ -770,7 +779,7 @@ static void map3dObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
     mapSet.map3D = (lv_subject_get_int(subject) != 0);
     if (toggle3DImg != NULL)
-        lv_image_set_src(toggle3DImg, mapSet.map3D ? toggle3DIconFile : toggle2DIconFile);
+        setScaledIcon(toggle3DImg, mapSet.map3D ? toggle3DIconFile : toggle2DIconFile, buttonScale);
     mapView.updateMap();
     triggerMapRedraw();
 }
@@ -784,7 +793,6 @@ static void map3dObserverCb(lv_observer_t *observer, lv_subject_t *subject)
  */
 static void getActTile(lv_event_t *event)
 {
-    isScrolled = true;
     mapView.redrawMap = true;
     if (activeTile == MAP)
     {
@@ -807,21 +815,17 @@ static void getActTile(lv_event_t *event)
 /**
  * @brief Tile start scrolling event
  *
- * @details Handles the beginning of a tile scroll event by resetting scroll and map redraw flags and deleting map screen sprites.
+ * @details Stops map redraws while the tileview scrolls.
  *
  * @param event LVGL event pointer.
  */
 static void scrollTile(lv_event_t *event)
 {
-    isScrolled = false;
     mapView.redrawMap = false;
-    mapView.deleteMapScrSprites();
 }
 
 /**
- * @brief Update map event
- *
- * @details Handles map update events by generating and displaying the map (vector or render), updating map speed, scale, and compass widgets according to current settings.
+ * @brief Asks for a new map frame.
  *
  * @param event LVGL event pointer.
  */
@@ -926,7 +930,7 @@ static void mapInertiaTimerCb(lv_timer_t * t)
         float dy = mapView.velocityY * dt;
         mapView.scrollMap((int16_t)dx, (int16_t)dy);
 
-        bool renderBusy = mapView.isRendering() || mapView.isScrollDeferred();
+        bool renderBusy = mapView.isRendering();
         float currentFriction = renderBusy ? MAP_INERTIA_FRICTION : mapView.friction;
         mapView.velocityX *= currentFriction;
         mapView.velocityY *= currentFriction;
@@ -945,8 +949,6 @@ static void mapInertiaTimerCb(lv_timer_t * t)
         inertiaTickCount = 0;
 #endif
         lv_timer_pause(t);
-        mapView.setInertia(false);
-        mapView.commitScroll();
         triggerMapRedraw();
         lv_subject_set_int(&subject_map_state, MAP_MODE_MANUAL);
     }
@@ -985,7 +987,6 @@ static void scrollMapEvent(lv_event_t *event)
                 isScrollingMap = true;
                 mapView.velocityX = 0;
                 mapView.velocityY = 0;
-                mapView.setInertia(false);
                 lv_subject_set_int(&subject_map_state, MAP_MODE_MANUAL);
                 if (mapInertiaTimer != NULL)
                     lv_timer_pause(mapInertiaTimer);
@@ -1030,7 +1031,6 @@ static void scrollMapEvent(lv_event_t *event)
                 if (abs(mapView.velocityX) > MAP_INERTIA_VEL_THRESH || abs(mapView.velocityY) > MAP_INERTIA_VEL_THRESH)
                 {
                     lv_subject_set_int(&subject_map_state, MAP_MODE_INERTIA);
-                    mapView.setInertia(true);
                     if (mapInertiaTimer != NULL)
                         lv_timer_resume(mapInertiaTimer);
                 }
@@ -1038,7 +1038,6 @@ static void scrollMapEvent(lv_event_t *event)
                 {
                     mapView.velocityX = 0;
                     mapView.velocityY = 0;
-                    mapView.commitScroll();
                     triggerMapRedraw();
                 }
                 break;
@@ -1059,14 +1058,13 @@ static void zoomEvent(lv_event_t *event)
 {
     lv_event_stop_bubbling(event);
     lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(event);
-    if ( obj == btnZoomIn && ( zoom >= minZoom && zoom < maxZoom ) )
-        zoom++;
-    else if ( obj == btnZoomOut && ( zoom <= maxZoom && zoom > minZoom ) )
-        zoom--;
+    if (obj == btnZoomIn)
+        zoom = stepMapZoom(zoom, true);
+    else if (obj == btnZoomOut)
+        zoom = stepMapZoom(zoom, false);
 
     mapView.velocityX = 0;
     mapView.velocityY = 0;
-    mapView.setInertia(false);
     if (mapInertiaTimer != NULL)
         lv_timer_pause(mapInertiaTimer);
     mapView.updateMap();
@@ -1101,6 +1099,25 @@ static void updateNavEvent(lv_event_t *event)
 }
 
 /**
+ * @brief Report the map image as covering the area it fully contains.
+ *
+ * @details lv_image inherits NOT_COVER from its transparent background, so LVGL always drew the tileview
+ *          underneath. The map buffer is opaque RGB565 and never rotated or scaled.
+ *
+ * @param e LVGL event (LV_EVENT_COVER_CHECK).
+ */
+static void mapImageCoverCheckEvent(lv_event_t *e)
+{
+    lv_cover_check_info_t *info = (lv_cover_check_info_t *)lv_event_get_param(e);
+    lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(e);
+
+    if (info->res == LV_COVER_RES_MASKED)
+        return;
+    if (lv_area_is_in(info->area, &obj->coords, 0))
+        info->res = LV_COVER_RES_COVER;
+}
+
+/**
  * @brief Create Image for Map.
  *
  * @details Initializes and creates the image object for rendering the map on the specified screen.
@@ -1124,6 +1141,7 @@ static void createMapImage(_lv_obj_t *screen)
     map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
 
     lv_image_set_src(mapImage, &map_img_dsc);
+    lv_obj_add_event_cb(mapImage, mapImageCoverCheckEvent, LV_EVENT_COVER_CHECK, NULL);
 }
 
 /**
@@ -1245,12 +1263,18 @@ static void showLoggerSummary()
     snprintf(vbuf, sizeof(vbuf), "%02u:%02u", s.movingTimeSec / 60, s.movingTimeSec % 60);
     addRow("Moving time:", vbuf);
 
-    { char tmp[24]; snprintf(tmp, sizeof(tmp), "%.1f", s.maxSpeedKmh);
-      snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp); }
+    {
+        char tmp[24];
+        snprintf(tmp, sizeof(tmp), "%.1f", s.maxSpeedKmh);
+        snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp);
+    }
     addRow("Max speed:", vbuf);
 
-    { char tmp[24]; snprintf(tmp, sizeof(tmp), "%.1f", s.avgSpeedKmh);
-      snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp); }
+    {
+        char tmp[24];
+        snprintf(tmp, sizeof(tmp), "%.1f", s.avgSpeedKmh);
+        snprintf(vbuf, sizeof(vbuf), "%s km/h", tmp);
+    }
     addRow("Avg speed:", vbuf);
 
     snprintf(vbuf, sizeof(vbuf), "+%dm / -%dm", (int)s.gainPos, (int)s.gainNeg);
@@ -1468,14 +1492,12 @@ void createMainScr()
     lv_subject_add_observer_obj(&subject_lat, mapPositionObserverCb, mapTile, NULL);
     lv_subject_add_observer_obj(&subject_lon, mapPositionObserverCb, mapTile, NULL);
     btnZoomOut = lv_image_create(mapTile);
-    lv_image_set_src(btnZoomOut, zoomOutIconFile);
-    lv_image_set_scale(btnZoomOut,buttonScale);
+    setScaledIcon(btnZoomOut, zoomOutIconFile, buttonScale);
     lv_obj_update_layout(btnZoomOut);
     lv_obj_set_size(btnZoomOut,  48 * scaleBut, 48 * scaleBut);
     lv_obj_remove_flag(btnZoomOut, LV_OBJ_FLAG_SCROLLABLE);
     btnZoomIn = lv_image_create(mapTile);
-    lv_image_set_src(btnZoomIn, zoomInIconFile);
-    lv_image_set_scale(btnZoomIn,buttonScale);
+    setScaledIcon(btnZoomIn, zoomInIconFile, buttonScale);
     lv_obj_update_layout(btnZoomIn);
     lv_obj_set_size(btnZoomIn,  48 * scaleBut, 48 * scaleBut);
     lv_obj_remove_flag(btnZoomIn, LV_OBJ_FLAG_SCROLLABLE);
@@ -1523,7 +1545,6 @@ void createMainScr()
     lv_obj_align(btnToggle3D, LV_ALIGN_TOP_RIGHT, 0, 170);
 #endif
     toggle3DImg = lv_image_create(btnToggle3D);
-    lv_image_set_scale(toggle3DImg, buttonScale);
     lv_obj_center(toggle3DImg);
     lv_obj_add_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(btnToggle3D, toggle3DEvent, LV_EVENT_CLICKED, NULL);

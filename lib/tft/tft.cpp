@@ -2,8 +2,8 @@
  * @file tft.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief TFT definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "tft.hpp"
@@ -22,6 +22,8 @@ extern Storage storage;
 
 /**
  * @brief Turn on TFT (Wake up Mode) for ILI9488
+ *
+ * @param brightness Backlight level to restore.
  */
 void tftOn(uint8_t brightness)
 {
@@ -51,14 +53,11 @@ void touchCalibrate()
 
     if (f != NULL)
     {
+        if (!repeatCalib && storage.read(f, (char *)calData, 16) == 16)
+            calDataOK = 1;
+        storage.close(f);
         if (repeatCalib)
             remove(calibrationFile);
-        else
-            if (storage.read(f, (char *)calData, 16))
-            {
-                calDataOK = 1;
-                storage.close(f);
-            }
     }
     else
         ESP_LOGE(TAG, "Touch calibration doesn't exists");
@@ -114,14 +113,30 @@ void touchCalibrate()
  */
 void initTFT()
 {
-    tft.init();
-
-    #ifdef T4_S3
-    //   tft.enableFrameBuffer(false);
+    #ifdef MAKERF_MA028IPST
+        // GPIO1 is LCD_RESET on the schematic and is shared with GT911 RST.
+        // Address 0x5D is latched only if INT is low on the RST rising edge.
+        // Do this before tft.init() and leave LGFX pin_rst = -1 so the LCD is
+        // not reset again after the panel is programmed.
+        pinMode(TCH_I2C_INT, OUTPUT);
+        digitalWrite(TCH_I2C_INT, LOW);
+        pinMode(TCH_I2C_RST, OUTPUT);
+        digitalWrite(TCH_I2C_RST, LOW);
+        delay(20);
+        digitalWrite(TCH_I2C_RST, HIGH);
+        // ST7789V needs >=120 ms after RESX rises before the first command.
+        // LGFX pin_rst is -1, so no second reset adds margin here.
+        delay(150);
+        pinMode(TCH_I2C_INT, INPUT);
     #endif
 
-    #ifdef TDECK_ESP32S3
+    tft.init();
+
+    #if defined(TDECK_ESP32S3)
         tft.setRotation(1);
+    #elif defined(MAKERF_MA028IPST)
+        // Portrait: native 240×320, so the shorter edge is the x axis.
+        tft.setRotation(0);
     #endif
 
     TFT_HEIGHT = tft.height();

@@ -2,8 +2,8 @@
  * @file climbAnalyzer.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Climb profile analysis from loaded GPX track
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -38,7 +38,7 @@ public:
     const std::vector<ClimbSegment>& segments() const { return detectedSegments; }
     void clear();
 
-    void updatePosition(float lat, float lon, bool simMode, int simIndex, const TrackVector& track);
+    void updatePosition(float lat, float lon, const TrackVector& track);
 
 private:
     std::vector<ClimbSegment> detectedSegments;

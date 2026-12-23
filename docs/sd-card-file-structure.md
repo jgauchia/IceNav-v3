@@ -2,6 +2,17 @@
 
 IceNav reads all of its data — map tiles, vector maps, routes, tracks and waypoints — from the SD card. The [`SD Card File Structure`](../SD%20Card%20File%20Structure) folder in this repository is a reference example of that layout, handy as a template when preparing a card.
 
+## SD Card root files
+
+Besides the folders below, these files live in the root of the card:
+
+| File | Description |
+|---------|-------------|
+| `DIAG.log` | Written by the device: reset reason of each boot, crash summaries and the snapshots of the `mem` command |
+| `COREDUMP.elf` | Written by the device: core dump of the last crash, see [Crash diagnostics](../README.md#crash-diagnostics) |
+| `screenshot.png` | Written by the `scshot` command, see the [CLI documentation](cli.md) |
+| `firmware.bin` | Added manually: firmware installed from **Settings → Device → Firmware Upgrade** |
+
 ## SD Renderized Map Tile File structure
 
 Using [Maperitive](http://maperitive.net/) select your zone and generate your tiles. For that enter to `MAP-> Set Geometry bounds` draw or expand the square of your zone and run the command `generate-tiles minzoom=6 maxzoom=17`, It could takes long time, maybe 1 hour or more depending your area.
@@ -41,9 +52,34 @@ On SD Card vectorized files should be stored, in these folders structure:
 > sudo mkfs.vfat -F 32 -s 64 -S 512 /dev/sdX1
 > ```
 
+## SD PMTiles Map File structure
+
+IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of [Protomaps](https://protomaps.com/) basemaps straight from the card, with no conversion on a computer. One archive per zoom level, named like the native pack, so the firmware opens the one that matches the map zoom:
+
+      [ 📁 PMTILES ]
+            |_______ 🗺️ Z<zoom>.pmtiles
+            |_______ ...
+
+The extracts are generated with the [tools/pmtiles-extract.py](../tools/pmtiles-extract.py) script, which needs the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI and downloads only the tiles around your area; the [PMTiles Extracts](../README.md#pmtiles-extracts) section of the README covers its options. On the device, choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot. The archives go up to **zoom 15**: the basemap builds end there, so z16 and z17 have no PMTiles file.
+
+> [!NOTE]
+> The same **32 KB cluster size** tip of the vectorized maps applies here: one archive is read in many small seeks, and the cluster size is what decides how many sectors each one costs.
+
+## Map type and zoom detection
+
+At boot, and every time **Settings → Map** is opened, IceNav lists the `MAP`, `NAVMAP` and `PMTILES` folders and builds the map choices from what it finds:
+
+- **Map Type** lists only the map types present on the card. With none, it shows a disabled **NO MAP** entry and the default zoom controls are disabled too.
+- The **minimum and maximum zoom** of each type come from its folder and file names, and the zoom buttons, on the map and in the settings, skip the missing levels.
+- A zoom level counts only when its name matches exactly, in any case: a number for the `MAP` folders (`MAP/15`), `Z<zoom>.nav` and `Z<zoom>.pmtiles` for the packs. Renaming one, for example `MAP/17_off` or `Z8.nav.off`, leaves that level out without deleting it.
+- If the stored map type is not on the card, the first one found (PNG, VECTOR, PMTILES) is used and saved. If the stored default zoom does not exist, the closest lower level is used, or the lowest one when there is none below, and saved.
+- Each map type reads only its own files: a PMTiles zoom without its archive stays empty and never shows the `NAVMAP` pack.
+
 ## SD A* Route File structure
 
 A* Route files for IceNav can be generated using the **route_generator** utility, which is available on GitHub at [jgauchia/Tile-Generator](https://github.com/jgauchia/Tile-Generator). This program allows you to generate the A* route files required for IceNav navigation. Please refer to the Tile-Generator repository for detailed instructions and usage examples on generating and preparing your own route files.
+
+The folder in use follows the routing profile, selected from **Settings → Device → Routing Profile** (stored in the `routeSpeed` preference).
 
 On SD Card route files should be stored, in these folders structure:
 

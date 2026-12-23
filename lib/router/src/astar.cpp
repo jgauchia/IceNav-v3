@@ -2,16 +2,15 @@
  * @file astar.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  A* routing algorithm implementation with turn restrictions.
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "astar.hpp"
+#include <deque>
 #include <queue>
 #include <vector>
-#include <algorithm>
 #include <cmath>
-#include <climits>
 #include "esp_log.h"
 #include "PsramAllocator.hpp"
 #include "routeReader.hpp"
@@ -40,176 +39,273 @@ static constexpr uint32_t TURN_PENALTY_TENTHS   = 30u;   /**< 3 s extra per shar
 // Sentinel: state that represents "no incoming edge" (route origin).
 static constexpr uint32_t EDGE_NONE = UINT32_MAX;
 
-// Sentinel: empty slot in the state table. Never a valid state key: a real key
-// requires node < 2^32 and edge_in < 2^32, so the all-ones value is free.
-static constexpr uint64_t STATE_EMPTY = UINT64_MAX;
-
-// State key: (node << 32) | edge_in. Two states with the same node but different
-// incoming edge are distinct, which is required to enforce turn restrictions.
-static inline uint64_t stateKey(uint32_t node, uint32_t edge_in)
-{
-    return ((uint64_t)node << 32) | edge_in;
-}
-
-struct AStarState
-{
-    uint32_t f;
-    uint32_t g;
-    uint32_t node;
-    uint32_t edge_in;   // global edge index we arrived on; EDGE_NONE at source
-    bool operator>(const AStarState& o) const { return f > o.f; }
-};
-
-// splitmix64 finalizer: distributes state keys (node << 32) | edge_in over the
-// power-of-two slot range (the raw low bits alone would cluster badly).
-static uint64_t mix64(uint64_t x)
-{
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdULL;
-    x ^= x >> 33;
-    x *= 0xc4ceb9fe1a85ec53ULL;
-    x ^= x >> 33;
-    return x;
-}
+// Sentinel: no state, both for the origin's parent and for the end of a chain.
+static constexpr uint32_t STATE_NONE = UINT32_MAX;
 
 /**
- * @brief Flat open-addressing hash table for A* states, backed by PSRAM.
+ * @brief Growing array of uint32_t split in cache blocks, so it never needs a large free area.
+ */
+class BlockArray
+{
+public:
+    /**
+     * @brief Creates an empty array.
+     *
+     * @param source Cache that hands out the blocks.
+     */
+    explicit BlockArray(RouteCache& source)
+        : cache(source), shift(source.shift() - 2), mask((1u << shift) - 1) {}
+    BlockArray(const BlockArray&) = delete;
+    BlockArray& operator=(const BlockArray&) = delete;
+    ~BlockArray() { release(); }
+
+    /** @brief Element at a position below the reserved count. */
+    uint32_t& operator[](uint32_t i) const { return blocks[i >> shift][i & mask]; }
+
+    /**
+     * @brief Makes room for a number of elements.
+     *
+     * @param count Elements needed in total.
+     */
+    void reserve(uint32_t count)
+    {
+        while (((uint32_t)blocks.size() << shift) < count)
+        {
+            blocks.push_back(nullptr);
+            blocks.back() = reinterpret_cast<uint32_t*>(cache.takeBlock());
+        }
+    }
+
+    /** @brief Frees every block. */
+    void release()
+    {
+        for (uint32_t* block : blocks)
+            heap_caps_free(block);
+        blocks.clear();
+    }
+
+private:
+    std::vector<uint32_t*, PsramAllocator<uint32_t*>> blocks;
+    RouteCache& cache;
+    uint32_t    shift;
+    uint32_t    mask;
+};
+
+/**
+ * @brief A* states: a node and the edge used to reach it, with its cost and its parent.
  *
- * State key: (node << 32) | edge_in (see stateKey). Each state keeps its g
- * cost, the key of its parent state (path reconstruction and turn-angle
- * checks) and an expanded flag in four parallel contiguous arrays. Linear
- * probing, doubling when the load factor reaches 0.6. One structure replaces
- * the three per-state hash containers: no per-element heap allocation and a
- * single probe per lookup instead of a bucket-chain walk.
+ * @details States are stored in order of creation and never move, so they are named by their position.
+ *          Those of the same node are chained, and a hash table finds the chain of a node.
  */
 class StateTable
 {
 public:
-    explicit StateTable(uint32_t initial_capacity)
+    /**
+     * @brief Creates the table.
+     *
+     * @param source Cache that hands out the memory.
+     */
+    explicit StateTable(RouteCache& source)
+        : nodes(source), edges(source), costs(source), parents(source), nexts(source), heads(source)
     {
-        rehash(initial_capacity);
+        setCapacity(1u << 10);
     }
 
-    // Slot index for key, or UINT32_MAX when absent.
-    uint32_t findSlot(uint64_t key) const
+    uint32_t node(uint32_t state) const   { return nodes[state]; }              /**< Node of a state */
+    uint32_t edgeIn(uint32_t state) const { return edges[state]; }              /**< Edge a state arrives by */
+    uint32_t cost(uint32_t state) const   { return costs[state]; }              /**< Cost from the origin */
+    uint32_t size() const                 { return count; }                     /**< Number of states */
+
+    /** @brief State before this one in the route, STATE_NONE at the origin. */
+    uint32_t parent(uint32_t state) const
     {
-        uint32_t idx = (uint32_t)mix64(key) & mask;
-        while (keys[idx] != STATE_EMPTY)
+        const uint32_t index = parents[state] & ~EXPANDED;
+        return index == NO_PARENT ? STATE_NONE : index;
+    }
+
+    /** @brief Marks a state as expanded. Returns false when it already was. */
+    bool expand(uint32_t state)
+    {
+        if (parents[state] & EXPANDED)
+            return false;
+        parents[state] |= EXPANDED;
+        return true;
+    }
+
+    /** @brief How a new arrival at a node compares with the known ones. */
+    enum class Arrival
+    {
+        USEFUL,    /**< It may give a better route */
+        DOMINATED, /**< Another edge arrives so much cheaper that only a forbidden turn could justify it */
+        WORSE      /**< The same edge already arrives as cheap */
+    };
+
+    /**
+     * @brief Compares an arrival with the known states of its node.
+     *
+     * @param nodeId Node reached.
+     * @param edge   Edge used.
+     * @param g      Cost of the arrival.
+     * @return How it compares.
+     */
+    Arrival compare(uint32_t nodeId, uint32_t edge, uint32_t g) const
+    {
+        Arrival result = Arrival::USEFUL;
+        for (uint32_t state = heads[slotOf(nodeId)]; state != STATE_NONE; state = nexts[state])
         {
-            if (keys[idx] == key)
-                return idx;
-            idx = (idx + 1) & mask;
+            if (edges[state] == edge)
+            {
+                if (costs[state] <= g)
+                    return Arrival::WORSE;
+            }
+            else if (costs[state] + TURN_PENALTY_TENTHS <= g)
+                result = Arrival::DOMINATED;
         }
-        return UINT32_MAX;
+        return result;
     }
 
-    uint32_t gAt(uint32_t slot) const        { return gs[slot]; }
-    uint64_t parentAt(uint32_t slot) const   { return parents[slot]; }
-    bool     expandedAt(uint32_t slot) const { return expd[slot] != 0; }
-    void     markExpandedAt(uint32_t slot)   { expd[slot] = 1; }
-
-    // g cost of key, or UINT32_MAX (INF) when absent.
-    uint32_t getG(uint64_t key) const
+    /**
+     * @brief Adds a state or lowers the cost of the existing one.
+     *
+     * @param nodeId Node reached.
+     * @param edge   Edge used, EDGE_NONE at the origin.
+     * @param g      Cost from the origin.
+     * @param from   Parent state, STATE_NONE at the origin.
+     * @return The state.
+     */
+    uint32_t store(uint32_t nodeId, uint32_t edge, uint32_t g, uint32_t from)
     {
-        uint32_t slot = findSlot(key);
-        return (slot != UINT32_MAX) ? gs[slot] : UINT32_MAX;
-    }
-
-    // Parent state key of key, or UINT64_MAX when absent.
-    uint64_t getPrev(uint64_t key) const
-    {
-        uint32_t slot = findSlot(key);
-        return (slot != UINT32_MAX) ? parents[slot] : UINT64_MAX;
-    }
-
-    // Insert key or, when already present, update its g cost and parent key.
-    void upsert(uint64_t key, uint32_t g, uint64_t parent)
-    {
-        if (count * 5 >= (mask + 1) * 3)
-            rehash((mask + 1) * 2);
-        uint32_t idx = (uint32_t)mix64(key) & mask;
-        while (keys[idx] != STATE_EMPTY && keys[idx] != key)
-            idx = (idx + 1) & mask;
-        if (keys[idx] == STATE_EMPTY)
+        const uint32_t parentBits = from == STATE_NONE ? NO_PARENT : from;
+        uint32_t slot = slotOf(nodeId);
+        for (uint32_t state = heads[slot]; state != STATE_NONE; state = nexts[state])
         {
-            keys[idx] = key;
-            ++count;
+            if (edges[state] != edge)
+                continue;
+            costs[state]   = g;
+            parents[state] = parentBits | (parents[state] & EXPANDED);
+            return state;
         }
-        gs[idx]      = g;
-        parents[idx] = parent;
+
+        if (heads[slot] == STATE_NONE && ++nodeCount > capacity / 4 * 3)
+        {
+            setCapacity(capacity * 2);
+            slot = slotOf(nodeId);
+        }
+        const uint32_t state = count;
+        for (BlockArray* field : {&nodes, &edges, &costs, &parents, &nexts})
+            field->reserve(count + 1);
+        nodes[state]   = nodeId;
+        edges[state]   = edge;
+        costs[state]   = g;
+        parents[state] = parentBits;
+        nexts[state]   = heads[slot];
+        heads[slot]    = state;
+        ++count;
+        return state;
     }
 
 private:
-    // Allocate a power-of-two table of at least new_capacity slots and rehash
-    // the occupied entries into it.
-    void rehash(uint32_t new_capacity)
+    static constexpr uint32_t EXPANDED  = 0x80000000u; // top bit of parents
+    static constexpr uint32_t NO_PARENT = 0x7FFFFFFFu;
+
+    /**
+     * @brief Slot of the chain of a node, or the empty slot where it would go.
+     *
+     * @param nodeId Node to look for.
+     * @return Slot in heads.
+     */
+    uint32_t slotOf(uint32_t nodeId) const
     {
-        uint32_t cap = 1;
-        while (cap < new_capacity)
-            cap <<= 1;
+        // Fibonacci hashing: nearby nodes have consecutive numbers and would cluster.
+        uint32_t slot = (nodeId * 2654435769u) >> slotShift;
+        while (heads[slot] != STATE_NONE && nodes[heads[slot]] != nodeId)
+            slot = (slot + 1) & (capacity - 1);
+        return slot;
+    }
 
-        std::vector<uint64_t, PsramAllocator<uint64_t>> old_keys;
-        std::vector<uint32_t, PsramAllocator<uint32_t>> old_gs;
-        std::vector<uint8_t, PsramAllocator<uint8_t>>   old_expd;
-        std::vector<uint64_t, PsramAllocator<uint64_t>> old_parents;
-        old_keys.swap(keys);
-        old_gs.swap(gs);
-        old_expd.swap(expd);
-        old_parents.swap(parents);
-
-        mask  = cap - 1;
-        count = 0;
-        keys.resize(cap, STATE_EMPTY);
-        gs.resize(cap);
-        expd.assign(cap, 0);
-        parents.resize(cap);
-
-        for (uint32_t i = 0; i < old_keys.size(); ++i)
+    /**
+     * @brief Resizes the hash table and links every state again.
+     *
+     * @param slots Number of slots, a power of two.
+     */
+    void setCapacity(uint32_t slots)
+    {
+        capacity  = slots;
+        slotShift = 32 - __builtin_ctz(slots);
+        heads.release();
+        heads.reserve(slots);
+        for (uint32_t i = 0; i < slots; ++i)
+            heads[i] = STATE_NONE;
+        for (uint32_t state = 0; state < count; ++state)
         {
-            if (old_keys[i] == STATE_EMPTY)
-                continue;
-            uint32_t idx = (uint32_t)mix64(old_keys[i]) & mask;
-            while (keys[idx] != STATE_EMPTY)
-                idx = (idx + 1) & mask;
-            keys[idx]    = old_keys[i];
-            gs[idx]      = old_gs[i];
-            expd[idx]    = old_expd[i];
-            parents[idx] = old_parents[i];
-            ++count;
+            const uint32_t slot = slotOf(nodes[state]);
+            nexts[state] = heads[slot];
+            heads[slot]  = state;
         }
     }
 
-    std::vector<uint64_t, PsramAllocator<uint64_t>> keys;
-    std::vector<uint32_t, PsramAllocator<uint32_t>> gs;
-    std::vector<uint8_t, PsramAllocator<uint8_t>>   expd;
-    std::vector<uint64_t, PsramAllocator<uint64_t>> parents;
-    uint32_t mask  = 0;
-    uint32_t count = 0;
+    BlockArray nodes;
+    BlockArray edges;
+    BlockArray costs;
+    BlockArray parents;
+    BlockArray nexts;
+    BlockArray heads;
+    uint32_t   capacity  = 0;
+    uint32_t   slotShift = 0;
+    uint32_t   count     = 0;
+    uint32_t   nodeCount = 0;
+};
+
+/** @brief Entry of the priority queue. */
+struct QueueEntry
+{
+    uint32_t f;     /**< Estimated total cost */
+    uint32_t state; /**< State to expand */
+
+    /**
+     * @brief Orders entries by estimated total cost.
+     *
+     * @param o Entry to compare with.
+     * @return true when this entry costs more.
+     */
+    bool operator>(const QueueEntry& o) const { return f > o.f; }
 };
 
 /**
  * @brief Admissible heuristic: straight-line travel time at maximum road speed.
  *
- * @param node        Current global node index
- * @param dst_lat     Destination latitude in degrees
- * @param dst_lon     Destination longitude in degrees
- * @param cos_dst_lat Cosine of the destination latitude (for longitude compensation)
- * @param graph       Loaded graph
- * @param maxSpeedMs  Maximum speed in m/s for the active profile
+ * @param lat        Latitude of the node in degrees
+ * @param lon        Longitude of the node in degrees
+ * @param dstLat     Destination latitude in degrees
+ * @param dstLon     Destination longitude in degrees
+ * @param cosDstLat  Cosine of the destination latitude (for longitude compensation)
+ * @param maxSpeedMs Maximum speed in m/s for the active profile
  * @return Estimated cost in tenths of second, scaled by ASTAR_WEIGHT
  */
-static uint32_t heuristic(uint32_t node, float dst_lat, float dst_lon, float cos_dst_lat,
-                          const RouteReader& graph, float maxSpeedMs)
+static uint32_t heuristic(float lat, float lon, float dstLat, float dstLon, float cosDstLat, float maxSpeedMs)
 {
-    float alat, alon;
-    if (!graph.getNodeCoords(node, alat, alon))
-        return 0;
-    float dlat  = dst_lat - alat;
-    float dlon  = (dst_lon - alon) * cos_dst_lat;
+    float dlat  = dstLat - lat;
+    float dlon  = (dstLon - lon) * cosDstLat;
     float dist  = sqrtf(dlat * dlat + dlon * dlon) * METERS_PER_DEGREE;
     // WALK (<=10 km/h): h at the profile speed is already tight, keep it admissible.
     float weight = (maxSpeedMs < 3.0f) ? 1.0f : ASTAR_WEIGHT;
     return (uint32_t)(dist / maxSpeedMs * 10.f * weight);
+}
+
+/**
+ * @brief Tell whether the turn from one direction to another is sharper than 45 degrees.
+ *
+ * @param ax Incoming direction, east.
+ * @param ay Incoming direction, north.
+ * @param bx Outgoing direction, east.
+ * @param by Outgoing direction, north.
+ * @return true for a sharp turn; false when any of them is too short to tell.
+ */
+static bool isSharpTurn(float ax, float ay, float bx, float by)
+{
+    const float na = sqrtf(ax * ax + ay * ay);
+    const float nb = sqrtf(bx * bx + by * by);
+    return na > 1e-6f && nb > 1e-6f && (ax * bx + ay * by) / (na * nb) < TURN_MIN_ANGLE_COS;
 }
 
 /**
@@ -219,164 +315,128 @@ static uint32_t heuristic(uint32_t node, float dst_lat, float dst_lon, float cos
  * be honoured. The cost of an outgoing edge `e` from state `u` is increased by
  * the fixed TURN_PENALTY_TENTHS when the angle between the incoming and outgoing
  * edges exceeds 45 degrees (checked via dot < cos(45 deg), no acosf).
+ * An arrival that costs more than another one plus that penalty is discarded,
+ * unless the node has forbidden turns.
  *
- * @param graph        Loaded graph (RouteReader::load() must have succeeded)
- * @param src_node     Global index of the source node
- * @param dst_node     Global index of the destination node
- * @param maxSpeedKmh  Maximum speed in km/h for the active profile
+ * @param graph       Loaded graph (RouteReader::load() must have succeeded)
+ * @param srcNode     Global index of the source node
+ * @param dstNode     Global index of the destination node
+ * @param maxSpeedKmh Maximum speed in km/h for the active profile
  * @return TrackVector with route waypoints, or empty if no path found
  */
-TrackVector astarRoute(const RouteReader& graph, uint32_t src_node, uint32_t dst_node, float maxSpeedKmh)
+TrackVector astarRoute(const RouteReader& graph, uint32_t srcNode, uint32_t dstNode, float maxSpeedKmh)
 {
-    float maxSpeedMs = maxSpeedKmh / 3.6f;
-    const uint32_t INF = UINT32_MAX;
+    static constexpr uint32_t MAX_EXPANDED_STATES = 150000;
+    const float maxSpeedMs = maxSpeedKmh / 3.6f;
 
     TrackVector result;
 
-    float dst_lat, dst_lon;
-    if (!graph.getNodeCoords(dst_node, dst_lat, dst_lon))
+    float srcLat;
+    float srcLon;
+    float dstLat;
+    float dstLon;
+    if (!graph.getNodeCoords(srcNode, srcLat, srcLon) || !graph.getNodeCoords(dstNode, dstLat, dstLon))
         return result;
-    float cos_dst_lat = cosf(dst_lat * 3.14159265f / 180.f);
+    const float cosDstLat = cosf(dstLat * 3.14159265f / 180.f);
 
-    // One flat PSRAM table holds g cost, parent and expanded flag for every
-    // state (see StateTable). Contiguous storage: no per-element heap
-    // allocation and one probe per lookup.
-    StateTable states(1u << 11);
+    StateTable states(graph.blockCache());
+    std::priority_queue<QueueEntry, std::deque<QueueEntry, PsramAllocator<QueueEntry>>, std::greater<QueueEntry>> queue;
+    queue.push({heuristic(srcLat, srcLon, dstLat, dstLon, cosDstLat, maxSpeedMs),
+                states.store(srcNode, EDGE_NONE, 0, STATE_NONE)});
 
-    using PqStorage = std::vector<AStarState, PsramAllocator<AStarState>>;
-    using PQ = std::priority_queue<AStarState, PqStorage, std::greater<AStarState>>;
-    PqStorage pq_storage;
-    pq_storage.reserve(2048);
-    PQ pq(std::greater<AStarState>(), std::move(pq_storage));
-
-    uint64_t src_key = stateKey(src_node, EDGE_NONE);
-    states.upsert(src_key, 0u, UINT64_MAX);
-    pq.push({heuristic(src_node, dst_lat, dst_lon, cos_dst_lat, graph, maxSpeedMs),
-             0u, src_node, EDGE_NONE});
-
-    uint64_t dst_key = UINT64_MAX;
-    uint32_t expanded_states = 0;
-
-    static constexpr uint32_t MAX_EXPANDED_STATES = 150000;
-
-    while (!pq.empty())
+    auto isUseful = [&](uint32_t node, uint32_t edge, uint32_t g)
     {
-        AStarState top = pq.top(); pq.pop();
-        uint32_t u = top.node;
-        uint32_t in_edge = top.edge_in;
-        uint64_t key = stateKey(u, in_edge);
+        const StateTable::Arrival arrival = states.compare(node, edge, g);
+        return arrival == StateTable::Arrival::USEFUL ||
+               (arrival == StateTable::Arrival::DOMINATED && graph.hasTurns(node));
+    };
 
-        // Lazy deletion: discard stale priority-queue entries and states that
-        // were already expanded (their g cost is final).
-        uint32_t slot = states.findSlot(key);
-        if (slot == UINT32_MAX || top.g > states.gAt(slot))
+    uint32_t dstState = STATE_NONE;
+    uint32_t expandedStates = 0;
+
+    while (!queue.empty())
+    {
+        const uint32_t state = queue.top().state;
+        queue.pop();
+        // A state is queued again when its cost drops; only the first, cheapest one counts.
+        if (!states.expand(state))
             continue;
-        if (states.expandedAt(slot))
-            continue;
-        states.markExpandedAt(slot);
-        if (++expanded_states > MAX_EXPANDED_STATES)
+        if (++expandedStates > MAX_EXPANDED_STATES)
         {
-            ESP_LOGW(TAG_ASTAR, "A* budget reached (%u states expanded); route abandoned", expanded_states);
+            ESP_LOGW(TAG_ASTAR, "A* budget reached (%u states expanded); route abandoned", (unsigned)expandedStates);
             break;
         }
-        if (u == dst_node)
+        const uint32_t u = states.node(state);
+        if (u == dstNode)
         {
-            dst_key = key;
+            dstState = state;
             break;
         }
 
-        RouteEdge edge_buf[MAX_EDGES_PER_NODE];
-        uint32_t edge_count = 0;
-        if (!graph.getEdgesForNode(u, edge_buf, edge_count))
+        RouteEdge edgeBuf[MAX_EDGES_PER_NODE];
+        uint32_t edgeCount = 0;
+        uint32_t firstEdge = 0;
+        float ulat;
+        float ulon;
+        if (!graph.getEdgesForNode(u, edgeBuf, edgeCount, firstEdge) || !graph.getNodeCoords(u, ulat, ulon))
             continue;
 
-        uint32_t current_g = states.gAt(slot);
-
-        // Previous node (source of the incoming edge) — for the turn penalty.
-        // From the parent state key: (prev_node << 32) | prev_edge.
-        uint32_t prev_node = u;
-        {
-            uint64_t parent_key = states.parentAt(slot);
-            if (parent_key != UINT64_MAX)
-                prev_node = (uint32_t)(parent_key >> 32);
-        }
-
-        float ulat, ulon;
-        bool have_ulat = graph.getNodeCoords(u, ulat, ulon);
-        // cos(lat) for the turn vectors — hoisted once per expanded node.
-        const float cos_u_lat = have_ulat ? cosf(ulat * 3.14159265f / 180.f) : 0.f;
+        const uint32_t currentG  = states.cost(state);
+        const uint32_t inEdge    = states.edgeIn(state);
+        const uint32_t prevState = states.parent(state);
+        const float    cosULat   = cosf(ulat * 3.14159265f / 180.f);
+        const bool     turnsHere = inEdge != EDGE_NONE && graph.hasTurns(u);
 
         // Turn penalty only matters at junctions (degree >= 3): on a degree-2
         // node the only other edge is straight ahead or a U-turn, never a sharp
         // turn, so skip the coordinate fetches and angle computation entirely.
-        bool want_penalty = (in_edge != EDGE_NONE && edge_count > 2 &&
-                             prev_node != u && have_ulat);
-        float plat = 0.f, plon = 0.f;
-        if (want_penalty && !graph.getNodeCoords(prev_node, plat, plon))
-            want_penalty = false;
+        float plat = 0.f;
+        float plon = 0.f;
+        const bool wantPenalty = prevState != STATE_NONE && edgeCount > 2 && states.node(prevState) != u &&
+                                 graph.getNodeCoords(states.node(prevState), plat, plon);
 
-        for (uint32_t ei = 0; ei < edge_count; ++ei)
+        for (uint32_t ei = 0; ei < edgeCount; ++ei)
         {
-            const RouteEdge& e = edge_buf[ei];
-            // Turn restriction: (in_edge -> u) through u forbidden?
-            uint32_t e_global = graph.edgeGlobalForNode(u, ei);
-            if (in_edge != EDGE_NONE &&
-                graph.isTurnForbidden(u, in_edge, e_global))
-            {
+            const RouteEdge& e = edgeBuf[ei];
+            const uint32_t edge = firstEdge + ei;
+            if (turnsHere && graph.isTurnForbidden(u, inEdge, edge))
                 continue;
-            }
 
-            uint32_t add = 0;
-            if (want_penalty)
+            // Checked before reading the coordinates, which may cost an SD read.
+            uint32_t g = currentG + e.cost;
+            if (!isUseful(e.dst_node, edge, g))
+                continue;
+
+            // A node that is not in the file is the far end of a one-way street: it leads nowhere.
+            float alat;
+            float alon;
+            if (!graph.getNodeCoords(e.dst_node, alat, alon))
+                continue;
+
+            if (wantPenalty && isSharpTurn((ulon - plon) * cosULat, ulat - plat, (alon - ulon) * cosULat, alat - ulat))
             {
-                float alat, alon;
-                if (graph.getNodeCoords(e.dst_node, alat, alon))
-                {
-                    // Sharp turn (>45 deg) iff the projected dot product of
-                    // (incoming, outgoing) directions is below cos(45 deg).
-                    float ax = (ulon - plon) * cos_u_lat;
-                    float ay = ulat - plat;
-                    float bx = (alon - ulon) * cos_u_lat;
-                    float by = alat - ulat;
-                    float na = sqrtf(ax * ax + ay * ay);
-                    float nb = sqrtf(bx * bx + by * by);
-                    if (na > 1e-6f && nb > 1e-6f &&
-                        (ax * bx + ay * by) / (na * nb) < TURN_MIN_ANGLE_COS)
-                        add = TURN_PENALTY_TENTHS;
-                }
+                g += TURN_PENALTY_TENTHS;
+                if (!isUseful(e.dst_node, edge, g))
+                    continue;
             }
 
-            uint32_t ng = current_g + e.cost + add;
-            uint64_t nkey = stateKey(e.dst_node, e_global);
-            uint32_t neighbor_g = states.getG(nkey);
-            if (ng < neighbor_g)
-            {
-                states.upsert(nkey, ng, key);
-                uint32_t h = heuristic(e.dst_node, dst_lat, dst_lon,
-                                       cos_dst_lat, graph, maxSpeedMs);
-                pq.push({ng + h, ng, e.dst_node, e_global});
-            }
-
+            const uint32_t next = states.store(e.dst_node, edge, g, state);
+            queue.push({g + heuristic(alat, alon, dstLat, dstLon, cosDstLat, maxSpeedMs), next});
         }
     }
 
-    if (dst_key == UINT64_MAX || states.getG(dst_key) == INF)
+    if (dstState == STATE_NONE)
         return result;
 
-    uint64_t cur = dst_key;
-    while (cur != UINT64_MAX)
+    size_t length = 0;
+    for (uint32_t state = dstState; state != STATE_NONE; state = states.parent(state))
+        ++length;
+    result.resize(length);
+    for (uint32_t state = dstState; state != STATE_NONE; state = states.parent(state))
     {
-        uint32_t n = (uint32_t)(cur >> 32);
-        float nlat, nlon;
-        if (!graph.getNodeCoords(n, nlat, nlon))
-            break;
-        wayPoint wp{};
-        wp.lat = nlat;
-        wp.lon = nlon;
-        result.push_back(wp);
-        uint64_t parent_key = states.getPrev(cur);
-        cur = (parent_key != UINT64_MAX) ? parent_key : UINT64_MAX;
+        wayPoint& wp = result[--length];
+        if (!graph.getNodeCoords(states.node(state), wp.lat, wp.lon))
+            return TrackVector();
     }
-    std::reverse(result.begin(), result.end());
     return result;
 }

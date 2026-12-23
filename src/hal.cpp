@@ -2,8 +2,8 @@
  * @file hal.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Hardware Abstraction Layer initialization
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include <Arduino.h>
@@ -21,10 +21,16 @@
 #ifdef BME280
     #include "bme.hpp"
 #endif
+#ifdef DPS310
+    #include "dps310.hpp"
+#endif
 #ifdef ENABLE_IMU
     #include "imu.hpp"
 #endif
 
+/**
+ * @brief Initializes board pins, power management and the shared I2C devices.
+ */
 void initHAL()
 {
     #ifdef POWER_SAVE
@@ -63,6 +69,9 @@ void initHAL()
         i2c.begin(I2C_SDA_PIN, I2C_SCL_PIN);
         #ifdef BME280
             initBME();
+        #endif
+        #ifdef DPS310
+            initDPS310();
         #endif
         #ifdef IMU_MPU9250
             compass.init();

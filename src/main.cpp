@@ -2,8 +2,8 @@
  * @file main.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  ICENAV - ESP32 GPS Navigator main code
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include <Arduino.h>
@@ -29,6 +29,10 @@
 #ifdef BME280
     #include "bme.hpp"
     extern BME280_Driver bme;
+#endif
+#ifdef DPS310
+    #include "dps310.hpp"
+    extern DPS310_Driver dps310;
 #endif
 #if defined(COMPASS_AUTO) || defined(IMU_MPU9250)
     #include "compass.hpp"
@@ -92,6 +96,11 @@ void setup()
         // controller (and, on WAVESHARE_P4_35, the AXP2101 PMIC).
         bme.beginShared(I2C_PORT);
     #endif
+    #if defined(DPS310) && defined(TOUCH_CAPACITIVE)
+        // DPS310 shares the same LovyanGFX-owned I2C bus as the touch
+        // controller; same pattern as the BME280 above.
+        dps310.beginShared(I2C_PORT);
+    #endif
     #if defined(COMPASS_AUTO) && defined(TOUCH_CAPACITIVE)
         // Compass shares the same LovyanGFX-owned I2C bus; chip (QMC5883L
         // or HMC5883L) is auto-detected at runtime.
@@ -150,9 +159,7 @@ void setup()
         loadMainScreen();
     }
     else
-    {
         resumeSatSearch();
-    }
     vTaskResume(guiTaskHandle);
     forceMapRedraw();
 }

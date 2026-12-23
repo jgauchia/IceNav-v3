@@ -1,6 +1,6 @@
 /**
  * @file lv_conf.h
- * Configuration file for v9.3.0-dev
+ * Configuration file for v9.6.1
  */
 
 /*
@@ -26,8 +26,8 @@
    COLOR SETTINGS
  *====================*/
 
-/** Color depth: 1 (I1), 8 (L8), 16 (RGB565), 24 (RGB888), 32 (XRGB8888) */
-#define LV_COLOR_DEPTH 16
+/** Color format each display starts with. LV_COLOR_DEPTH is derived from it. */
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 
 /*=========================
    STDLIB WRAPPER SETTINGS
@@ -74,9 +74,6 @@
     #else
         #define LV_MEM_SIZE (48 * 1024U)           /*[bytes] (SRAM)*/
     #endif
-
-    /*Size of the memory expand for `lv_malloc()` in bytes*/
-    #define LV_MEM_POOL_EXPAND_SIZE (64 * 1024U) 
 
     /*Set an address for the memory pool instead of allocating it as a normal array. Can be in external SRAM too.*/
     #define LV_MEM_ADR 0     /*0: unused*/
@@ -228,6 +225,45 @@
     #if LV_USE_DRAW_SW_ASM == LV_DRAW_SW_ASM_CUSTOM
         #define  LV_DRAW_SW_ASM_CUSTOM_INCLUDE ""
     #endif
+
+    /** Map image (RGB565_SWAPPED) into the RGB565 framebuffer: copy and byte swap in one pass. */
+    #ifndef __ASSEMBLY__
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        int icenavBlendSwapped(void * dest, int destStride, const void * src, int srcStride,
+                               int width, int height);
+        int icenavBlendHalf(void * dest, int destStride, int width, int height, int color, int opa);
+        int icenavBlendHalfMasked(void * dest, int destStride, const void * mask, int maskStride,
+                                  int width, int height, int color);
+        int icenavBlendHalfSwapped(void * dest, int destStride, int width, int height, int color, int opa);
+        int icenavBlendHalfMaskedSwapped(void * dest, int destStride, const void * mask, int maskStride,
+                                         int width, int height, int color);
+        #ifdef __cplusplus
+        }
+        #endif
+    #endif
+    #if defined(CONFIG_IDF_TARGET_ESP32P4)
+        #define LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565(dsc) \
+            icenavBlendSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->src_buf, (dsc)->src_stride, \
+                               (dsc)->dest_w, (dsc)->dest_h)
+    #endif
+
+    /** Half opacity fills, as the controls over the map use: two pixels per word, same output. */
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_OPA(dsc) \
+        icenavBlendHalf((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->dest_w, (dsc)->dest_h, \
+                        lv_color_to_u16((dsc)->color), (dsc)->opa)
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_MASK(dsc) \
+        icenavBlendHalfMasked((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->mask_buf, (dsc)->mask_stride, \
+                              (dsc)->dest_w, (dsc)->dest_h, lv_color_to_u16((dsc)->color))
+
+    /** The same fills when the framebuffer holds byte-swapped pixels, as on the parallel panels. */
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_SWAPPED_WITH_OPA(dsc) \
+        icenavBlendHalfSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->dest_w, (dsc)->dest_h, \
+                               lv_color_to_u16((dsc)->color), (dsc)->opa)
+    #define LV_DRAW_SW_COLOR_BLEND_TO_RGB565_SWAPPED_WITH_MASK(dsc) \
+        icenavBlendHalfMaskedSwapped((dsc)->dest_buf, (dsc)->dest_stride, (dsc)->mask_buf, (dsc)->mask_stride, \
+                                     (dsc)->dest_w, (dsc)->dest_h, lv_color_to_u16((dsc)->color))
 
     /** Enable drawing complex gradients in software: linear at an angle, radial or conical */
     #define LV_USE_DRAW_SW_COMPLEX_GRADIENTS    0
@@ -426,8 +462,10 @@
 #define LV_USE_ASSERT_OBJ           0   /**< Check the object's type and existence (e.g. not deleted). (Slow) */
 
 /** Add a custom handler when assert happens e.g. to restart MCU. */
-#define LV_ASSERT_HANDLER_INCLUDE <stdint.h>
 #define LV_ASSERT_HANDLER while(1);     /**< Halt by default */
+
+/** Check the arguments of the public API. On by default since v9.6. */
+#define LV_USE_CHECK_ARG 0
 
 /*-------------
  * Debug
@@ -713,13 +751,6 @@
 #define LV_USE_CALENDAR   1
 #if LV_USE_CALENDAR
     #define LV_CALENDAR_WEEK_STARTS_MONDAY 1
-    #if LV_CALENDAR_WEEK_STARTS_MONDAY
-        #define LV_CALENDAR_DEFAULT_DAY_NAMES {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"}
-    #else
-        #define LV_CALENDAR_DEFAULT_DAY_NAMES {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"}
-    #endif
-
-    #define LV_CALENDAR_DEFAULT_MONTH_NAMES {"January", "February", "March",  "April", "May",  "June", "July", "August", "September", "October", "November", "December"}
     #define LV_USE_CALENDAR_HEADER_ARROW 1
     #define LV_USE_CALENDAR_HEADER_DROPDOWN 1
     #define LV_USE_CALENDAR_CHINESE 0

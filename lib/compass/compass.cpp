@@ -2,8 +2,8 @@
  * @file compass.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com) 
  * @brief Compass definition and functions - Native ESP-IDF drivers
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "compass.hpp"
@@ -108,6 +108,8 @@ bool QMC5883L_Driver::setSamples(uint8_t samples)
  * @param x Reference for X-axis raw value.
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
+ *
+ * @return True when new data was read.
  */
 bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -117,7 +119,8 @@ bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
         return false;
 
     uint8_t buffer[6];
-    readBytes(QMC5883L_REG_DATA, buffer, 6);
+    if (!readBytes(QMC5883L_REG_DATA, buffer, 6))
+        return false;
 
     x = (int16_t)(buffer[0] | (buffer[1] << 8));  // LSB first (little-endian)
     y = (int16_t)(buffer[2] | (buffer[3] << 8));
@@ -238,6 +241,8 @@ void HMC5883L_Driver::setSamples(uint8_t samples)
  * @param x Reference for X-axis raw value.
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
+ *
+ * @return True when new data was read.
  */
 bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -247,7 +252,8 @@ bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
         return false;
 
     uint8_t buffer[6];
-    readBytes(HMC5883L_REG_DATA, buffer, 6);
+    if (!readBytes(HMC5883L_REG_DATA, buffer, 6))
+        return false;
 
     // HMC5883L order: X MSB, X LSB, Z MSB, Z LSB, Y MSB, Y LSB (big-endian)
     x = (int16_t)((buffer[0] << 8) | buffer[1]);
@@ -351,17 +357,15 @@ void MPU9250_Driver::write8(uint8_t addr, uint8_t reg, uint8_t value)
  * @param reg    Starting register address.
  * @param buffer Destination buffer.
  * @param len    Number of bytes to read.
+ * @return true if all bytes were read.
  */
-void MPU9250_Driver::readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, size_t len)
+bool MPU9250_Driver::readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, size_t len)
 {
     #ifdef TOUCH_CAPACITIVE
         if (i2cPort >= 0)
-        {
-            lgfx::i2c::readRegister(i2cPort, addr, reg, buffer, len);
-            return;
-        }
+            return lgfx::i2c::readRegister(i2cPort, addr, reg, buffer, len).has_value();
     #endif
-    i2c.readBytes(addr, reg, buffer, len);
+    return i2c.readBytes(addr, reg, buffer, len) == len;
 }
 
 /**
@@ -510,7 +514,8 @@ void MPU9250_Driver::readSensor()
 
     // Read magnetometer data (6 bytes) + ST2 to complete read cycle
     uint8_t buffer[7];
-    readBytes(akAddr, AK8963_REG_DATA, buffer, 7);
+    if (!readBytes(akAddr, AK8963_REG_DATA, buffer, 7))
+        return;
 
     int16_t rawX = buffer[0] | (buffer[1] << 8);
     int16_t rawY = buffer[2] | (buffer[3] << 8);
@@ -655,6 +660,8 @@ bool Compass::initShared(int i2cPort)
  * @param x Reference variable for X-axis.
  * @param y Reference variable for Y-axis.
  * @param z Reference variable for Z-axis.
+ *
+ * @return True when the values are new.
  */
 bool Compass::read(float &x, float &y, float &z)
 {

@@ -2,11 +2,12 @@
  * @file storage.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Storage definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "storage.hpp"
+#include "dirCache.hpp"
 #include "../../include/hal.hpp"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -34,6 +35,12 @@ Storage storage;
  */
 namespace 
 {
+	/**
+	 * @brief Formats a byte count with its unit.
+	 *
+	 * @param size Size in bytes.
+	 * @return Text with two decimals and unit.
+	 */
 	std::string formatSize(uint64_t size)
 	{
 		static const char *suffixes[] = {"B","KB","MB","GB","TB"};
@@ -112,7 +119,45 @@ esp_err_t Storage::initSD()
 		return ESP_ERR_NO_MEM;
 	}
 
-	#if CONFIG_IDF_TARGET_ESP32P4
+	#ifdef SDMMC_1BIT
+		esp_err_t ret;
+
+		sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+		host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+
+		sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+		slot_config.width = 1;
+		slot_config.clk = (gpio_num_t)SD_CLK;
+		slot_config.cmd = (gpio_num_t)SD_CMD;
+		slot_config.d0 = (gpio_num_t)SD_D0;
+		#ifdef SDMMC_SLOT_FLAG_INTERNAL_PULLUP
+			slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+		#endif
+
+		ESP_LOGI(TAG, "Initializing SD card (SDMMC 1-bit)");
+
+		esp_vfs_fat_mount_config_t mount_config = {
+			.format_if_mount_failed = false,
+			.max_files = 20,
+			.allocation_unit_size = 0
+		};
+
+		ret = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot_config, &mount_config, &card);
+		if (ret != ESP_OK)
+		{
+			if (ret == ESP_FAIL)
+				ESP_LOGE(TAG, "Failed to mount filesystem.");
+			else
+				ESP_LOGE(TAG, "Failed to initialize the card (%s).", esp_err_to_name(ret));
+			return ret;
+		}
+
+		ESP_LOGI(TAG, "SD card initialized successfully");
+		sdmmc_card_print_info(stdout, card);
+		DirCache::attach(card);
+		isSdLoaded = true;
+		return ESP_OK;
+	#elif CONFIG_IDF_TARGET_ESP32P4
 		esp_err_t ret;
 
 		sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -166,6 +211,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -221,6 +267,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -255,9 +302,16 @@ void Storage::deinitSD()
 	if (!isSdLoaded)
 		return;
 
-	#if CONFIG_IDF_TARGET_ESP32P4 || !defined(SPI_SHARED)
+	#if defined(SDMMC_1BIT) || CONFIG_IDF_TARGET_ESP32P4 || !defined(SPI_SHARED)
 		if (card != nullptr)
-			esp_vfs_fat_sdcard_unmount("/sdcard", card);
+		{
+			esp_err_t err = esp_vfs_fat_sdcard_unmount("/sdcard", card);
+			if (err != ESP_OK)
+				ESP_LOGE(TAG, "Failed to unmount the SD card (%s).", esp_err_to_name(err));
+			else
+				DirCache::detach();
+			card = nullptr;
+		}
 	#else
 		SD.end();
 	#endif
@@ -402,6 +456,34 @@ FILE *Storage::open(const char *path, const char *mode)
 	FILE *file = fopen(path, mode);
 	xSemaphoreGive(sdMutex);
 	return file;
+}
+
+/**
+ * @brief Open a file that is one of many of the same folders, such as a map tile
+ *
+ * @details The folders are searched in memory. Give it back with releaseDirCache().
+ *
+ * @param path File path
+ * @return FILE* pointer open for reading, or nullptr on failure
+ */
+FILE *Storage::openCached(const char *path)
+{
+	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+		return nullptr;
+
+	DirCache::beginSearch();
+	FILE *file = fopen(path, "rb");
+	DirCache::endSearch();
+	xSemaphoreGive(sdMutex);
+	return file;
+}
+
+/**
+ * @brief Free the memory openCached() uses
+ */
+void Storage::releaseDirCache()
+{
+	DirCache::release();
 }
 
 /**
@@ -614,68 +696,6 @@ bool Storage::rmdir(const char *path)
 }
 
 /**
- * @brief Set the file position indicator
- *
- * @param file FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of fseek (0 on success, nonzero on error)
- */
-int Storage::seek(FILE *file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = fseek(file, offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
-}
-
-size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
-{
-    if (!file || !buffer)
-        return 0;
-    size_t totalRead = 0;
-    if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        ESP_LOGW(TAG, "seekAndRead: mutex timeout (off=%ld %u B)", offset, (unsigned)size);
-        return 0;
-    }
-    if (esp_ptr_internal(buffer))
-    {
-        fseek(file, offset, SEEK_SET);
-        totalRead = fread(buffer, 1, size, file);
-    }
-    else if (dmaBuffer)
-    {
-        long alignedOffset = offset - (offset % SD_SECTOR_SIZE);
-        size_t prefix = (size_t)(offset - alignedOffset);
-        fseek(file, alignedOffset, SEEK_SET);
-
-        size_t firstSkip = prefix;
-        while (totalRead < size)
-        {
-            size_t want = size - totalRead + firstSkip;
-            size_t toRead = (want > DMA_BUF_SIZE) ? DMA_BUF_SIZE : want;
-            size_t r = fread(dmaBuffer, 1, toRead, file);
-            if (r <= firstSkip)
-                break;
-            size_t usable = r - firstSkip;
-            if (usable > size - totalRead)
-                usable = size - totalRead;
-            memcpy(buffer + totalRead, dmaBuffer + firstSkip, usable);
-            totalRead += usable;
-            firstSkip = 0;
-        }
-    }
-    xSemaphoreGive(sdMutex);
-    return totalRead;
-}
-
-/**
  * @brief Read from a file using the VFS descriptor directly.
  *
  * @details Bypasses the stdio FILE buffer so the whole request reaches FatFs in one call,
@@ -734,27 +754,6 @@ size_t Storage::readDirect(FILE* file, uint8_t* buffer, size_t size)
 size_t Storage::readDirect(FILE* file, char* buffer, size_t size)
 {
 	return readDirect(file, reinterpret_cast<uint8_t*>(buffer), size);
-}
-
-/**
- * @brief Set the file position using the VFS descriptor directly.
- *
- * @param file   FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of lseek (resulting offset on success, -1 on error)
- */
-int Storage::seekDirect(FILE* file, long offset, int whence)
-{
-	if (!file)
-		return -1;
-
-	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
-
-	int res = (int)lseek(fileno(file), offset, whence);
-	xSemaphoreGive(sdMutex);
-	return res;
 }
 
 /**

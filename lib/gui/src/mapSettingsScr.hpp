@@ -2,8 +2,8 @@
  * @file mapSettingsScr.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Map Settings screen
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -27,9 +27,10 @@ static lv_obj_t *checkCompassRot;      /**< Switch for enabling compass rotation
 static lv_obj_t *checkSpeed;           /**< Switch for displaying speed on the map. */
 static lv_obj_t *checkScale;           /**< Switch for displaying map scale. */
 static lv_obj_t *checkClimb;           /**< Switch for displaying Climb Analyzer */
-static lv_obj_t *check3DMap;           /**< Switch for enabling 3D perspective view (vector only) */
+static lv_obj_t *check3DMap;           /**< Switch for enabling 3D perspective view, which a PNG map lacks */
 static lv_obj_t *list3DMap;            /**< List row container for the 3D Map option */
 
 
 static void mapSettingsEvents(lv_event_t *event);
 void createMapSettingsScr();
+void refreshMapSettingsScr();

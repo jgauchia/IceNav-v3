@@ -2,8 +2,8 @@
  * @file storage.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Storage definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -78,6 +78,8 @@ class Storage
         SDCardInfo getSDCardInfo();
         bool getSdLoaded() const;
         FILE *open(const char *path, const char *mode);
+        FILE *openCached(const char *path);
+        void releaseDirCache();
         int close(FILE *file);
         bool exists(const char *path);
         bool mkdir(const char *path);
@@ -88,11 +90,8 @@ class Storage
         size_t read(FILE* file, char* buffer, size_t size);
         size_t write(FILE* file, const uint8_t* buffer, size_t size);
         size_t write(FILE* file, const char* buffer, size_t size);
-        int seek(FILE* file, long offset, int whence);
-        size_t seekAndRead(FILE* file, long offset, uint8_t* buffer, size_t size);
         size_t readDirect(FILE* file, uint8_t* buffer, size_t size);
         size_t readDirect(FILE* file, char* buffer, size_t size);
-        int seekDirect(FILE* file, long offset, int whence);
         size_t seekAndReadDirect(FILE* file, long offset, uint8_t* buffer, size_t size);
         int print(FILE* file, const char* str);
         int println(FILE* file, const char* str);
