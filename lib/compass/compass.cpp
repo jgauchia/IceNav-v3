@@ -504,18 +504,20 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
  *
  * @details Checks data ready status and reads 6 bytes of magnetometer data.
  *          Applies sensitivity adjustment to raw values.
+ *
+ * @return True when new data was read.
  */
-void MPU9250_Driver::readSensor()
+bool MPU9250_Driver::readSensor()
 {
     // Check if data is ready
     uint8_t st1 = read8(akAddr, AK8963_REG_ST1);
     if (!(st1 & 0x01))
-        return;
+        return false;
 
     // Read magnetometer data (6 bytes) + ST2 to complete read cycle
     uint8_t buffer[7];
     if (!readBytes(akAddr, AK8963_REG_DATA, buffer, 7))
-        return;
+        return false;
 
     int16_t rawX = buffer[0] | (buffer[1] << 8);
     int16_t rawY = buffer[2] | (buffer[3] << 8);
@@ -528,6 +530,7 @@ void MPU9250_Driver::readSensor()
     magX = rawX * asaX * scale;
     magY = rawY * asaY * scale;
     magZ = rawZ * asaZ * scale;
+    return true;
 }
 
 /**
@@ -567,6 +570,64 @@ float MPU9250_Driver::getMagZ_uT() { return magZ; }
 #endif
 
 /**
+ * @brief Adds a reading to the circle.
+ *
+ * @param x X-axis value.
+ * @param y Y-axis value.
+ */
+void CircleFit::add(float x, float y)
+{
+    if (count == 0)
+    {
+        originX = x;
+        originY = y;
+    }
+
+    double dx = x - originX;
+    double dy = y - originY;
+    double r = dx * dx + dy * dy;
+
+    count++;
+    sumX += dx;
+    sumY += dy;
+    sumXX += dx * dx;
+    sumXY += dx * dy;
+    sumYY += dy * dy;
+    sumXR += dx * r;
+    sumYR += dy * r;
+}
+
+/**
+ * @brief Calculates the center of the circle.
+ *
+ * @param x Receives the X of the center, untouched without a result.
+ * @param y Receives the Y of the center, untouched without a result.
+ * @return False without readings, or when all of them are in a line.
+ */
+bool CircleFit::getCenter(float &x, float &y) const
+{
+    if (count < 3)
+        return false;
+
+    double meanX = sumX / count;
+    double meanY = sumY / count;
+    double meanR = (sumXX + sumYY) / count;
+    double xx = sumXX - sumX * meanX;
+    double xy = sumXY - sumX * meanY;
+    double yy = sumYY - sumY * meanY;
+    double xr = sumXR - sumX * meanR;
+    double yr = sumYR - sumY * meanR;
+
+    double det = xx * yy - xy * xy;
+    if (det <= xx * yy * 0.001)
+        return false;
+
+    x = (float)(originX + (xr * yy - yr * xy) / (2.0 * det));
+    y = (float)(originY + (yr * xx - xr * xy) / (2.0 * det));
+    return true;
+}
+
+/**
  * @brief Compass class constructor with default filter and calibration values.
  *
  */
@@ -574,7 +635,6 @@ Compass::Compass()
         : declinationAngle(0.22f), // default ~12.6 deg (Barcelona) in radians
           offX(0.0f), offY(0.0f),
           headingSmooth(0.0f), headingPrevious(0.0f),
-          minX(0.0f), maxX(0.0f), minY(0.0f), maxY(0.0f),
           kalmanFilterEnabled(true),
           kalmanFilter(0.01f, 0.1f, 1.0f, 0.0f)
 {
@@ -675,11 +735,13 @@ bool Compass::read(float &x, float &y, float &z)
 #endif
 
 #ifdef IMU_MPU9250
-    IMU.readSensor();
-    x = IMU.getMagX_uT();
-    y = IMU.getMagY_uT();
-    z = IMU.getMagZ_uT();
-    newData = true;
+    newData = IMU.readSensor();
+    if (newData)
+    {
+        x = IMU.getMagX_uT();
+        y = IMU.getMagY_uT();
+        z = IMU.getMagZ_uT();
+    }
 #endif
 
 #if defined(ICENAV_BOARD) || defined(WAVESHARE_P4_43)
@@ -693,8 +755,8 @@ bool Compass::read(float &x, float &y, float &z)
 /**
  * @brief Calculates the heading (in degrees) from the magnetometer data.
  *
- * @details Applies calibration offsets, tilt compensation via IMU accelerometer
- *          (when available), and Kalman filter if enabled.
+ * @details Applies the spike filter, calibration offsets, tilt compensation via
+ *          IMU accelerometer (when available), and Kalman filter if enabled.
  *
  * @return Heading in degrees.
  */
@@ -713,6 +775,10 @@ int Compass::getHeading()
             headingDeg -= 360;
         return headingDeg;
     }
+
+    x = filterX.update(x);
+    y = filterY.update(y);
+    z = filterZ.update(z);
 
     float hx = x - offX;
     float hy = y - offY;
@@ -775,7 +841,8 @@ int Compass::getHeading()
  * @brief Performs compass calibration routine.
  *
  * @details Guides the user through a calibration process using the screen and touch input.
- * 			Saves the calculated X and Y offsets to persistent configuration.
+ * 			Saves the center of the turn as X and Y offsets to persistent configuration,
+ * 			or keeps the previous ones when the sensor gave no valid reading.
  */
 void Compass::calibrate()
 {
@@ -816,24 +883,12 @@ void Compass::calibrate()
     vTaskDelay(pdMS_TO_TICKS(1000));
 
     unsigned long calTimeWas = millisIDF();
-
-    read(x, y, z);
-
-    maxX = minX = x;
-    maxY = minY = y;
+    CircleFit circle;
 
     while (cal)
     {
-        read(x, y, z);
-
-        if (x > maxX)
-            maxX = x;
-        if (x < minX)
-            minX = x;
-        if (y > maxY)
-            maxY = y;
-        if (y < minY)
-            minY = y;
+        if (read(x, y, z))
+            circle.add(x, y);
 
         int secmillis = millisIDF() - calTimeWas;
         int secs = (int)((COMPASS_CAL_TIME - secmillis + 1000) / 1000);
@@ -848,15 +903,13 @@ void Compass::calibrate()
         compassCalSprite.pushSprite(0,0);
 
         if (secs == 0)
-        {
-            offX = (maxX + minX) / 2;
-            offY = (maxY + minY) / 2;
             cal = 0;
-        }
     }
 
+    bool calibrated = circle.getCenter(offX, offY);
+
     compassCalSprite.setTextSize(1);
-    compassCalSprite.drawCenterString("DONE!", tft.width() >> 1, 340 * scale, fontLarge);
+    compassCalSprite.drawCenterString(calibrated ? "DONE!" : "NO DATA", tft.width() >> 1, 340 * scale, fontLarge);
     compassCalSprite.drawCenterString("TOUCH TO CONTINUE.", tft.width() >> 1, 380 * scale, fontSmall);
 
     compassCalSprite.pushSprite(0,0);
@@ -867,8 +920,11 @@ void Compass::calibrate()
 
     compassCalSprite.deleteSprite();
 
-    cfg.saveFloat(PKEYS::KCOMP_OFFSET_X, offX);
-    cfg.saveFloat(PKEYS::KCOMP_OFFSET_Y, offY);
+    if (calibrated)
+    {
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_X, offX);
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_Y, offY);
+    }
 }
 
 /**

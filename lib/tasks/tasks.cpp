@@ -437,7 +437,7 @@ void sensorTask(void *pvParameters)
                 xSemaphoreGive(sensorMutex);
             }
 
-            #ifdef ENABLE_IMU
+            #ifdef MPU6050
             {
                 float ax = 0.0f;
                 float ay = 0.0f;
