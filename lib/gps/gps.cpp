@@ -252,23 +252,33 @@ void Gps::getGPSData()
     // Fix Mode
     gpsData.fixMode = fix.status;
 
+    // Latitude and Longitude: before the time block, calculateSun() needs the position of this fix
+    if (fix.valid.location)
+    {
+        gpsData.latitude = getLat();
+        gpsData.longitude = getLon();
+    }
+
     // Time and Date
     if (fix.valid.time && fix.valid.date)
     {
         static uint8_t lastSunDay = 0xFF;
+        static bool sunFromGps = false; // Sun times already calculated with a GPS position
         if (!setTime)
         {
             ESP_LOGV(TAG, "Get date, time, Sunrise and Sunset");
             String TZ = cfg.isKey(CONFKEYS::KDEF_TZ) ? cfg.getString(CONFKEYS::KDEF_TZ, "") : "UTC";
             setLocalTime(fix.dateTime, getPosixTZ(TZ.c_str()));
             calculateSun();
+            sunFromGps = fix.valid.location;
             lastSunDay = fix.dateTime.date;
             setTime = true;
             lv_subject_set_int(&subject_sunrise, lv_subject_get_int(&subject_sunrise) + 1);
         }
-        else if (fix.dateTime.date != lastSunDay)
+        else if (fix.dateTime.date != lastSunDay || (fix.valid.location && !sunFromGps))
         {
             calculateSun();
+            sunFromGps = sunFromGps || fix.valid.location;
             lastSunDay = fix.dateTime.date;
             lv_subject_set_int(&subject_sunrise, lv_subject_get_int(&subject_sunrise) + 1);
         }
@@ -281,13 +291,6 @@ void Gps::getGPSData()
     // Speed
     if (fix.valid.speed)
         gpsData.speed = (uint16_t)fix.speed_kph();
-
-    // Latitude and Longitude
-    if (fix.valid.location)
-    {
-        gpsData.latitude = getLat();
-        gpsData.longitude = getLon();
-    }
 
     // Heading
     if (fix.valid.heading)
@@ -556,7 +559,7 @@ long Gps::openAutoBaud()
  * @brief Set system local time from GPS time and timezone.
  *
  * @details Converts the provided GPS time to a struct tm, sets the system time, applies the timezone,
- * 			and logs both the local and UTC time. Also calculates and stores the UTC offset in gpsData.UTC.
+ * 			and logs both the local and UTC time.
  *
  * @param gpsTime The GPS time (NeoGPS::time_t) to set as system time.
  * @param tz The timezone string (POSIX TZ format).
@@ -588,17 +591,6 @@ void Gps::setLocalTime(NeoGPS::time_t gpsTime, const char* tz)
     ESP_LOGI(TAG, "Current local time: %s",buffer);
     strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S %Z", tmUTC);
     ESP_LOGI(TAG, "Current UTC time: %s", buffer);
-
-    
-    int UTC = tmLocal->tm_hour - tmUTC->tm_hour;
-    if (UTC > 12) 
-        UTC -= 24;
-    else if (UTC < -12)
-        UTC += 24;
-    
-    gpsData.UTC  = UTC;
-
-    ESP_LOGI(TAG, "UTC: %i", UTC);
 }
 
 /**
@@ -702,28 +694,48 @@ void Gps::simFakeGPS(const TrackVector& trackData, uint16_t speed, uint16_t refr
 }
 
 /**
+ * @brief Writes a sun event as local time (HH:MM), using the system time zone.
+ *
+ * @param utcMidnight 0h UTC of the day of the event, in Unix time.
+ * @param utcHours Hours from utcMidnight. It can be negative or above 24, and NaN if the event does not happen.
+ * @param out Output buffer.
+ * @param outSize Size of the output buffer.
+ */
+static void formatSunTime(time_t utcMidnight, double utcHours, char *out, size_t outSize)
+{
+    if (std::isnan(utcHours))
+    {
+        snprintf(out, outSize, "--:--");
+        return;
+    }
+
+    time_t eventTime = utcMidnight + (time_t)lround(utcHours * 60.0) * 60;
+    struct tm localEvent;
+    localtime_r(&eventTime, &localEvent);
+    strftime(out, outSize, "%H:%M", &localEvent);
+}
+
+/**
  * @brief Calculate Sunrise and Sunset based on current GPS position and date.
  *
+ * @details The times are stored as local time. "--:--" means that the sun does not rise or set that day.
  */
 void calculateSun()
 {
+    constexpr double UNIX_EPOCH_JD = 2440587.5; // Julian day of 1970-01-01 at 0h UTC
+    const JulianDay day(2000 + fix.dateTime.year, fix.dateTime.month, fix.dateTime.date);
+    const time_t utcMidnight = (time_t)((day.JD - UNIX_EPOCH_JD) * 86400.0);
     double transit;
     double sunrise;
     double sunset;
-    calcSunriseSunset(2000 + fix.dateTime.year,
-                        fix.dateTime.month,
-                        fix.dateTime.date,
+    calcSunriseSunset(day,
                         gps.gpsData.latitude,
                         gps.gpsData.longitude,
                         transit,
                         sunrise,
                         sunset);
-    int hours = (int)sunrise + gps.gpsData.UTC;
-    int minutes = (int)round(((sunrise + gps.gpsData.UTC) - hours) * 60);
-    snprintf(gps.gpsData.sunriseHour, 6, "%02d:%02d", hours, minutes);
-    hours = (int)sunset + gps.gpsData.UTC;
-    minutes = (int)round(((sunset + gps.gpsData.UTC) - hours) * 60);
-    snprintf(gps.gpsData.sunsetHour, 6, "%02d:%02d", hours, minutes);
+    formatSunTime(utcMidnight, sunrise, gps.gpsData.sunriseHour, sizeof(gps.gpsData.sunriseHour));
+    formatSunTime(utcMidnight, sunset, gps.gpsData.sunsetHour, sizeof(gps.gpsData.sunsetHour));
     ESP_LOGI(TAG, "Sunrise: %s", gps.gpsData.sunriseHour);
     ESP_LOGI(TAG, "Sunset: %s", gps.gpsData.sunsetHour);
 }

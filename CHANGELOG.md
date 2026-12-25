@@ -41,6 +41,9 @@ routes and settings are kept.
   ([#411](https://github.com/jgauchia/IceNav-v3/pull/411))
 - **Time zones** updated to IANA 2026e: Morocco, Kazakhstan, western Canada and others, by @CyberNativeAI.
   ([#410](https://github.com/jgauchia/IceNav-v3/pull/410))
+- **Sunrise and sunset** use your GPS position as soon as there is a fix. Without default coordinates they were wrong until the
+  next day. The local time is now right everywhere: it could be 30 minutes off, or show times such as `07:-1`. `--:--` means that
+  the sun does not rise or set that day.
 - **Zoom buttons** keep the point you are looking at in the centre, by @Slocan.
   ([#399](https://github.com/jgauchia/IceNav-v3/issues/399))
 - **Waypoints** with empty GPX elements no longer crash the device.
