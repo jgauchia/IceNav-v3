@@ -6,6 +6,7 @@
  * @date 2026-12
  */
 
+#include "sdkconfig.h"
 #include "connectivity.hpp"
 
 #if !defined(RADIO_NONE) && !CONFIG_IDF_TARGET_ESP32P4

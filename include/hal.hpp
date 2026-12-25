@@ -301,8 +301,8 @@
     static constexpr uint8_t SD_D2       = GPIO_NUM_41;
     static constexpr uint8_t SD_D3       = GPIO_NUM_42;
 
-    static constexpr uint8_t C6_SDIO_CLK = GPIO_NUM_19;
-    static constexpr uint8_t C6_SDIO_CMD = GPIO_NUM_18;
+    static constexpr uint8_t C6_SDIO_CLK = GPIO_NUM_18;
+    static constexpr uint8_t C6_SDIO_CMD = GPIO_NUM_19;
     static constexpr uint8_t C6_SDIO_D0  = GPIO_NUM_14;
     static constexpr uint8_t C6_SDIO_D1  = GPIO_NUM_15;
     static constexpr uint8_t C6_SDIO_D2  = GPIO_NUM_16;
@@ -335,8 +335,8 @@
     static constexpr uint8_t SD_D2       = GPIO_NUM_41;
     static constexpr uint8_t SD_D3       = GPIO_NUM_42;
 
-    static constexpr uint8_t C6_SDIO_CLK = GPIO_NUM_19;
-    static constexpr uint8_t C6_SDIO_CMD = GPIO_NUM_18;
+    static constexpr uint8_t C6_SDIO_CLK = GPIO_NUM_18;
+    static constexpr uint8_t C6_SDIO_CMD = GPIO_NUM_19;
     static constexpr uint8_t C6_SDIO_D0  = GPIO_NUM_14;
     static constexpr uint8_t C6_SDIO_D1  = GPIO_NUM_15;
     static constexpr uint8_t C6_SDIO_D2  = GPIO_NUM_16;

@@ -31,19 +31,6 @@ public:
     size_t readBytes(uint8_t addr, uint8_t reg, uint8_t* buffer, size_t len);
     size_t readBytesRaw(uint8_t addr, uint8_t* buffer, size_t len);
 
-    bool lock(TickType_t timeout = pdMS_TO_TICKS(I2C_MUTEX_TIMEOUT_MS))
-    {
-        if (!initialized || i2cMutex == nullptr)
-            return false;
-        return xSemaphoreTake(i2cMutex, timeout) == pdTRUE;
-    }
-
-    void unlock()
-    {
-        if (initialized && i2cMutex != nullptr)
-            xSemaphoreGive(i2cMutex);
-    }
-
 private:
     i2c_master_bus_handle_t busHandle;
     uint32_t busFreq;

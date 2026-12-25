@@ -95,14 +95,6 @@ Currently, IceNav works with the following hardware setups and specs
 | [WAVESHARE ESP32-P4-WIFI6 4.3inch Development Board](https://www.waveshare.com/product/esp32-related/displays/lcd-mipi/esp32-p4-wifi6-touch-lcd-4.3.htm) | 32M | 32M | ``` [env:WAVESHARE_P4_43] ``` | ✔️ YES   |
 
 
-> [!IMPORTANT]
-> Known Issue: ESP32-P4 + ESP32-C6 — Reboots with SD + WiFi 
->On boards that pair an ESP32-P4 with an ESP32-C6 co-processor (e.g. WAVESHARE_P4_43), enabling WiFi while an SD card is mounted via SDMMC can cause intermittent crashes or reboots. The backtrace typically shows `sdio_read` → `xRingbufferCreateStatic`.
->**Root cause:** The SDMMC peripheral is shared between the SD card slot and the C6 SDIO link. The ESP-Hosted MCU firmware does not properly serialise concurrent access, leading to a corrupted ring buffer allocation and a system panic.
->This is a known ESP-Hosted firmware bug, tracked upstream at https://github.com/espressif/esp-hosted-mcu/issues/144 and #184. Espressif has acknowledged it; a fix is expected in a future release.
->**Workaround:** Disable WiFi via CLI Settings 
-
-
 If the board has a BOOT button it is possible to use power saving functions.
 To do this, simply include the following Build Flags in the required env in platformio.ini
 
@@ -344,26 +336,22 @@ The map type is a user preference, not a command: `kset mapType 0` for PNG tiles
 
 For more details about these commands, see [CLI documentation](docs/cli.md).
 
-## Web File Server 
+## Web File Server
 
-IceNav has a small web file server (https://youtu.be/IYLcdP40cU4) to manage existing files on the SD card.
-An active WiFi connection is required (to do this, see how to do it using CLI).
+IceNav has a small web file server to manage the files on the SD card from the browser of a computer or a phone
+([video of an earlier version](https://youtu.be/IYLcdP40cU4)). With it you can:
 
-The Web File Server will start automatically if default automatic network connection is enabled (see CLI).
+* **Upload** files with the button, or drop files and folders anywhere on the page. If a file with that name already exists, it is replaced only when the new one has arrived complete.
+* **Download** a file, or a whole folder as a ZIP.
+* **Delete** files and folders. The page asks first, and the track being recorded is protected.
+* **Restart** the device, which is needed to use new maps and routes.
 
-To access the Web File Server, simply use any browser and go to the following address: http://icenav.local
+To open it:
 
-**Known issue (ESP32-P4 boards):** uploading files crashes the device
-(`assert failed: sdio_rx_get_buffer`). This is a known upstream bug in the ESP-Hosted SDIO
-driver used for WiFi on the C6 co-processor
-([espressif/esp-hosted-mcu#144](https://github.com/espressif/esp-hosted-mcu/issues/144),
-[#184](https://github.com/espressif/esp-hosted-mcu/issues/184)), not fixable from this project.
-Two triggers confirmed: uploading a file larger than ~100KB, and uploading any file (even a
-few hundred bytes) into a new folder that has to be created on the SD card. Uploading into an
-existing folder works fine for small files. Downloading files is not affected. Track the
-upstream issues for a fix.
+1. Connect the device to your WiFi network with the CLI, `nmcli connect your_ssid password "your_password"`, and restart it. The server only starts if the WiFi is connected during start-up, so keep the automatic connection enabled (`nmcli auto enable`).
+2. Open http://icenav.local in a browser on the same network. If the name is not found, use the IP address shown by `nmcli status`.
 
-   
+The server is enabled by default. `webfile disable` and `webfile enable` turn it off and on from the next restart.
 
 ## Special thanks to....
 * [@hpsaturn](https://github.com/hpsaturn) Thanks to him and his knowledge, this project is no longer sitting in a drawer :smirk:.
@@ -385,7 +373,7 @@ upstream issues for a fix.
 * 3DPrint case for an ESP32S3 Makerfabs Parallel board thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Preferences Library [Easy Preferences](https://github.com/hpsaturn/easy-preferences) thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Wifi CLI manager [esp32-wifi-cli](https://github.com/hpsaturn/esp32-wifi-cli) thanks to [@hpsaturn](https://github.com/hpsaturn)
-* Web file server based in [@smford](https://github.com/smford) [esp32-asyncwebserver-fileupload-example](https://github.com/smford/esp32-asyncwebserver-fileupload-example)
+* ZIP downloads of the web file server made with [JSZip](https://github.com/Stuk/jszip) thanks to [@Stuk](https://github.com/Stuk)
 * Solar sunset and sunrise [SolarCalculator](https://github.com/jpb10/SolarCalculator) thanks to [@jpb10](https://github.com/jpb10)
 
 

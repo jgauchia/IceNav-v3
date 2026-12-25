@@ -24,6 +24,8 @@ routes and settings are kept.
 
 - **3D view**: it is drawn from the map data instead of tilting the finished 2D image, with the track, the waypoint and the labels.
   As before, it works with vector maps, now including PMTiles.
+- **Web file server**: new page, which also works well on a phone. Files can be chosen with a button besides dropping them, there
+  is a progress bar with `Cancel`, and it asks before deleting.
 - **Map settings**: the map type and the rotation are dropdowns, and active switches use the accent colour.
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
@@ -57,10 +59,15 @@ routes and settings are kept.
 - **Climb profile**: the data of the previous track is cleared when the route changes.
 - **Track data** is protected while the screen, the navigation and the map use it at the same time.
 - **Web file server, uploads**: the device no longer freezes when a file cannot be saved or the WiFi drops, and no file of a
-  large upload is lost. The page says how many files were uploaded and which ones failed, and unfinished files are deleted.
+  large upload is lost, nor of a folder with more than 100 files. The 512 MB limit is gone. If an upload fails or is cancelled,
+  the file that was there before is kept. The page says how many files were uploaded and which ones failed.
+- **Web file server, several tabs**: a file is no longer deleted or replaced in the folder that another tab had open. The track
+  being recorded can no longer be deleted or replaced.
 - **Web file server, downloads**: files no longer arrive cut without warning on boards with the SD card on its own SPI bus, such as
   the IceNav board. On any board, a download that fails is now shown as failed.
 - **Web file server, names**: files and folders with an apostrophe can be opened, downloaded and deleted.
+- **ESP32-P4 + ESP32-C6 boards**: uploading files with the web file server no longer restarts the device. The versions of the WiFi
+  driver are now fixed, because the newest ones kept the WiFi from starting.
 - **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
 - **Touch**: on boards with the FT5x06 controller, such as the IceNav board, a failed read is no longer taken as a touch. On the
@@ -77,6 +84,8 @@ routes and settings are kept.
   ([#409](https://github.com/jgauchia/IceNav-v3/pull/409), [#412](https://github.com/jgauchia/IceNav-v3/pull/412))
 - ESP32-S3 with octal PSRAM: 64-byte cache lines, which read it faster.
 - Maps and SD access use less PSRAM, and the firmware is built with `-O3`.
+- The web file server reads and writes the SD card in large blocks, so uploads and downloads take less time.
+- 8 KB more of internal RAM free: the main loop task, which had nothing left to do, ends after start-up.
 
 ### Known issues
 

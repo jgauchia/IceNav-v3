@@ -33,21 +33,13 @@
 #endif
 
 /**
- * @brief Structure for SD Card Information
- *
- * @details Contains descriptive and capacity-related information about an SD card,
- * 			including its name, capacity, sector size, read block length, type, and space details.
+ * @brief Type and space of the SD card, all zero without a card
  */
 struct SDCardInfo
 {
-    std::string name;         /**< Card name */
-    std::string capacity;     /**< Card capacity as a string */
-    int sector_size;          /**< Size of a sector in bytes */
-    int read_block_len;       /**< Read block length in bytes */
-    std::string card_type;    /**< Card type (e.g., SDHC, SDXC) */
-    std::string total_space;  /**< Total space as a string */
-    std::string free_space;   /**< Free space as a string */
-    std::string used_space;   /**< Used space as a string */
+    const char *cardType = "";  /**< Card type (e.g., SDHC/SDXC) */
+    uint64_t totalBytes = 0;    /**< Size of the filesystem */
+    uint64_t freeBytes = 0;     /**< Free space */
 };
 
 /**
@@ -85,6 +77,7 @@ class Storage
         bool mkdir(const char *path);
         bool remove(const char *path);
         bool rmdir(const char *path);
+        bool rename(const char *from, const char *to);
         size_t size(const char *path);
         size_t read(FILE* file, uint8_t* buffer, size_t size);
         size_t read(FILE* file, char* buffer, size_t size);
@@ -92,6 +85,7 @@ class Storage
         size_t write(FILE* file, const char* buffer, size_t size);
         size_t readDirect(FILE* file, uint8_t* buffer, size_t size);
         size_t readDirect(FILE* file, char* buffer, size_t size);
+        size_t writeDirect(FILE* file, const uint8_t* buffer, size_t size);
         size_t seekAndReadDirect(FILE* file, long offset, uint8_t* buffer, size_t size);
         int print(FILE* file, const char* str);
         int println(FILE* file, const char* str);

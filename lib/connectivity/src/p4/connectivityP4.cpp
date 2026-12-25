@@ -7,6 +7,7 @@
  * @date 2026-12
  */
 
+#include "sdkconfig.h"
 #include "connectivity.hpp"
 
 #if !defined(RADIO_NONE) && CONFIG_IDF_TARGET_ESP32P4
@@ -14,7 +15,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <esp_log.h>
-#include "hal.hpp"
+#include "../../../../include/hal.hpp"
 
 static const char *CONN_TAG = "CONNECTIVITY";
 static const char *CONN_HOSTNAME = "icenav";
