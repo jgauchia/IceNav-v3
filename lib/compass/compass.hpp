@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <EasyPreferences.hpp>
 #include "i2c_espidf.hpp"
 #include "i2c_driver_base.hpp"
@@ -140,7 +141,7 @@ public:
     #ifdef TOUCH_CAPACITIVE
         bool beginShared(int i2cPort, uint8_t addr = MPU9250_ADDRESS);
     #endif
-    void readSensor();
+    bool readSensor();
     void readAccel(float &ax, float &ay, float &az);
     float getMagX_uT();
     float getMagY_uT();
@@ -231,6 +232,66 @@ class KalmanFilter
 };
 
 /**
+ * @class MedianFilter
+ * @brief Median of the last readings.
+ *
+ * @details Drops the short spikes that interference leaves in the magnetometer.
+ */
+class MedianFilter
+{
+    public:
+        /**
+        * @brief Adds a reading.
+        *
+        * @param value New reading.
+        * @return Median of the readings kept.
+        */
+        float update(float value)
+        {
+            values[next] = value;
+            next = (next + 1) % SIZE;
+            if (count < SIZE)
+                count++;
+
+            float sorted[SIZE];
+            std::copy(values, values + count, sorted);
+            std::nth_element(sorted, sorted + count / 2, sorted + count);
+            return sorted[count / 2];
+        }
+
+    private:
+        static constexpr uint8_t SIZE = 9;
+        float values[SIZE] = {};
+        uint8_t next = 0;
+        uint8_t count = 0;
+};
+
+/**
+ * @class CircleFit
+ * @brief Least squares circle through the readings of a turn.
+ *
+ * @details Every reading counts the same, so a few spikes hardly move the center.
+ */
+class CircleFit
+{
+    public:
+        void add(float x, float y);
+        bool getCenter(float &x, float &y) const;
+
+    private:
+        uint32_t count = 0;
+        double originX = 0.0;   /**< First reading: the sums are relative to it. */
+        double originY = 0.0;
+        double sumX = 0.0;
+        double sumY = 0.0;
+        double sumXX = 0.0;
+        double sumXY = 0.0;
+        double sumYY = 0.0;
+        double sumXR = 0.0;     /**< Sum of x by its squared distance to the origin. */
+        double sumYR = 0.0;     /**< Sum of y by its squared distance to the origin. */
+};
+
+/**
  * @class Compass
  * @brief Provides high-level interface for compass (magnetometer) sensor management and heading calculation.
  *
@@ -262,10 +323,9 @@ class Compass
         float offY;                   /**< Magnetometer offset for Y axis. */
         float headingSmooth;          /**< Smoothed heading value. */
         float headingPrevious;        /**< Previous heading value (for smoothing or change detection). */
-        float minX;                   /**< Minimum observed value for X axis (for calibration). */
-        float maxX;                   /**< Maximum observed value for X axis (for calibration). */
-        float minY;                   /**< Minimum observed value for Y axis (for calibration). */
-        float maxY;                   /**< Maximum observed value for Y axis (for calibration). */
+        MedianFilter filterX;         /**< Spike filter for X axis. */
+        MedianFilter filterY;         /**< Spike filter for Y axis. */
+        MedianFilter filterZ;         /**< Spike filter for Z axis. */
         bool kalmanFilterEnabled;     /**< True if the Kalman filter is enabled for heading smoothing. */
         KalmanFilter kalmanFilter;    /**< Kalman filter instance used for heading estimation. */
         float wrapToPi(float angle);

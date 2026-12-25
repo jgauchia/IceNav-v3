@@ -73,6 +73,10 @@ routes and settings are kept.
   driver are now fixed, because the newest ones kept the WiFi from starting.
 - **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
+- **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. If
+  the compass does not answer, it says `NO DATA` and keeps the previous calibration. Calibrate again if your heading was off.
+- **Compass heading** is much steadier at rest: isolated wrong readings are filtered out.
+- **MPU9250**: the firmware can now be built with this sensor as the compass. It has not been tested on a real one.
 - **Touch**: on boards with the FT5x06 controller, such as the IceNav board, a failed read is no longer taken as a touch. On the
   LILYGO T4-S3, using three or more fingers no longer writes out of bounds in memory.
 - **Waveshare ESP32-P4 4.3**: the screen is released before sleep and rebuilt on wake-up.
