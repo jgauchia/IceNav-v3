@@ -2,8 +2,8 @@
  * @file LILYGO_T4_S3.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LOVYANGFX TFT driver for LilyGo T4-S3
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #ifndef LILYGO_T4_S3_HPP
@@ -85,7 +85,6 @@ class LGFX : public lgfx::LGFX_Device
                 cfg.panel_height     = 600;
 
                 cfg.readable = true;
-                // cfg.bus_shared = true;
                 cfg.offset_x = 16;
                 cfg.offset_y = 0;
 

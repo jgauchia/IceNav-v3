@@ -2,8 +2,8 @@
  * @file gps.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  GPS definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -23,17 +23,15 @@ extern uint8_t GPS_RX; /**< GPS RX pin number. */
 #define MAX_SATELLITES 120		   /**< Maximum number of satellites supported. */
 #define MAX_SATELLITES_IN_VIEW 32 /**< Maximum number of satellites in view. */
 
-#define DEBUG_PORT Serial 		/**< Serial port used for debug output. */
 #define gpsPort Serial2			/**< Serial port used for GPS communication. */
-#define GPS_PORT_NAME "Serial2" /**< Name of the GPS serial port. */
 
 extern gps_fix fix; /**< Latest parsed GPS fix data. */
 extern NMEAGPS GPS; /**< NMEAGPS parser instance. */
 
 extern bool setTime; /**< Indicates if time should be set from GPS. */
-void calculateSun(); /**< Calculates sunrise and sunset times based on current GPS data. */
+void calculateSun();
 
-const char* getPosixTZ(const char* name); /**< Gets the POSIX time zone string for a given time zone name. @param name Time zone name (e.g., "CET", "UTC"). @return POSIX TZ string. */
+const char* getPosixTZ(const char* name);
 
 extern bool isGpsFixed;		 /**< Indicates whether a valid GPS fix has been acquired. */
 extern long gpsBaudDetected; 	 /**< Detected GPS baud rate. */
@@ -43,11 +41,12 @@ class Gps;
 extern Gps gps; /**< Global GPS instance */
 
 inline constexpr unsigned long GPS_BAUD[]    = {4800, 9600, 19200, 0}; /**< Supported GPS baud rates. */
+inline constexpr uint16_t GPS_PROBE_MS       = 1100; /**< Time (ms) each candidate baud gets to deliver a valid NMEA sentence. */
 inline constexpr const char *GPS_BAUD_PCAS[] = {"$PCAS01,0*1C\r\n", "$PCAS01,1*1D\r\n", "$PCAS01,2*1E\r\n"}; /**< NMEA command strings to set baud rate for PCAS modules. */
 inline constexpr const char *GPS_RATE_PCAS[] = {"$PCAS02,1000*2E\r\n", "$PCAS02,500*1A\r\n", "$PCAS02,250*18\r\n", "$PCAS02,200*1D\r\n", "$PCAS02,100*1E\r\n"}; /**< NMEA command strings to set update rate for PCAS modules. */
 inline constexpr uint8_t GPS_RATE_HZ[]       = {1, 2, 4, 5, 10}; /**< Update rate in Hz per GPS_RATE_PCAS index. */
 
-void buildPcas03(char *out, size_t outSize, uint8_t rateIdx); /**< Builds a $PCAS03 command with GSA/GSV decimated to ~1Hz for the given rate index. @param out Output buffer. @param outSize Buffer size. @param rateIdx Update rate index. */
+void buildPcas03(char *out, size_t outSize, uint8_t rateIdx);
 
 /**
  * @brief Satellite Constellation Canvas Definition
@@ -106,7 +105,7 @@ class Gps
 
         long detectRate(int rxPin);
         long autoBaud();
-        int  getSimulationIndex() const { return simulationIndex; }
+        long openAutoBaud();
         void resetSimulation() { simulationIndex = 0; segmentProgress = 0.0f; lastSimulationTime = 0; smoothedLat = 0.0f; smoothedLon = 0.0f; }
 
         /**
@@ -129,7 +128,6 @@ class Gps
             uint8_t satInView;    /**< Number of satellites in view. */
             char sunriseHour[6];  /**< Sunrise time as string (HH:MM). */
             char sunsetHour[6];   /**< Sunset time as string (HH:MM). */
-            int UTC;              /**< UTC offset. */
         } gpsData;
 
         /**
@@ -152,6 +150,8 @@ class Gps
     private:
         GpsSnapshot snapshot = {};                              /**< Atomically published copy of {lat,lon,heading,speed} */
         portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED; /**< Spinlock guarding the snapshot, safe across cores */
+        void openPort(unsigned long baud);
+        bool receivesNmea(uint16_t timeoutMs);
 
         /**
         * @brief Variables for "fake" GPS signal from loaded track (simulation)

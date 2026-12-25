@@ -2,8 +2,8 @@
  * @file deviceSettingsScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Device Settings Screen
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "deviceSettingsScr.hpp"
@@ -99,6 +99,10 @@ static void upgradeEvent(lv_event_t *event)
 /**
  * @brief Creates and configures the brightness value label 
  *
+ * @param parent Menu page.
+ * @param icon   Icon source, or NULL.
+ * @param txt    Label text, or NULL.
+ * @return Container with the icon and the label.
  */
 static lv_obj_t *createBrightText(lv_obj_t *parent, const char *icon, const char *txt)
 {

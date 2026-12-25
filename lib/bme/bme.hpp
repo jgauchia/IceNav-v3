@@ -2,8 +2,8 @@
  * @file bme.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  BME280 Sensor functions - Native ESP-IDF driver
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -47,16 +47,9 @@ class BME280_Driver : public I2CDriverBase
 
         void readCoefficients();
 
-        int32_t readRawT();
-        int32_t readRawP();
-        int32_t readRawH();
         float compensateTemperature(int32_t adc_T);
         float compensatePressure(int32_t adc_P);
         float compensateHumidity(int32_t adc_H);
-
-        float readTemperature();
-        float readPressure();
-        float readHumidity();
 
     public:
         BME280_Driver();
@@ -65,7 +58,7 @@ class BME280_Driver : public I2CDriverBase
             bool beginShared(int i2cPort, uint8_t addr = BME_ADDRESS);
         #endif
         float readAltitude(float pressure);
-        void readAll(float &temp, float &pres, float &humi);
+        bool readAll(float &temp, float &pres, float &humi);
 };
 
 extern BME280_Driver bme;

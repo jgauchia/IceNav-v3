@@ -3,10 +3,11 @@
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief ESP32-P4 connectivity implementation (WiFi over ESP32-C6 co-processor
  *        via esp-hosted, SDIO + mDNS)
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
+#include "sdkconfig.h"
 #include "connectivity.hpp"
 
 #if !defined(RADIO_NONE) && CONFIG_IDF_TARGET_ESP32P4
@@ -14,7 +15,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <esp_log.h>
-#include "hal.hpp"
+#include "../../../../include/hal.hpp"
 
 static const char *CONN_TAG = "CONNECTIVITY";
 static const char *CONN_HOSTNAME = "icenav";
@@ -32,11 +33,17 @@ static const char *CONN_HOSTNAME = "icenav";
 class ConnectivityP4 : public IConnectivity
 {
 public:
+    /**
+     * @brief Assigns the SDIO pins that link the P4 with the C6 radio.
+     */
     void setPins() override
     {
         WiFi.setPins(C6_SDIO_CLK, C6_SDIO_CMD, C6_SDIO_D0, C6_SDIO_D1, C6_SDIO_D2, C6_SDIO_D3, C6_SDIO_RST);
     }
 
+    /**
+     * @brief Starts mDNS once WiFi is connected.
+     */
     void begin() override
     {
         if (WiFi.status() != WL_CONNECTED)
@@ -48,6 +55,11 @@ public:
             ESP_LOGI(CONN_TAG, "mDNS initialized");
     }
 
+    /**
+     * @brief Reports the WiFi link state.
+     *
+     * @return true when connected.
+     */
     bool isConnected() override
     {
         return WiFi.status() == WL_CONNECTED;
@@ -57,6 +69,7 @@ public:
 /**
  * @brief Provides the P4 connectivity implementation as the Layer-1 .
  *
+ * @return The P4 connectivity implementation.
  */
 IConnectivity &connectivity()
 {

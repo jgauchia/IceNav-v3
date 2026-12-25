@@ -2,8 +2,8 @@
  * @file globalGuiDef.h
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Global GUI Variables
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -16,6 +16,9 @@
 
 extern lv_display_t *display_drv; /**< LVGL Display Driver */
 
+void lvglSetDisplayRotation(lv_display_rotation_t rotation);
+void lvglRestoreDrawBuffers();
+
 /**
  * @brief Screens definitions
  *
@@ -26,6 +29,7 @@ extern lv_obj_t *notifyBarIcons;        /**< Notify Bar Icons */
 extern lv_obj_t *notifyBarHour;         /**< Notify Bar Hour */
 extern lv_obj_t *settingsScreen;        /**< Settings Screen */
 extern lv_obj_t *mapSettingsScreen;     /**< Map Settings Screen */
+void refreshMapSettingsScr();           /**< Rescan the SD card maps for the Map Settings screen */
 extern lv_obj_t *deviceSettingsScreen;  /**< Device Settings Screen */
 extern lv_obj_t *sensorScreen;          /**< Sensor Info Screen */
 extern lv_obj_t *gpxDetailScreen;       /**< Add Waypoint Screen */
@@ -58,7 +62,6 @@ extern Storage storage;
     inline constexpr float scale                      = 1.5f;                    /**< UI scale for large screens */
     inline constexpr float scaleBut                   = 1.5f;                    /**< Button scale for large screens */
     inline constexpr float scaleSatInfo               = 1.0f;                    /**< Satellite info scale for T4_S3 */
-    inline constexpr float imgAlign                   = 1.2f;                    /**< Image alignment scale for large screens */
 #elif defined(EXTRA_LARGE_SCREEN)
     inline constexpr const lv_font_t *fontDefault     = &lv_font_montserrat_18;  /**< Default font for extra large screens */
     inline constexpr const lv_font_t *fontSmall       = &lv_font_montserrat_14;  /**< Small font for extra large screens */

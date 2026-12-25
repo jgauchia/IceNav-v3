@@ -2,8 +2,8 @@
  * @file settingsScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Settings Screen
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "settingsScr.hpp"
@@ -73,12 +73,13 @@ static void compassCalib(lv_event_t *event)
 /**
  * @brief Map Setting
  *
- * @details Handles the map settings event by loading the map settings screen.
+ * @details Rescans the SD card maps and loads the map settings screen.
  *
  * @param event LVGL event pointer.
  */
 static void mapSettings(lv_event_t *event)
 {
+    refreshMapSettingsScr();
     lv_screen_load(mapSettingsScreen);
 }
 
@@ -101,7 +102,7 @@ static void deviceSettings(lv_event_t *event)
  *
  * @param event LVGL event pointer.
  */
-#if defined(BATT_ADC_UNIT) || defined(WAVESHARE_P4_35) || defined(BME280) || defined(ENABLE_IMU) || defined(ENABLE_COMPASS)
+#if defined(BATT_ADC_UNIT) || defined(WAVESHARE_P4_35) || defined(BME280) || defined(DPS310) || defined(ENABLE_IMU) || defined(ENABLE_COMPASS)
 static void sensorInfo(lv_event_t *event)
 {
     lv_screen_load(sensorScreen);
@@ -161,7 +162,7 @@ void createSettingsScr()
     lv_label_set_text_static(btnLabel, "Device Settings");
     lv_obj_center(btnLabel);
     lv_obj_add_event_cb(btn, deviceSettings, LV_EVENT_CLICKED, NULL);
-    #if defined(BATT_ADC_UNIT) || defined(WAVESHARE_P4_35) || defined(BME280) || defined(ENABLE_IMU) || defined(ENABLE_COMPASS)
+    #if defined(BATT_ADC_UNIT) || defined(WAVESHARE_P4_35) || defined(BME280) || defined(DPS310) || defined(ENABLE_IMU) || defined(ENABLE_COMPASS)
     // Sensor Info
     btn = lv_button_create(settingsButtons);
     lv_obj_set_size(btn, TFT_WIDTH - 30, 40 * scale);

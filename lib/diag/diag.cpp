@@ -2,8 +2,8 @@
  * @file diag.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Boot diagnostics: reset reason logging and crash coredump recovery
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include <stdio.h>
@@ -185,7 +185,7 @@ void diagBootReport()
     }
 
     char line[96];
-    snprintf(line, sizeof(line), "--- Boot v%s rev %d ---", VERSION, (int)REVISION);
+    snprintf(line, sizeof(line), "--- Boot v%s ---", VERSION);
     storage.println(log, line);
     snprintf(line, sizeof(line), "Reset reason: %s (%d)", resetReasonStr(reason), (int)reason);
     storage.println(log, line);
@@ -207,7 +207,12 @@ void diagBootReport()
     storage.close(log);
 }
 
-// Task stacks not created yet report -1 as minimum free bytes
+/**
+ * @brief Minimum free stack ever recorded for a task.
+ *
+ * @param handle Task handle, may be null.
+ * @return Free bytes, or -1 when the task has not been created.
+ */
 static int taskStackWatermark(TaskHandle_t handle)
 {
     if (handle == nullptr)
@@ -279,9 +284,9 @@ const char *diagSnapshotMemory()
         lv_mem_monitor_t mon;
         lv_mem_monitor(&mon);
         off += snprintf(memSnapshot + off, MEM_SNAPSHOT_SIZE - off,
-                        "LVGL mem: used %u of %u, frag %u%%, timers %d\n",
+                        "LVGL mem: used %u of %u, max %u, frag %u%%, timers %d\n",
                         (unsigned)(mon.total_size - mon.free_size), (unsigned)mon.total_size,
-                        mon.frag_pct, (int)lvglTimerCount());
+                        (unsigned)mon.max_used, mon.frag_pct, (int)lvglTimerCount());
     }
     else
     {
