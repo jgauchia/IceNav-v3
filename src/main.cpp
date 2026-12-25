@@ -167,12 +167,9 @@ void setup()
 }
 
 /**
- * @brief Main application loop
+ * @brief Ends the Arduino task once setup() is done, to give its stack back.
  */
 void loop()
 {
-    if (enableWeb)
-        fileServer().process();
-
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelete(NULL);
 }

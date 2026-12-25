@@ -6,515 +6,579 @@
  * @date 2026-12
  */
 
-const char index_html[] = R"rawliteral(
-<!DOCTYPE HTML>
+const char index_html[] = R"rawliteral(<!DOCTYPE html>
 <html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IceNav File Server</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%231d7be0' d='M22 2 14 22l-3-9-9-3z'/></svg>">
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #0b1a2b; color: #e6edf3; }
+main { max-width: 52rem; min-height: 100vh; margin: 0 auto; padding: 1rem 1.2rem; background: #101c2b; border: solid #24374d; border-width: 0 1px; }
+header { padding-bottom: .75rem; border-bottom: 1px solid #1b2b3d; text-align: center; }
+/* The logo has a black background: lighten leaves only the letters on the panel */
+header img { display: block; max-width: 100%; height: auto; margin: 0 auto .5rem; mix-blend-mode: lighten; }
+h1 { margin: 0; font-size: 1.2rem; }
+.hint { margin: .3rem 0 0; font-size: .82rem; color: #93a6bb; }
+.row { display: flex; gap: .5rem; align-items: center; justify-content: space-between; font-size: .78rem; color: #b7c7d8; }
+.bar { height: .5rem; margin: .3rem 0 .9rem; overflow: hidden; background: #0a1420; border: 1px solid #24374d; border-radius: 999px; }
+.bar div { width: 0; height: 100%; background: #4a86c8; }
+.bar.unknown div { width: 100%; background: repeating-linear-gradient(115deg, #22405f 0 .5rem, #3f6ea8 .5rem 1rem); background-size: 200% 100%; animation: sweep 1.1s linear infinite; }
+@keyframes sweep { to { background-position: -2rem 0; } }
+#card { margin-top: .9rem; }
+.tools { display: flex; gap: .4rem; }
+.tools button { flex: 1; }
+button, a.button { display: inline-flex; gap: .3rem; align-items: center; justify-content: center; padding: .45rem .7rem; font: inherit; font-size: .85rem; color: #cfe3f7; background: #1b3855; border: 1px solid #3f6ea8; border-radius: 4px; text-decoration: none; cursor: pointer; }
+button:hover, a.button:hover { background: #24476b; }
+button.main { font-weight: 600; color: #06172b; background: #4f9bf0; border-color: #4f9bf0; }
+button.main:hover { background: #74b3f5; }
+button.delete { color: #ffc6c6; background: #3d1f22; border-color: #7a2f2f; }
+button.delete:hover { background: #57292d; }
+button:disabled { opacity: .5; cursor: default; }
+#status { min-height: 1.3em; margin: .7rem 0; font-weight: 600; font-size: .85rem; color: #cfe3f7; overflow-wrap: anywhere; white-space: pre-line; }
+#status.done { color: #6fb3f5; }
+#status.failed { color: #ff9f9f; }
+#detail { min-width: 0; overflow-wrap: anywhere; }
+#path { padding-top: .9rem; border-top: 1px solid #1b2b3d; font-family: monospace; font-size: .85rem; overflow-wrap: anywhere; }
+#path a { color: #8fb8e8; }
+#list { margin: .6rem 0; background: #0a1420; border: 1px solid #24374d; border-radius: 4px; }
+#list.drop { background: #16304d; border-color: #4f9bf0; }
+.item { display: flex; gap: .5rem; align-items: center; min-height: 2.7rem; padding: .3rem .6rem; border-bottom: 1px solid #1b2b3d; font-size: .85rem; }
+.item:last-child { border-bottom: 0; }
+.item .text { display: flex; flex: 1; gap: .1rem .6rem; align-items: center; min-width: 0; }
+.item .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item .name a { color: #cfe3f7; font-weight: 600; text-decoration: none; }
+.item .size { font-family: monospace; font-size: .78rem; color: #93a6bb; }
+.item .button, .item button { flex: 0 0 auto; padding: .3rem .5rem; font-size: .75rem; }
+.item .get { min-width: 4rem; }
+svg { flex: 0 0 auto; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#pager { display: flex; gap: .4rem; align-items: center; }
+#pager span { flex: 1; text-align: center; font-size: .78rem; color: #93a6bb; }
+.busy .tools, .busy #path, .busy #list, .busy #pager { opacity: .5; pointer-events: none; }
+@media (max-width: 32rem) { .item .text { flex-direction: column; align-items: stretch; } }
+</style>
+</head>
+<body>
+<svg hidden>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 6h6l2 3h10v10H3z"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+<symbol id="get" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+<symbol id="delete" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+</svg>
+<main>
+<header><img src="/logo" width="300" height="84" alt="IceNav"><h1>File server</h1><p class="hint" id="firmware">&nbsp;</p></header>
+<section id="card">
+<div class="row"><span id="used">&nbsp;</span><span id="free"></span></div>
+<div class="bar"><div id="usedBar"></div></div>
+</section>
+<div class="tools">
+<button class="main" onclick="$('picker').click()">Upload files</button>
+<button onclick="load(page)">Refresh</button>
+<button onclick="reboot()">Reboot</button>
+<input type="file" id="picker" multiple hidden>
+</div>
+<p id="status"></p>
+<section id="progress" hidden>
+<div class="row"><span id="detail"></span><button id="cancel">Cancel</button></div>
+<div class="bar" id="bar"><div id="fill"></div></div>
+</section>
+<div id="path"></div>
+<div id="list"></div>
+<div id="pager" hidden>
+<button id="first">First</button><button id="previous">Prev</button><span id="pageText"></span><button id="next">Next</button><button id="last">Last</button>
+</div>
+<p class="hint">Drop files or folders anywhere on the page to upload them to this folder.</p>
+</main>
+<script>
+const MAX_PATH = 480;
+const NEEDS_REBOOT = /^\/(MAP|NAVMAP|PMTILES|ROUTE)\//i;
 
-    <head>
+let page = 0;
+let freeBytes = 0;
+let busy = false;
 
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta charset="UTF-8">
+function $(id)
+{
+    return document.getElementById(id);
+}
 
-        <style>
-            header {
-                    font-family: "Lucida Console", "Courier New", monospace;
-                    font-weight: bold;
-                    font-size: 30px;
-                    color: white;
-                    background-color:  #ffffff;
-                }
-            .p3 {
-                    font-family: "Lucida Console", "Courier New", monospace;
-                    font-size: 12px;
-                    color: white;
-                }
-            .p2 {
-                    font-family: "Lucida Console", "Courier New", monospace;
-                    font-size: 10px;
-                    color: white;
-                }
-            .button {
-                        background-color:  #5d6d7e;
-                        border: none;
-                        color: white;
-                        padding: 5px 25px;
-                        text-align: center;
-                        text-decoration: none;
-                        display: inline-block;
-                        font-size: 12px;
-                        opacity: 0.6;
-                        transition: 0.3s;
-                        margin: 4px 2px;
-                        cursor: pointer;
-                    }
-            .button:hover {opacity: 1}
+function sleep(ms)
+{
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-            a:link {
-                        font-weight: bold;
-                        font-style: italic;
-                        text-decoration: none;
-                        color: white;
-                    }
+function sizeText(bytes)
+{
+    const units = ["B", "KB", "MB", "GB"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1)
+    {
+        bytes /= 1024;
+        unit++;
+    }
+    return bytes.toFixed(unit ? 2 : 0) + " " + units[unit];
+}
 
-            a:hover {
-                        color: blue;
-                        background-color: transparent;
-                        text-decoration: none;
-                    }
+function filesText(count)
+{
+    return count + (count === 1 ? " file" : " files");
+}
 
-            a:visited {
-                        color: white;
-                        background-color: transparent;
-                        text-decoration: none;
-                        }
+function say(text, state = "")
+{
+    $("status").textContent = text;
+    $("status").className = state;
+}
 
-            th, td {
-                        padding: 4px;
-                        text-align: left;
-                        border-bottom: 1px solid #ddd;
-                    }
+// Without a fraction the bar only shows that something is going on
+function showProgress(title, detail, fraction = null)
+{
+    say(title);
+    $("detail").textContent = detail;
+    $("bar").classList.toggle("unknown", fraction === null);
+    $("fill").style.width = fraction === null ? "" : 100 * fraction + "%";
+}
 
-            ti     {
-                        padding: 4px;
-                        text-align: left;
-                    }
-            td {
-                    font-family: "Lucida Console", "Courier New", monospace;
-                    font-size: 10px;
-                    height: 25px;
-                    vertical-align: middle;
-                }
+function fileUrl(path)
+{
+    return "/file?path=" + encodeURIComponent(path);
+}
 
-            #drag {
-                        width: 350px;
-                        height: 70px;
-                        padding: 10px;
-                        background-color:  black;
-                        border: 1px solid #aaaaaa;
-                        text-align: center;
-                        overflow-y: auto;
-                        overflow-x: hidden;
-                }
-        </style>
+async function ask(url, options = {})
+{
+    let response;
+    try
+    {
+        response = await fetch(url, options);
+    }
+    catch (error)
+    {
+        throw new Error("No answer from the device");
+    }
+    if (!response.ok)
+        throw new Error(await response.text() || "Error " + response.status);
+    return response;
+}
 
-        <script src="/jszip"></script>
-    </head>
+// The folder lives in the address, so each tab has its own and reloading keeps it
+function currentDir()
+{
+    return decodeURIComponent(location.hash.slice(1)).replace(/\/+$/, "");
+}
 
-    <body onload="refresh()">
+function dirLink(path, text)
+{
+    const link = document.createElement("a");
+    link.href = "#" + path.split("/").map(encodeURIComponent).join("/");
+    link.textContent = text;
+    return link;
+}
 
-        <style>
-            body { background-color: black;}
-        </style>
+function icon(name)
+{
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#" + name);
+    svg.append(use);
+    return svg;
+}
 
-        <img src="logo">
+function showCard(data)
+{
+    const used = data.total - data.free;
+    freeBytes = data.free;
+    $("firmware").textContent = "Firmware " + data.firmware;
+    $("used").textContent = data.total ? data.card + " · " + sizeText(used) + " of " + sizeText(data.total) + " used" : "No SD card";
+    $("free").textContent = data.total ? sizeText(data.free) + " free" : "";
+    $("usedBar").style.width = data.total ? 100 * used / data.total + "%" : "0";
+}
 
-        <p class="p3">Firmware: %FIRMWARE%</p>
-        <p class="p3">Type: %TYPEFS% | Size: <span id="size">%TOTALFS%</span> | Used: <span id="used">%USEDFS%</span> | Free: <span id="free">%FREEFS%</span></p>
+function showPath(dir)
+{
+    const parts = dir.split("/").slice(1);
+    $("path").replaceChildren(dirLink("/", "SD"));
+    parts.forEach((part, i) => $("path").append(" / ", dirLink("/" + parts.slice(0, i + 1).join("/"), part)));
+}
 
-        <p>
-            <button class="button" onclick="rebootButton()"><img src="reb"> Reboot</button>
-            <button class="button" onclick="listFilesButton()"><img src="list"> List Files</button>
-            <button class="button" onclick="uploadButton()"><img src="up"> Upload File</button>
-        </p>
+function fileRow(dir, entry)
+{
+    const path = dir + "/" + entry.name;
+    const row = document.createElement("div");
+    const text = document.createElement("div");
+    const name = document.createElement("span");
+    const get = document.createElement(entry.dir ? "button" : "a");
+    const del = document.createElement("button");
 
-        <p class="p3" id="status"></p>
-        <p class="p3" id="detailsheader"></p>
-        <p class="p3" id="details"></p>
+    row.className = "item";
+    text.className = "text";
+    name.className = "name";
+    name.append(entry.dir ? dirLink(path, entry.name) : entry.name);
+    text.append(name);
+    get.className = "button get";
+    get.append(icon("get"));
+    if (entry.dir)
+    {
+        get.title = "Download the folder as a ZIP";
+        get.append("ZIP");
+        get.onclick = () => downloadFolder(path, entry.name);
+    }
+    else
+    {
+        const size = document.createElement("span");
+        size.className = "size";
+        size.textContent = sizeText(entry.size);
+        text.append(size);
+        get.title = "Download";
+        get.href = fileUrl(path);
+        get.download = entry.name;
+    }
+    del.className = "delete";
+    del.title = "Delete";
+    del.append(icon("delete"));
+    del.onclick = () => remove(path, entry);
+    row.append(icon(entry.dir ? "folder" : "file"), text, get, del);
+    return row;
+}
 
-        <script>
+function showPager(data)
+{
+    page = data.page;
+    $("pager").hidden = data.pages < 2;
+    $("pageText").textContent = "Page " + (page + 1) + " of " + data.pages;
+    $("first").disabled = $("previous").disabled = page === 0;
+    $("next").disabled = $("last").disabled = page >= data.pages - 1;
+    $("first").onclick = () => load(0);
+    $("previous").onclick = () => load(page - 1);
+    $("next").onclick = () => load(page + 1);
+    $("last").onclick = () => load(data.pages - 1);
+}
+
+async function load(wanted, keepStatus = false)
+{
+    const dir = currentDir();
+    showPath(dir);
+    try
+    {
+        const response = await ask("/list?dir=" + encodeURIComponent(dir || "/") + "&page=" + wanted);
+        const data = await response.json();
+        // Another folder was opened while this one was on its way
+        if (dir !== currentDir())
+            return;
+        showCard(data);
+        showPager(data);
+        $("list").replaceChildren(...data.files.map((entry) => fileRow(dir, entry)));
+        if (!data.files.length)
+            $("list").innerHTML = "<div class='item hint'>Empty folder</div>";
+        if (!keepStatus)
+            say("");
+    }
+    catch (error)
+    {
+        $("list").replaceChildren();
+        $("pager").hidden = true;
+        if (!keepStatus)
+            say(error.message, "failed");
+    }
+}
+
+// The device does one thing at a time: the page waits with it. work() returns the text and the state to show
+async function runJob(work, canCancel)
+{
+    if (busy)
+        return;
+    const control = new AbortController();
+    let result;
+    busy = true;
+    document.body.classList.add("busy");
+    $("cancel").hidden = !canCancel;
+    $("cancel").onclick = () => control.abort();
+    $("progress").hidden = false;
+    try
+    {
+        result = await work(control.signal);
+    }
+    catch (error)
+    {
+        result = [control.signal.aborted ? "Cancelled" : error.message, "failed"];
+    }
+    $("progress").hidden = true;
+    say(...result);
+    await load(page, true);
+    document.body.classList.remove("busy");
+    busy = false;
+}
+
+function sendFile(file, path, signal, onProgress)
+{
+    return new Promise((resolve, reject) =>
+    {
+        const request = new XMLHttpRequest();
+        const cancel = () => request.abort();
+        request.open("PUT", fileUrl(path));
+        request.upload.onprogress = (event) => onProgress(event.loaded);
+        request.onload = () => resolve(request.status === 200 ? "" : request.responseText || "error " + request.status);
+        request.onerror = () => reject(new Error("Connection lost"));
+        request.onabort = () => reject(new Error("Cancelled"));
+        request.onloadend = () => signal.removeEventListener("abort", cancel);
+        signal.addEventListener("abort", cancel);
+        request.send(file);
+    });
+}
+
+function upload(files)
+{
+    const total = files.reduce((sum, item) => sum + item.file.size, 0);
+    if (!files.length || busy)
+        return;
+    if (total > freeBytes && !confirm("The files take " + sizeText(total) + " and the card has " + sizeText(freeBytes) + " free. Upload them anyway?"))
+        return;
+    runJob(async (signal) =>
+    {
+        const failed = [];
+        let sent = 0;
+        let saved = 0;
+        let ending = "";
+        let needsReboot = false;
+        for (const [i, { file, path }] of files.entries())
         {
-            var pollInterval = null;
-
-            function _(el)
+            const show = (loaded) => showProgress("Uploading " + (i + 1) + " of " + files.length,
+                path.split("/").pop() + " · " + sizeText(loaded) + " of " + sizeText(file.size), total ? (sent + loaded) / total : 0);
+            let error = "the name is too long";
+            show(0);
+            if (encodeURIComponent(path).length <= MAX_PATH)
             {
-                return document.getElementById(el);
-            }
-
-            function loadPage(page)
-            {
-                fetch('/listfiles?page=' + page)
-                    .then(response => response.text())
-                    .then(data => {
-                        document.getElementById("details").innerHTML = data;
-                    });
-            }
-
-            function refresh()
-            {
-                xhr = new XMLHttpRequest();
-                xhr.open("GET", "/listfiles", false);
-                xhr.send();
-                _("status").innerHTML = sessionStorage.getItem("msgStatus");
-                sessionStorage.removeItem("msgStatus");
-                _("detailsheader").innerHTML = "<h3>Files<h3>";
-                _("details").innerHTML = xhr.responseText;
-            }
-
-            function rebootButton()
-            {
-                _("status").innerHTML = "Invoking Reboot ...";
-                xhr = new XMLHttpRequest();
-                xhr.open("GET", "/reboot", true);
-                xhr.send();
-                window.open("/reboot","_self");
-            }
-
-            function listFilesButton()
-            {
-                xhr = new XMLHttpRequest();
-                xhr.open("GET", "/listfiles", false);
-                xhr.send();
-                _("detailsheader").innerHTML = "<h3>Files<h3>";
-                _("details").innerHTML = xhr.responseText;
-            }
-
-            function startPolling()
-            {
-                if (pollInterval) return;
-                pollInterval = setInterval(function() {
-                    fetch('/status')
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.message) {
-                                _("status").innerHTML = data.message;
-                            }
-                            if (data.refresh) {
-                                stopPolling();
-                                sessionStorage.removeItem("msgStatus");
-                                document.location.reload(true);
-                            }
-                        })
-                        .catch(err => {});
-                }, 1000);
-            }
-
-            function stopPolling()
-            {
-                if (pollInterval) {
-                    clearInterval(pollInterval);
-                    pollInterval = null;
-                }
-            }
-
-            function downloadDeleteButton(filename, action)
-            {
-                var urltocall = "";
-                xhr = new XMLHttpRequest();
-                if (action == "delete")
+                try
                 {
-                        urltocall = "/file?name=/" + encodeURIComponent(filename) + "&action=" + action;
-                        xhr.open("GET", urltocall, false);
-                        xhr.send();
-                        sessionStorage.setItem("msgStatus",xhr.responseText);
-                        _("status").innerHTML = "";
-                        _("details").innerHTML = "Deleting file: " + filename;
-                        document.location.reload(true);
+                    error = await sendFile(file, path, signal, show);
                 }
-                if (action == "deldir")
+                catch (stopped)
                 {
-                        urltocall = "/file?name=" + encodeURIComponent(filename) + "&action=" + action;
-                        xhr.open("GET", urltocall, false);
-                        xhr.send();
-                        sessionStorage.setItem("msgStatus",xhr.responseText);
-                        _("status").innerHTML = "Deleting folder: " + filename + " please wait....";
-                        _("details").innerHTML = "";
-                        startPolling();
-                }
-                if (action == "download")
-                {
-                        urltocall = "/file?name=/" + encodeURIComponent(filename) + "&action=" + action;
-                        _("status").innerHTML = "";
-                        window.open(urltocall,"_blank");
+                    ending = stopped.message + ". ";
+                    break;
                 }
             }
-
-            function changeDirectory(directory)
+            sent += file.size;
+            if (error)
+                failed.push(path.split("/").pop() + ": " + error);
+            else
             {
-                var encodedDirectory = encodeURIComponent(directory);
-                var urltocall = "/changedirectory?dir=/" + encodedDirectory;
-                xhr = new XMLHttpRequest();
-                xhr.open("GET", urltocall, false);
-                xhr.send();
-                _("status").innerHTML = xhr.responseText;
-                xhr.open("GET", "/listfiles", false);
-                xhr.send();
-                _("detailsheader").innerHTML = "<h3>Files<h3>";
-                _("details").innerHTML = xhr.responseText;
-            }
-
-            function uploadButton()
-            {
-                _("detailsheader").innerHTML = "<h3>Upload File(s)</h3>"
-                _("status").innerHTML = "";
-
-                var uploadform =
-                "<form id=\"upload_form\" enctype=\"multipart/form-data\" method=\"post\">" +
-                "<div id=\"drag\"><h3 id=\"filetext\">Drag to upload file</h3></div>" +
-                "<progress id=\"progressBar\" value=\"0\" max=\"100\" style=\"width:372px;\"></progress>" +
-                "<h3 id=\"status\"></h3>" +
-                "<p id=\"loaded_n_total\"></p>" +
-                "</form>";
-
-                _("details").innerHTML = uploadform;
-
-                var z = _("drag");
-                z.addEventListener("dragenter", dragged, false);
-                z.addEventListener("dragover", dragged, false);
-                z.addEventListener("drop", dropped, false);
-            }
-
-            function dragged(e)
-            {
-                var z = _("drag");
-                z.style.backgroundColor = "#5d6d7e";
-                z.style.opacity = "0.6";
-                e.stopPropagation();
-                e.preventDefault();
-            }
-
-            function dropped(e)
-            {
-                e.preventDefault();
-                e.stopPropagation();
-
-                var dt = e.dataTransfer;
-                var items = dt.items;
-                var uploads = [];
-                var formData = new FormData();
-                var fileNames = "";
-
-                var xhr = new XMLHttpRequest();
-                xhr.upload.addEventListener("progress", progressHandler, false);
-                xhr.addEventListener("load", completeHandler, false);
-                xhr.addEventListener("error", errorHandler, false);
-                xhr.addEventListener("abort", abortHandler, false);
-
-                async function processFiles(files)
-                {
-                    for (const file of files)
-                    {
-                        formData.append("file[]", file, file.name);
-                        fileNames += file.name + ", ";
-                    }
-
-                    var z = document.getElementById("drag");
-                    z.style.backgroundColor = "black";
-                    z.textContent = fileNames;
-
-                    xhr.open("POST", "/");
-                    xhr.send(formData);
-                }
-
-                async function traverseFileTree(item, path = "")
-                {
-                    return new Promise((resolve) => {
-                        if (item.isFile)
-                        {
-                            item.file((file) => {
-                            const relativePath = path + file.name;
-                            const newFile = new File([file], relativePath, { type: file.type });
-                            uploads.push(newFile);
-                            resolve();
-                            });
-                        } else if (item.isDirectory)
-                        {
-                            const dirReader = item.createReader();
-                            dirReader.readEntries(async (entries) => {
-                            for (const entry of entries) {
-                                await traverseFileTree(entry, path + item.name + "/");
-                            }
-                            resolve();
-                            });
-                        }
-                    });
-                }
-
-                async function handleItems(items)
-                {
-                    const promises = [];
-                    for (let i = 0; i < items.length; i++)
-                    {
-                        const item = items[i].webkitGetAsEntry();
-                        if (item)
-                        {
-                            promises.push(traverseFileTree(item));
-                        }
-                    }
-                    await Promise.all(promises);
-                    processFiles(uploads);
-                }
-
-                if (items && items.length > 0)
-                {
-                    handleItems(items);
-                }
-            }
-
-            function progressHandler(event)
-            {
-                var percent = (event.loaded / event.total) * 100;
-                _("loaded_n_total").innerHTML = "Uploaded " + event.loaded + " bytes of " + event.total;
-                _("progressBar").value = Math.round(percent);
-                _("status").innerHTML = Math.round(percent) + "% uploaded... please wait";
-                if (percent >= 100)
-                {
-                    _("status").innerHTML = "Please wait, writing file to filesystem";
-                }
-            }
-
-
-            function completeHandler(event)
-            {
-                var result = event.target.responseText.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-                _("status").innerHTML = result;
-                _("progressBar").value = 0;
-                xhr = new XMLHttpRequest();
-                xhr.open("GET", "/listfiles", false);
-                xhr.send();
-                sessionStorage.setItem("msgStatus", result);
-                _("detailsheader").innerHTML = "<h3>Files<h3>";
-                _("details").innerHTML = xhr.responseText;
-                document.location.reload(true);
-            }
-
-            function errorHandler(event)
-            {
-                _("status").innerHTML = "Upload Failed";
-            }
-
-            function abortHandler(event)
-            {
-                _("status").innerHTML = "inUpload Aborted";
-            }
-
-            function downloadFolder(folderName)
-            {
-                _("status").innerHTML = "Preparing folder download...";
-
-                var bar = document.createElement('progress');
-                bar.id = "folderBar";
-                bar.value = 0;
-                bar.max = 100;
-                bar.style = "width:372px;display:block;margin:4px 0;";
-                _("status").insertAdjacentElement('afterend', bar);
-
-                fetch('/listfolder?path=' + encodeURIComponent(folderName))
-                    .then(response => response.text())
-                    .then(async function(data) {
-                        var lines = data.split('\n').filter(f => f.trim() !== '');
-                        if (lines.length === 0) {
-                            _("status").innerHTML = "Folder is empty";
-                            bar.remove();
-                            return;
-                        }
-                        var files = lines.map(function(l) {
-                            var parts = l.split('|');
-                            return { path: parts[0], size: parseInt(parts[1]) || 0 };
-                        });
-                        var totalBytes = files.reduce(function(acc, f) { return acc + f.size; }, 0);
-                        var doneBytes = 0;
-                        function fmtBytes(b) {
-                            if (b < 1024) return b + " B";
-                            if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
-                            return (b / 1048576).toFixed(1) + " MB";
-                        }
-                        var zip = new JSZip();
-                        var errors = 0;
-                        for (var i = 0; i < files.length; i++) {
-                            var filePath = files[i].path;
-                            var fileName = filePath.substring(filePath.lastIndexOf('/') + 1);
-                            var url = '/file?name=' + encodeURIComponent(filePath) + '&action=download';
-                            try {
-                                var resp = await fetch(url);
-                                if (!resp.ok) throw new Error("HTTP " + resp.status);
-                                var reader = resp.body.getReader();
-                                var chunks = [];
-                                var fileBytes = 0;
-                                while (true) {
-                                    var result = await reader.read();
-                                    if (result.done) break;
-                                    chunks.push(result.value);
-                                    fileBytes += result.value.byteLength;
-                                    _("status").innerHTML = "Fetching " + (i + 1) + "/" + files.length + ": " + fileName + " | " + fmtBytes(doneBytes + fileBytes) + " / " + fmtBytes(totalBytes);
-                                    bar.value = Math.round(((doneBytes + fileBytes) / totalBytes) * 90);
-                                }
-                                var merged = new Uint8Array(fileBytes);
-                                var offset = 0;
-                                for (var c = 0; c < chunks.length; c++) {
-                                    merged.set(chunks[c], offset);
-                                    offset += chunks[c].byteLength;
-                                }
-                                var zipPath = filePath.replace(/^\//, '');
-                                zip.file(zipPath, merged);
-                                doneBytes += fileBytes;
-                            } catch(e) {
-                                errors++;
-                                _("status").innerHTML = "Error fetching " + fileName + ": " + e.message;
-                                await new Promise(r => setTimeout(r, 1500));
-                            }
-                        }
-                        _("status").innerHTML = "Generating ZIP...";
-                        bar.value = 95;
-                        var content = await zip.generateAsync(
-                            { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
-                            function(meta) { bar.value = 95 + Math.round(meta.percent / 20); }
-                        );
-                        bar.value = 100;
-                        var a = document.createElement('a');
-                        a.href = URL.createObjectURL(content);
-                        a.download = folderName + ".zip";
-                        document.body.appendChild(a);
-                        a.click();
-                        document.body.removeChild(a);
-                        URL.revokeObjectURL(a.href);
-                        bar.remove();
-                        var msg = "Downloaded " + folderName + ".zip (" + (files.length - errors) + "/" + files.length + " files, " + fmtBytes(doneBytes) + ")";
-                        if (errors > 0) msg += " - " + errors + " error(s)";
-                        _("status").innerHTML = msg;
-                    })
-                    .catch(function(err) {
-                        bar.remove();
-                        _("status").innerHTML = "Error: " + err;
-                    });
+                saved++;
+                needsReboot ||= NEEDS_REBOOT.test(path);
             }
         }
-        </script>
+        let text = ending + saved + " of " + filesText(files.length) + " uploaded";
+        if (needsReboot)
+            text += ". Reboot the device to use the new maps and routes";
+        if (failed.length)
+            text += "\n" + failed.slice(0, 10).join("\n") + (failed.length > 10 ? "\nand " + (failed.length - 10) + " more" : "");
+        return [text, saved === files.length ? "done" : "failed"];
+    }, true);
+}
 
-    </body>
+async function collectFiles(entry, base, files)
+{
+    const path = base + "/" + entry.name;
+    if (entry.isFile)
+    {
+        files.push({ file: await new Promise((resolve, reject) => entry.file(resolve, reject)), path });
+        return;
+    }
+    // A folder comes in batches of up to 100: ask until there are no more
+    const reader = entry.createReader();
+    let batch;
+    do
+    {
+        batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        for (const child of batch)
+            await collectFiles(child, path, files);
+    }
+    while (batch.length);
+}
 
-</html>
-)rawliteral";
+async function dropFiles(items)
+{
+    const dir = currentDir();
+    const files = [];
+    // The entries are only available during the event, before the first await
+    const entries = [...items].map((item) => item.webkitGetAsEntry()).filter(Boolean);
+    try
+    {
+        for (const entry of entries)
+            await collectFiles(entry, dir, files);
+        upload(files);
+    }
+    catch (error)
+    {
+        say("The files could not be read: " + error.message, "failed");
+    }
+}
 
-const char reboot_html[] = R"rawliteral(
-<!DOCTYPE HTML>
-<html lang="en">
-
-    <head>
-        <meta charset="UTF-8">
-    </head>
-
-    <body>
-        <h3>
-            Rebooting, returning to main page in <span id="countdown">30</span> seconds
-        </h3>
-        <script type="text/javascript">
-            var seconds = 20;
-            function countdown()
+// The device answers with the number of deleted files as it goes, and ends with "ok" or with what failed
+function remove(path, entry)
+{
+    if (busy || !confirm("Delete " + entry.name + (entry.dir ? " and everything in it?" : "?")))
+        return;
+    runJob(async () =>
+    {
+        showProgress("Deleting " + entry.name, "");
+        const response = await ask(fileUrl(path), { method: "DELETE" });
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let pending = "";
+        let ending = "the connection was lost";
+        for (;;)
+        {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            pending += decoder.decode(value, { stream: true });
+            const lines = pending.split("\n");
+            pending = lines.pop();
+            for (const line of lines)
             {
-                seconds = seconds - 1;
-                if (seconds < 0)
-                {
-                    window.location = "/";
-                }
+                if (/^\d+$/.test(line))
+                    showProgress("Deleting " + entry.name, filesText(Number(line)) + " deleted");
                 else
-                {
-                    document.getElementById("countdown").innerHTML = seconds;
-                    window.setTimeout("countdown()", 1000);
-                }
+                    ending = line;
             }
-            countdown();
-        </script>
-    </body>
+        }
+        if (ending !== "ok")
+            return [entry.name + " could not be deleted: " + ending, "failed"];
+        return ["Deleted " + entry.name, "done"];
+    }, false);
+}
 
+function loadZipLibrary()
+{
+    return new Promise((resolve, reject) =>
+    {
+        if (window.JSZip)
+            return resolve();
+        const script = document.createElement("script");
+        script.src = "/jszip";
+        script.onload = resolve;
+        script.onerror = () => reject(new Error("The ZIP library could not be loaded"));
+        document.head.append(script);
+    });
+}
+
+function downloadFolder(path, name)
+{
+    runJob(async (signal) =>
+    {
+        showProgress("Reading " + name, "");
+        await loadZipLibrary();
+        const tree = await (await ask("/tree?dir=" + encodeURIComponent(path), { signal })).text();
+        const files = tree.split("\n").filter(Boolean).map((line) => line.split("|"));
+        const total = files.reduce((sum, [, size]) => sum + Number(size), 0);
+        const zip = new JSZip();
+        const failed = [];
+        let received = 0;
+        if (!files.length)
+            return ["The folder has no files", "failed"];
+        for (const [i, [file]] of files.entries())
+        {
+            const chunks = [];
+            try
+            {
+                const response = await ask(fileUrl(path + "/" + file), { signal });
+                const reader = response.body.getReader();
+                for (;;)
+                {
+                    const { done, value } = await reader.read();
+                    if (done)
+                        break;
+                    chunks.push(value);
+                    received += value.length;
+                    showProgress("Downloading " + (i + 1) + " of " + files.length,
+                        file + " · " + sizeText(received) + " of " + sizeText(total), total ? Math.min(received / total, 1) : 0);
+                }
+                zip.file(name + "/" + file, new Blob(chunks));
+            }
+            catch (error)
+            {
+                if (signal.aborted)
+                    throw error;
+                failed.push(file + ": " + error.message);
+            }
+        }
+        showProgress("Making the ZIP", name + ".zip");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(await zip.generateAsync({ type: "blob", compression: "DEFLATE" }));
+        link.download = name + ".zip";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        let text = name + ".zip has " + (files.length - failed.length) + " of " + filesText(files.length);
+        if (failed.length)
+            text += "\n" + failed.slice(0, 10).join("\n");
+        return [text, failed.length ? "failed" : "done"];
+    }, true);
+}
+
+function reboot()
+{
+    if (busy || !confirm("Reboot the device?"))
+        return;
+    runJob(async () =>
+    {
+        showProgress("Rebooting", "Waiting for the device");
+        await ask("/reboot", { method: "PUT" });
+        for (let i = 0; i < 45; i++)
+        {
+            await sleep(2000);
+            try
+            {
+                if ((await fetch("/list?dir=/&page=0", { signal: AbortSignal.timeout(3000) })).ok)
+                    return ["The device is back", "done"];
+            }
+            catch (error)
+            {
+                // Still down
+            }
+        }
+        throw new Error("The device does not answer. Reload the page when it is back");
+    }, false);
+}
+
+$("picker").onchange = () =>
+{
+    upload([...$("picker").files].map((file) => ({ file, path: currentDir() + "/" + file.name })));
+    $("picker").value = "";
+};
+document.ondragover = (event) =>
+{
+    event.preventDefault();
+    $("list").classList.toggle("drop", !busy);
+};
+document.ondragleave = (event) =>
+{
+    if (!event.relatedTarget)
+        $("list").classList.remove("drop");
+};
+document.ondrop = (event) =>
+{
+    event.preventDefault();
+    $("list").classList.remove("drop");
+    if (!busy)
+        dropFiles(event.dataTransfer.items);
+};
+window.onhashchange = () =>
+{
+    page = 0;
+    if (!busy)
+        load(0);
+};
+window.onbeforeunload = (event) =>
+{
+    if (busy)
+        event.preventDefault();
+};
+load(0);
+</script>
+</body>
 </html>
 )rawliteral";
