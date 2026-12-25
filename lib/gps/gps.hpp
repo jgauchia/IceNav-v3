@@ -128,7 +128,6 @@ class Gps
             uint8_t satInView;    /**< Number of satellites in view. */
             char sunriseHour[6];  /**< Sunrise time as string (HH:MM). */
             char sunsetHour[6];   /**< Sunset time as string (HH:MM). */
-            int UTC;              /**< UTC offset. */
         } gpsData;
 
         /**
