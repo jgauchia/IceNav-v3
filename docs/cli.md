@@ -1,64 +1,131 @@
 # CLI
 
-IceNav CLI is reachable over Serial and, when enabled, over Telnet (port 11000); type `help` on the device to list the available commands. Below are some extra details about them.
+IceNav has a command line, reachable over the serial port (115200 baud) and, when enabled, over Telnet (port 11000). Type `help` to list the commands. Each line takes up to 70 characters.
 
-**klist**: List user custom settings (example of custom settings):
+## Preferences
+
+### klist
+
+Lists the user preferences. `klist all` also shows the internal ones, such as the position of the widgets.
 
 ```
     KEYNAME     DEFINED         VALUE
+
     =======     =======         =====
-    defZoom     custom          17             Default zoom, fitted at boot to the zoom levels of the map type
-    vectMap     custom          false          Vectorized map (kept in sync with mapType for older firmware)
-   mapSpeed     custom          true           Show speed meter in map
-   mapScale     custom          true           Show scale meter in map
-    mapComp     custom          true           Show compass in map
- mapCompRot     custom          true           Rotate map with the compass
-  showClimb     custom          true           Show Climb analyzer when following track
-      map3D     custom          true           Show Pseudo 3D view when navigating track or waypoint
-    pmtiles     custom          false          PMTiles maps (kept in sync with mapType for older firmware)
-    mapType     custom          1              Map type: 0 = PNG, 1 = VECTOR, 2 = PMTILES. Replaced at boot if not on the SD card
-     simNav     custom          false          Indicates whether navigation simulation mode is enabled or disabled
-      gpsTX     custom          43             GPS Tx gpio
-      gpsRX     custom          44             GPS Rx gpio
-     defLAT     custom          52.5200        Default latitude
-     defLON     custom          13.4049        Default longitude
-  defBright     custom          255            Default screen bright (0-255)
-   VmaxBatt     custom          4.19999981     Battery max. voltage
-   VminBatt     custom          3.59999990     Battery min. voltage
-   tempOffs     custom          0              Temperature offset (-/+)
-      defTZ     custom          Europe/Madrid  TZ identifier (see lib/utils/src/timezone.c default UTC)
-  defDecAng     custom          0.22000000     Default declination angle
-  kalmanFil     custom          true           Enable compass Kalman Filter
-    kalmanQ     custom          0.00500000     Def. Kalman Filter const. Process noise covariance (0-1)
-    kalmanR     custom          0.60000000     Def. Kalman Filter const. Measurement noise covariance (0-1)
- routeSpeed     custom          130            Max speed (km/h) for A* heuristic: 130=car, 25=bike, 5=walk. Selects ROUTE/CAR|BIKE|WALK/ROUTE.bin on SD card.
-nmeaDbgTile     custom          false          Show the NMEA debug tile
- logProfile     custom          0              GPX logger activity profile index: 0 = Walk (default), 1 = Bike, 2 = Car.
+    defZoom     custom          17
+   mapSpeed     default
+     defLAT     custom          52.52000046
 ```
 
-**kset KEYNAME**: Set user custom settings:
+`custom` means that the value was saved on this device, and `default` that the factory one is in use.
 
-In order to simplify the configuration of the device (minimum and maximum battery level, default position, etc...) via CLI it is possible to specify default values for the configuration.
-This has been done in order to speed up the device configuration process without having to invest "time" in modifying and creating extra configuration screens in the GUI (LVGL).
+| Key | Default | Description |
+|:----|:--------|:------------|
+| `defZoom` | 15 | Zoom at start-up. Fitted to the zoom levels of the map type |
+| `mapType` | First type found on the SD card | Map type: 0 = PNG, 1 = VECTOR, 2 = PMTILES |
+| `vectMap` | Follows `mapType` | Only written for older firmware. Changing it does nothing |
+| `pmtiles` | Follows `mapType` | Only written for older firmware. Changing it does nothing |
+| `mapSpeed` | true | Show the speed on the map |
+| `mapScale` | true | Show the scale on the map |
+| `mapComp` | true | Show the compass on the map |
+| `mapCompRot` | true | Rotate the compass shown on the map |
+| `showClimb` | false | Show the climb analyzer when following a track |
+| `map3D` | false | Show the 3D view when navigating a track or waypoint |
+| `simNav` | false | Navigation simulation mode |
+| `gpsTX` | See `hal.hpp` | GPS TX GPIO |
+| `gpsRX` | See `hal.hpp` | GPS RX GPIO |
+| `defLAT` | Not set | Latitude used without a GPS fix, see [Default coordinates](../README.md#default-coordinates) |
+| `defLON` | Not set | Longitude used without a GPS fix |
+| `defBright` | 254 | Screen brightness (0-255) |
+| `VmaxBatt` | 4.2 | Battery voltage when full |
+| `VminBatt` | 3.6 | Battery voltage when empty |
+| `tempOffs` | 0 | Temperature offset, in degrees (-/+) |
+| `defTZ` | UTC | Time zone, for example `Europe/Madrid`. See the list in [timezone.c](../lib/utils/src/timezone.c) |
+| `defDecAng` | 0.22 | Magnetic declination, in radians |
+| `kalmanFil` | false | Enable the Kalman filter of the compass |
+| `kalmanQ` | 0.01 | Kalman filter: process noise covariance (0-1) |
+| `kalmanR` | 0.1 | Kalman filter: measurement noise covariance (0-1) |
+| `routeSpeed` | 130 | Routing profile, as its maximum speed in km/h: 130 = car, 25 = bike, 5 = walk. Selects `ROUTE/CAR`, `BIKE` or `WALK` on the SD card |
+| `nmeaDbgTile` | false | Show the NMEA debug screen |
+| `logProfile` | 0 | GPX logger profile: 0 = walk, 1 = bike, 2 = car |
 
-Available user parameters can be obtained using the **klist** command with a CLI connection (either via USB connection or TELNET connection)
+### kset
 
-**nmcli**: IceNav use a `wcli` network manager library. For more details of this command and its sub commands please refer to [here](https://github.com/hpsaturn/esp32-wifi-cli?tab=readme-ov-file#readme)
-
-**outnmea**: this command toggle the GPS output to the serial console. With that it will be compatible with external GPS software like `PyGPSClient` and others. To stop these messages in your console, just only repeat the same command or perform a `CTRL+C`.
-
-**scshot**: This utility can save a PNG screenshot to the root of your SD, with the name: `screenshot.png`.
-
-This screenshot command can send the screenshot over WiFi using the following syntax (replace IP with your PC IP):
+Saves a preference: `kset KEYNAME value`. It is the quick way to set what has no screen of its own, such as the battery levels or the default position.
 
 ```bash
-scshot 192.168.1.10 8123
+kset defLAT 52.5200
+kset defLON 13.4049
+kset defTZ Europe/Madrid
+kset kalmanFil true
 ```
 
-Ensure your PC has the specified port open and firewall access enabled to receive the screenshot via the `netcat` command, like this:
+Switches accept `true`, `on`, `enable` or `1`; any other value turns them off. Restart the device to apply the changes.
+
+### wipe
+
+Deletes all the preferences and the saved WiFi networks. The files on the SD card are kept. Restart the device afterwards.
+
+## Network
+
+### nmcli
+
+Manages the WiFi connection. These are the most common uses; `nmcli help` lists the rest, and the [esp32-wifi-cli documentation](https://github.com/hpsaturn/esp32-wifi-cli?tab=readme-ov-file#readme) explains them.
+
+```bash
+nmcli scan
+nmcli connect your_ssid password "your_password"
+nmcli status
+nmcli auto enable
+```
+
+Write the network name without quotes, even if it has spaces, and the password between quotes. If `connect` ignores the network you typed and joins another one, the device is in `multi` mode: go back with `nmcli mode single`.
+
+To use the CLI over Telnet, enable it once with `nmcli telnet enable` and connect to the address shown by `nmcli status`:
+
+```bash
+telnet 192.168.1.20 11000
+```
+
+> [!WARNING]
+> Telnet has no password. Enable it only on networks you trust, and turn it off with `nmcli telnet disable`.
+
+### webfile
+
+`webfile enable` and `webfile disable` turn the [web file server](../README.md#web-file-server) on and off from the next restart.
+
+## Diagnostics
+
+### info
+
+Shows the network status, the memory, the flash, the size of the firmware, the state of the web file server and the GPS speed and pins.
+
+### mem
+
+Shows the free internal RAM and PSRAM, the memory used by LVGL and the free stack of each task. With an SD card, it also adds them to `DIAG.log`. Include it when you report a memory problem.
+
+### outnmea
+
+Sends the GPS output to the serial console, so that programs such as `PyGPSClient` can use it. Repeat the command or press `CTRL+C` to stop it.
+
+### scshot
+
+Saves a screenshot as `screenshot.png` in the root of the SD card. You can download it with the web file server.
+
+It can also send the screenshot over WiFi. Open a port on your PC with `netcat`, and make sure that the firewall allows it:
 
 ```bash
 nc -l -p 8123 > screenshot.png
 ```
 
-Additionally, you can download the screenshot with webfile server.
+Then use the address of your PC and the same port on the device:
+
+```bash
+scshot 192.168.1.10 8123
+```
+
+## Other commands
+
+* **clear**: clears the screen of the console.
+* **reboot**: restarts the device.
+* **poweroff**: turns the device off (deep sleep).

@@ -11,7 +11,6 @@
 </div>
 
 * Note: Under development (experimental features under devel branch)
-* There is the possibility to use three types of maps: Rendered Maps or Tiles (large files), Vector Maps (small files) and PMTiles basemaps (one archive per zoom level).
 * Recommended to use an ESP32-S3 or ESP32-P4 with PSRAM and a screen with a parallel bus for optimal performance, although SPI screens also yield good results.
 
 <div align="center">
@@ -20,10 +19,20 @@
   <a href="https://www.buymeacoffee.com/jgauchia" target="_blank" title="buymeacoffee"><img src="https://iili.io/JIYMmUN.gif" alt="buymeacoffee-animated-badge" width="160"></a>
 </div>
 
+## Features
+
+* **Offline maps** read from the SD card, in three formats: rendered tiles (large files), vector maps (small files) and PMTiles basemaps (one archive per zoom level). Vector maps and PMTiles also have a 3D view.
+* **Offline routes** to a waypoint on foot, by bike or by car, calculated on the device and recalculated if you leave them.
+* **Tracks**: record your activity as GPX with auto-pause, or follow a GPX file with its climb profile.
+* **Waypoints**: add, edit, delete and navigate to them.
+* **Compass, satellite and sensor screens**, depending on the modules of your board.
+* **Web file server** and **CLI** to manage the files and the settings without taking the SD card out.
+* **Crash reports** saved to the SD card.
+
 ## Screenshots
 
-|<img src="images/dev/splash2.png">|<img src="images/dev/splash.png">|<img src="images/dev/compass.png">|<img src="images/dev/mapnav.png">|<img src="images/dev/satelliteinfo.png">|
-|:-:|:-:|:-:|:-:|:-:|
+|<img src="images/dev/splash2.png">|<img src="images/dev/compass.png">|<img src="images/dev/mapnav.png">|<img src="images/dev/satelliteinfo.png">|
+|:-:|:-:|:-:|:-:|
 
 <details><summary>See more...</summary>
   
@@ -61,7 +70,7 @@
 |:-:|:-:|:-:|
 | Navigation Screen | Edit Waypoint | Satellite Info |
 
-### WiFi CLI Manager
+### CLI Settings
 <img src="images/dev/cli.png">
 
 ### Web File Server 
@@ -73,7 +82,7 @@
 
 Currently, IceNav works with the following hardware setups and specs
 
-**Highly recommended an ESP32S3 or ESP32P4 with PSRAM and 320x480 Screen** 
+**An ESP32S3 or ESP32P4 with PSRAM and a 320x480 screen is highly recommended**
  
 > [!IMPORTANT]
 > Please review the platformio.ini file to choose the appropriate environment as well as the different build flags for your correct setup.
@@ -135,15 +144,15 @@ To do this, simply include the following Build Flags in the required env in plat
 | MPU6050     | 📳 IMU | ```-DMPU6050```                     |
 
 
-[^1]: For ELECROW board UART port is shared with USB connection, GPS pinout are mapped to IO19 and IO40 (Analog and Digital Port). If CLI isn't used is possible to attach GPS module to UART port but for upload the firmware (change pinout at **hal.hpp**), the module should be disconnected.
-[^2]: See **hal.hpp** for pinouts configuration
+[^1]: On the ELECROW board the UART port is shared with the USB connection, so the GPS pins are mapped to IO19 and IO40 (Analog and Digital Port). If you don't use the CLI, you can attach the GPS module to the UART port (change the pinout in **hal.hpp**), but it must be disconnected to upload the firmware.
+[^2]: See **hal.hpp** for the pinout configuration
 [^3]: **platformio.ini** file under the build_flags section
-[^4]: If Touch SPI is wired to the same SPI of ILI9488 ensure that TFT MISO line has 3-STATE for screenshots (read GRAM) or leave out 
+[^4]: If the touch controller is wired to the same SPI bus as the ILI9488, make sure that the TFT MISO line has a 3-state output, or leave it unconnected. Screenshots do not need it.
 [^5]: Widgets are draggable
 
-Other setups like another sensors types, etc... not listed in the specs, now **They are not included**
+Other setups, such as sensor types not listed in the specs, **are not included** for now.
 
-If you wish to add any other type of sensor, module, etc., you can create a PR without any problem, and we will try to implement it. Thank you!
+If you wish to add any other type of sensor, module, etc., feel free to create a PR, and we will try to include it. Thank you!
 
 ### IMU Accelerometer Axis Configuration
 
@@ -161,7 +170,7 @@ These flags can be set either in the board definition JSON (`boards/*.json`) und
 
 ## Wiring
 
-See **hal.hpp** for pinouts configuration
+See **hal.hpp** for the pinout configuration
 
 ## SD Card File Structure
 
@@ -169,23 +178,9 @@ IceNav reads every map, route, track and waypoint from the SD card. The [SD Card
 
 ## PMTiles Extracts
 
-IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of [Protomaps](https://protomaps.com/) basemaps, one archive per zoom level, with no conversion on a computer. The [tools/pmtiles-extract.py](tools/pmtiles-extract.py) script builds them: it computes the tile block around your area with the same grid the map uses, so the extract always covers the screen plus a ring of pan room, and calls the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI once per zoom level.
+IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of [Protomaps](https://protomaps.com/) basemaps, one archive per zoom level, with no conversion on a computer. The [tools/pmtiles-extract.py](tools/pmtiles-extract.py) script downloads only the tiles around your area. The board needs at least **8 MB of PSRAM**.
 
-```bash
-# once: the extracting CLI, from the Go toolchain or the release binaries
-go install github.com/protomaps/go-pmtiles/pmtiles@latest
-mv ~/go/bin/pmtiles ~/bin/
-
-# dry run: prints the grid, the source of the day and one command per zoom
-python3 tools/pmtiles-extract.py --bbox=0.15,40.52,3.34,42.87 --screen=800
-
-# extract zooms 6 to 15 into ./pmtiles
-python3 tools/pmtiles-extract.py --pmtiles ~/bin/pmtiles --outdir pmtiles --run
-```
-
-`--bbox` is `min_lon,min_lat,max_lon,max_lat` and `--screen` the largest screen dimension, which decides the grid (3×3 on a 320×480 S3, 5×5 on a 480×800 P4); `--zooms` takes `6-15` or `6,7,9-11`, `--center` moves the tile the map boots at, and without `--run` nothing is downloaded. The source is the daily build `build.protomaps.com/YYYYMMDD.pmtiles` with the previous two days as fallback, and `--date`, `--src` or the `PMTILES` environment variable pin one day, a mirror or a local file. The basemap builds stop at zoom 15.
-
-Copy the contents of the output folder to the SD card as `PMTILES` and choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot. Decoding needs at least **8 MB of PSRAM**: the feature arena and the tile scratch of the densest zooms do not fit in less. Reference size for a region the size of Catalonia, zooms 6 to 15: 411.2 MB, the largest archive 192.3 MB.
+See [how to create the files and copy them to the SD card](docs/sd-card-file-structure.md#sd-pmtiles-map-file-structure).
 
 ## Mass Copy Script for Map Tiles
 
@@ -206,15 +201,17 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 
 
 > [!IMPORTANT]
->Please install first [PlatformIO](http://platformio.org/) open source ecosystem for IoT development compatible with **Arduino** IDE and its command line tools (Windows, MacOs and Linux). Also, you may need to install [git](http://git-scm.com/) in your system.
-> 
->For ICENAV board run:
+>Please install first [PlatformIO](http://platformio.org/) open source ecosystem for IoT development compatible with **Arduino** IDE and its command line tools (Windows, macOS and Linux). Also, you may need to install [git](http://git-scm.com/) in your system.
+>
+>PlatformIO Core **6.2.0 or later** is required (check it with `pio --version`). With an older one the build stops with `PlatformIO toolchain mismatch`.
+>
+>For the ICENAV board run:
 > 
 >```bash
 >pio run --target upload
 >```
 >
->For ESP32S3 Makerfab board:
+>For the ESP32S3 Makerfabs board:
 > 
 >```bash
 >pio run -e MAKERF_ESP32S3 --target upload
@@ -226,7 +223,7 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 >pio run -e MAKERF_MA028IPST --target upload
 >```
 >
-> For Other boards:
+> For other boards:
 >
 > ```bash
 > pio run -e environment --target upload
@@ -238,8 +235,14 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 > pio run -e environment --target uploadfs
 > ```
 
-> [!TIP]
-> Optional, firmware upgrade is possible from SD Card, please see [PR #259](https://github.com/jgauchia/IceNav-v3/pull/259) for detailed instructions
+### From the SD card
+
+Once IceNav is installed, you can update it without a cable:
+
+1. Build the firmware with `pio run -e environment` and copy `.pio/build/environment/firmware.bin` to the root of the SD card.
+2. On the device, open **Settings → Device → Firmware Upgrade** and press **UPGRADE**. The device restarts when it finishes.
+
+This only replaces the firmware. If a version also changes the icons and assets, its entry in the [changelog](CHANGELOG.md) asks for `uploadfs`.
 
 ### Via Docker
 
@@ -249,23 +252,23 @@ First, build the Docker image for your system, using the following command line:
 docker build --build-arg DOCKER_USER=$USER --build-arg DOCKER_USERID=$UID -t platformio-core:master .
 ```
 
-(don't forget the last point in the line)
+(don't forget the dot at the end of the line)
 
-This will build a basic compiler image with all PlatformIO (Pioarduino) stuff. You need perform this step, just **only one time**.
+This builds a basic compiler image with everything that PlatformIO (pioarduino) needs. You only have to do this step **once**.
 
-Then, for build the project or default firmware, you only needs to run the next command, each time that you need, for instance:
+Then, each time you want to build the firmware, run a command like this one:
 
 ```bash
 ./docker_build run -e TDECK_ESP32S3
 ```
 
-For build and upload to your device you should specify the port, for instance:
+To build and upload to your device, specify the port, for instance:
 
 ```bash
 PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
 ```
 
-After build and upload. If you want, you can remove the hidden directories `.platformio` and `.cache` for free space in your disk.
+Afterwards, if you want, you can remove the hidden directories `.platformio` and `.cache` to free up disk space.
 
 ## Default coordinates
 
@@ -282,7 +285,7 @@ Optionally, for map debugging at a specific position, or when you are indoors, y
 > 
 > **Using environment variables**:
 >
-> Export your coordinates before to build and upload, for instance:
+> Export your coordinates before building and uploading, for instance:
 > 
 > ```bash
 > export ICENAV3_LAT=52.5200
@@ -303,8 +306,10 @@ If the previous session ended in a crash, the ESP32 automatically stores a core 
 To get a full decoded report (source file and line for each backtrace frame), analyze `COREDUMP.elf` on your PC with the `espcoredump.py` tool included with ESP-IDF/PlatformIO, using the ELF of the same firmware build (`.pio/build/<environment>/firmware.elf`):
 
 ```bash
-espcoredump.py info_corefile -c COREDUMP.elf -t elf .pio/build/ICENAV_BOARD/firmware.elf
+espcoredump.py info_corefile -c COREDUMP.elf -t raw .pio/build/ICENAV_BOARD/firmware.elf
 ```
+
+The format is `raw`, not `elf`, because the file is an exact copy of the flash partition, with its header.
 
 > [!TIP]
 > If there is no SD card inserted, the core dump is kept in flash (the serial monitor shows `coredump stored` at boot) and will be recovered on the first boot with an SD card. Alternatively it can be extracted over USB without SD card:
@@ -332,9 +337,7 @@ webfile:        enable/disable Web file server
 wipe:           wipe preferences to factory default
 ```
 
-The map type is a user preference, not a command: `kset mapType 0` for PNG tiles, `1` for the `NAVMAP/Z{zoom}.nav` vector packs and `2` for the `PMTILES/Z{zoom}.pmtiles` archives, applied on the next reboot. If that type is not on the SD card, the first one found is used and saved. `vectMap` and `pmtiles` are still written for older firmware, but `mapType` is the key that is read.
-
-For more details about these commands, see [CLI documentation](docs/cli.md).
+For more details about these commands and the list of preferences, see the [CLI documentation](docs/cli.md).
 
 ## Web File Server
 
@@ -353,11 +356,11 @@ To open it:
 
 The server is enabled by default. `webfile disable` and `webfile enable` turn it off and on from the next restart.
 
-## Special thanks to....
+## Special thanks to...
 * [@hpsaturn](https://github.com/hpsaturn) Thanks to him and his knowledge, this project is no longer sitting in a drawer :smirk:.
-* [@Xinyuan-LilyGO](https://github.com/Xinyuan-LilyGO) for provide me hardware to test it.
-* [@waveshareteam](https://github.com/waveshareteam) for provide me latest ESP32P4 hardware to test it.
-* [@Elecrow-RD](https://github.com/Elecrow-RD)  For your interest in my project and for providing me with hardware to test it.
+* [@Xinyuan-LilyGO](https://github.com/Xinyuan-LilyGO) for providing me with hardware to test it.
+* [@waveshareteam](https://github.com/waveshareteam) for providing me with the latest ESP32P4 hardware to test it.
+* [@Elecrow-RD](https://github.com/Elecrow-RD) for your interest in my project and for providing me with hardware to test it.
 * [@pcbway](https://github.com/pcbway) for bringing a first prototype of the IceNav PCB to reality :muscle:
 * [@lovyan03](https://github.com/lovyan03/LovyanGFX) for his library; I still have a lot to learn from it.
 * [@lvgl](https://github.com/lvgl/lvgl) for creating an amazing UI
@@ -366,7 +369,7 @@ The server is enabled by default. `webfile disable` and `webfile enable` turn it
 
 ## Credits
 
-* Added support to [Makerfabs ESP32-S3 Parallel TFT with Touch 3.5" ILI9488](https://www.makerfabs.com/esp32-s3-parallel-tft-with-touch-ili9488.html) from [@makerfabs](https://github.com/makerfabs) thanks to [@hpsaturn](https://github.com/hpsaturn) to test it!
+* Added support to [Makerfabs ESP32-S3 Parallel TFT with Touch 3.5" ILI9488](https://www.makerfabs.com/esp32-s3-parallel-tft-with-touch-ili9488.html) from [@makerfabs](https://github.com/makerfabs) thanks to [@hpsaturn](https://github.com/hpsaturn) for testing it!
 * Improved documentation thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Improved auto mainScreen selection from env variable preset thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Improved getLat getLon from environment variables thanks to [@hpsaturn](https://github.com/hpsaturn)
@@ -376,6 +379,10 @@ The server is enabled by default. `webfile disable` and `webfile enable` turn it
 * ZIP downloads of the web file server made with [JSZip](https://github.com/Stuk/jszip) thanks to [@Stuk](https://github.com/Stuk)
 * Solar sunset and sunrise [SolarCalculator](https://github.com/jpb10/SolarCalculator) thanks to [@jpb10](https://github.com/jpb10)
 
+
+## License
+
+IceNav-v3 is released under the [GNU General Public License v3.0](LICENSE).
 
 ---
 Map data is available thanks to the great OpenStreetMap project and contributors. The map data is available under the Open Database License.
