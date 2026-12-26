@@ -2,8 +2,8 @@
  * @file tft.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief TFT definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "tft.hpp"
@@ -22,6 +22,8 @@ extern Storage storage;
 
 /**
  * @brief Turn on TFT (Wake up Mode) for ILI9488
+ *
+ * @param brightness Backlight level to restore.
  */
 void tftOn(uint8_t brightness)
 {
@@ -51,14 +53,11 @@ void touchCalibrate()
 
     if (f != NULL)
     {
+        if (!repeatCalib && storage.read(f, (char *)calData, 16) == 16)
+            calDataOK = 1;
+        storage.close(f);
         if (repeatCalib)
             remove(calibrationFile);
-        else
-            if (storage.read(f, (char *)calData, 16))
-            {
-                calDataOK = 1;
-                storage.close(f);
-            }
     }
     else
         ESP_LOGE(TAG, "Touch calibration doesn't exists");
@@ -132,10 +131,6 @@ void initTFT()
     #endif
 
     tft.init();
-
-    #ifdef T4_S3
-    //   tft.enableFrameBuffer(false);
-    #endif
 
     #if defined(TDECK_ESP32S3)
         tft.setRotation(1);

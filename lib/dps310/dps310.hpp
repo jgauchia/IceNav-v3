@@ -2,8 +2,8 @@
  * @file dps310.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  DPS310 Sensor functions - Native ESP-IDF driver
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -53,7 +53,6 @@ class DPS310_Driver : public I2CDriverBase
         #ifdef TOUCH_CAPACITIVE
             bool beginShared(int i2cPort, uint8_t addr = 0);
         #endif
-        uint8_t getAddress() const { return i2cAddr; }
         float readAltitude(float pressure);
         bool isDetected() const { return detected; }
         void readAll(float &temp, float &pres, float &humi);

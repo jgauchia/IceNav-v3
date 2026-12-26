@@ -2,8 +2,8 @@
  * @file logger.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  GPX Data Logger — class declaration
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -73,10 +73,10 @@ class GpxLogger
 public:
     GpxLogger() = default;
 
-    void init();                            ///< Create /sdcard/TRK/, initialise mutex
-    void update(const LoggerGpsFix& fix);   ///< Hook in gpsTask — called inside gpsMutex
-    void start();               ///< Begin a new recording (called from UI)
-    void stop();                ///< End current recording (called from UI)
+    void init();
+    void update(const LoggerGpsFix& fix);
+    void start();
+    void stop();
     void setProfile(uint8_t idx);
 
     LoggerState        state()           const { return loggerState; }

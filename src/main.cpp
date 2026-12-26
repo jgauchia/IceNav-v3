@@ -2,8 +2,8 @@
  * @file main.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  ICENAV - ESP32 GPS Navigator main code
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include <Arduino.h>
@@ -133,6 +133,11 @@ void setup()
         showMsg(LV_SYMBOL_WARNING, "SD card not found\nMap data unavailable");
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+    if (mapView.hasOldFormat())
+    {
+        showMsg(LV_SYMBOL_WARNING, "Old map format\nPlease generate the map again");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
     gps.gpsData.latitude = gps.getLat();
     gps.gpsData.longitude = gps.getLon();
     gps.publishSnapshot();
@@ -156,20 +161,15 @@ void setup()
         loadMainScreen();
     }
     else
-    {
         resumeSatSearch();
-    }
     vTaskResume(guiTaskHandle);
     forceMapRedraw();
 }
 
 /**
- * @brief Main application loop
+ * @brief Ends the Arduino task once setup() is done, to give its stack back.
  */
 void loop()
 {
-    if (enableWeb)
-        fileServer().process();
-
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelete(NULL);
 }

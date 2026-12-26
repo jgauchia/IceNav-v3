@@ -2,8 +2,8 @@
  * @file splashScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Splash screen - NOT LVGL
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "splashScr.hpp"
@@ -100,7 +100,7 @@ void createLVGLSplashScreen()
     lv_obj_set_align(osmInfo, LV_ALIGN_BOTTOM_MID);
     label = lv_label_create(splashScr);
     lv_obj_set_style_text_font(label, fontSplashVersion, 0);
-    lv_label_set_text_fmt(label,statusLine4, String(VERSION).c_str(), String(REVISION).c_str());
+    lv_label_set_text_fmt(label, statusLine4, VERSION);
     lv_obj_set_align(label, LV_ALIGN_CENTER);
     lv_obj_set_y(label, -130 * scale);
 }
@@ -202,7 +202,7 @@ void splashScreen()
         snprintf(statusString, sizeof(statusString), statusLine3, (unsigned)psramTotal, (unsigned)psramUsed);
         splashSprite.drawString(statusString, 0, display().height() - 30*margin);
 
-        snprintf(statusString, sizeof(statusString), statusLine4, String(VERSION).c_str(), String(REVISION).c_str());
+        snprintf(statusString, sizeof(statusString), statusLine4, VERSION);
         splashSprite.drawString(statusString, 0, display().height() - 20*margin);
 
         snprintf(statusString, sizeof(statusString), statusLine5, String(FLAVOR).c_str());

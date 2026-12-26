@@ -2,8 +2,8 @@
  * @file axp2101.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  AXP2101 PMIC battery monitor definition and functions 
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "axp2101.hpp"
@@ -40,15 +40,11 @@ float Axp2101::readBattery()
     if (!inited)
         return 0.0f;
 
-    uint8_t vbatH = 0;
-    uint8_t vbatL = 0;
     auto h = lgfx::i2c::readRegister8(i2cPort, I2C_ADDR, REG_VBAT_H);
     auto l = lgfx::i2c::readRegister8(i2cPort, I2C_ADDR, REG_VBAT_L);
     if (h.has_value() && l.has_value())
     {
-        vbatH = h.value();
-        vbatL = l.value();
-        uint16_t raw = ((uint16_t)vbatH << 8 | vbatL) & 0x3FFF;
+        uint16_t raw = ((uint16_t)h.value() << 8 | l.value()) & 0x3FFF;
         lastVolt = raw * 1.1f / 1000.0f;
     }
 

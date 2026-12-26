@@ -2,8 +2,8 @@
  * @file connectivity.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief Layer-1 connectivity interface
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once

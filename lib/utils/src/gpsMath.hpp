@@ -2,8 +2,8 @@
  * @file gpsMath.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Math and various functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -20,8 +20,7 @@
 #endif
 
 #define EARTH_RADIUS 6378137.0f          /**< Earth radius in meters */
-#define METER_PER_PIXELS 156543.03f      /**< Meters per pixel at zoom level 0 (latitude 0) */
-#define LUT_SIZE 65536                      /**< Number of entries in the lookup tables */
+#define LUT_SIZE 4096                       /**< Number of entries in the lookup tables */
 static const float LUT_RES = (TWO_PI / (float)LUT_SIZE); /**< Angular resolution (radians per LUT step) */
 
 // Lookup tables (allocated in PSRAM if available, else in normal RAM)

@@ -2,8 +2,8 @@
  * @file satInfoScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Satellite info screen 
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 #include "satInfoScr.hpp"
 #include "lvglSubjects.hpp"
@@ -37,6 +37,9 @@ static void dopObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
 /**
  * @brief Observer callback for Altitude label
+ *
+ * @param observer Observer whose target is the altitude label.
+ * @param subject  Altitude in meters.
  */
 static void altSatObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {

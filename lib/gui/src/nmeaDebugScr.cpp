@@ -2,8 +2,8 @@
  * @file nmeaDebugScr.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - NMEA Debug screen (temporary diagnostic tile)
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "nmeaDebugScr.hpp"
@@ -15,9 +15,7 @@
 #include <cstring>
 #include <cstdio>
 
-extern NMEAGPS GPS;
 extern gps_fix  fix;
-extern Gps gps;
 
 static lv_obj_t *dbgOkLabel;
 static lv_obj_t *dbgErrLabel;
@@ -34,6 +32,12 @@ static uint32_t prevOk    = 0;
 static uint32_t prevCycle = 0;
 static uint32_t prevMs    = 0;
 
+/**
+ * @brief Name of an NMEA sentence type.
+ *
+ * @param id NMEAGPS message identifier.
+ * @return Sentence name, or "???" when not handled.
+ */
 static const char * msgName(uint8_t id)
 {
     switch ((NMEAGPS::nmea_msg_t)id)
@@ -51,12 +55,17 @@ static const char * msgName(uint8_t id)
     }
 }
 
+/**
+ * @brief Refreshes the NMEA debug labels while that tile is active.
+ */
 static void nmeaDebugObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
     if (activeTile != DEBUG_NMEA)
         return;
 
-    uint32_t ok, err, cycles;
+    uint32_t ok;
+    uint32_t err;
+    uint32_t cycles;
     uint8_t  lastMsg;
 
     portENTER_CRITICAL(&nmeaDebugMux);

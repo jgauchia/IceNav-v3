@@ -23,7 +23,6 @@ config.read("platformio.ini")
 # get platformio source path
 srcdir = env.get("PROJECTSRC_DIR")
 flavor = env.get("PIOENV")
-revision = config.get("common","revision")
 version = config.get("common", "version")
 
 dfl_lat = os.environ.get('ICENAV3_LAT')
@@ -82,12 +81,36 @@ if required and installed and required != installed:
     print("    platform >= 55.03.312 with tool-scons 4.41101.0 (PlatformIO 6.2.0+, pioarduino 6.2.0)")
     Exit(1)
 
+# The platform ignores a custom_component_add version when Arduino already lists that component,
+# and then the newest one gets in. The ESP-IDF component manager does honour these constraints.
+components = env.GetProjectOption("custom_component_add", "") or ""
+pinned = [entry.strip().split("@") for entry in components.splitlines() if "@" in entry]
+
+def downloadedVersion(component):
+    manifest = os.path.join("managed_components", component.replace("/", "__"), "idf_component.yml")
+    try:
+        with open(manifest) as handle:
+            for line in handle:
+                if line.startswith("version:"):
+                    # a registry rebuild adds a suffix, 1.6.4~1
+                    return line.split(":", 1)[1].strip(" \n\"'").split("~")[0]
+    except (IOError, OSError):
+        pass
+    return None
+
+if pinned:
+    os.environ["IDF_COMPONENT_CONSTRAINTS"] = ";".join("==".join(entry) for entry in pinned)
+    # A version change alone does not rebuild the Arduino libraries, a missing sdkconfig.defaults does.
+    stale = [name for name, version in pinned if downloadedVersion(name) != version]
+    if stale and os.path.isfile("sdkconfig.defaults"):
+        print("Rebuilding the Arduino libraries, wrong version of: " + ", ".join(stale))
+        os.remove("sdkconfig.defaults")
+
 # print ("environment:")
 # print (env.Dump())
 
 # get runtime credentials and put them to compiler directive
 env.Append(BUILD_FLAGS=[
-    u'-DREVISION=' + revision + '',
     u'-DVERSION=\\"' + version + '\\"',
     u'-DFLAVOR=\\"' + flavor + '\\"',
     u'-D'+ flavor + '=1'

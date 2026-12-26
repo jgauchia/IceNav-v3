@@ -2,8 +2,8 @@
  * @file optionsPanel.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Options Panel
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -16,7 +16,6 @@
 static const char *waypointIconFile = "/gfx/wpt.bin";      /**< Waypoint icon file path. */
 static const char *trackIconFile = "/gfx/track.bin";       /**< Track icon file path. */
 static const char *settingsIconFile = "/gfx/settings.bin"; /**< Settings icon file path. */
-static const char *saveIconFile = "/gfx/save.bin";         /**< Save icon file path. */
 static const char *loadIconFile = "/gfx/load.bin";         /**< Load icon file path. */
 static const char *editIconFile = "/gfx/edit.bin";         /**< Edit icon file path. */
 static const char *deleteIconFile = "/gfx/delete.bin";     /**< Delete icon file path. */

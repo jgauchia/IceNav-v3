@@ -11,7 +11,6 @@
 </div>
 
 * Note: Under development (experimental features under devel branch)
-* There is the possibility to use two types of maps: Rendered Maps or Tiles (large files), and Vector Maps (small files).
 * Recommended to use an ESP32-S3 or ESP32-P4 with PSRAM and a screen with a parallel bus for optimal performance, although SPI screens also yield good results.
 
 <div align="center">
@@ -20,10 +19,20 @@
   <a href="https://www.buymeacoffee.com/jgauchia" target="_blank" title="buymeacoffee"><img src="https://iili.io/JIYMmUN.gif" alt="buymeacoffee-animated-badge" width="160"></a>
 </div>
 
+## Features
+
+* **Offline maps** read from the SD card, in three formats: rendered tiles (large files), vector maps (small files) and PMTiles basemaps (one archive per zoom level). Vector maps and PMTiles also have a 3D view.
+* **Offline routes** to a waypoint on foot, by bike or by car, calculated on the device and recalculated if you leave them.
+* **Tracks**: record your activity as GPX with auto-pause, or follow a GPX file with its climb profile.
+* **Waypoints**: add, edit, delete and navigate to them.
+* **Compass, satellite and sensor screens**, depending on the modules of your board.
+* **Web file server** and **CLI** to manage the files and the settings without taking the SD card out.
+* **Crash reports** saved to the SD card.
+
 ## Screenshots
 
-|<img src="images/dev/splash2.png">|<img src="images/dev/splash.png">|<img src="images/dev/compass.png">|<img src="images/dev/mapnav.png">|<img src="images/dev/satelliteinfo.png">|
-|:-:|:-:|:-:|:-:|:-:|
+|<img src="images/dev/splash2.png">|<img src="images/dev/compass.png">|<img src="images/dev/mapnav.png">|<img src="images/dev/satelliteinfo.png">|
+|:-:|:-:|:-:|:-:|
 
 <details><summary>See more...</summary>
   
@@ -61,7 +70,7 @@
 |:-:|:-:|:-:|
 | Navigation Screen | Edit Waypoint | Satellite Info |
 
-### WiFi CLI Manager
+### CLI Settings
 <img src="images/dev/cli.png">
 
 ### Web File Server 
@@ -73,7 +82,7 @@
 
 Currently, IceNav works with the following hardware setups and specs
 
-**Highly recommended an ESP32S3 or ESP32P4 with PSRAM and 320x480 Screen** 
+**An ESP32S3 or ESP32P4 with PSRAM and a 320x480 screen is highly recommended**
  
 > [!IMPORTANT]
 > Please review the platformio.ini file to choose the appropriate environment as well as the different build flags for your correct setup.
@@ -95,14 +104,6 @@ Currently, IceNav works with the following hardware setups and specs
 | [WAVESHARE ESP32-P4-WIFI6 4.3inch Development Board](https://www.waveshare.com/product/esp32-related/displays/lcd-mipi/esp32-p4-wifi6-touch-lcd-4.3.htm) | 32M | 32M | ``` [env:WAVESHARE_P4_43] ``` | ✔️ YES   |
 
 
-> [!IMPORTANT]
-> Known Issue: ESP32-P4 + ESP32-C6 — Reboots with SD + WiFi 
->On boards that pair an ESP32-P4 with an ESP32-C6 co-processor (e.g. WAVESHARE_P4_43), enabling WiFi while an SD card is mounted via SDMMC can cause intermittent crashes or reboots. The backtrace typically shows `sdio_read` → `xRingbufferCreateStatic`.
->**Root cause:** The SDMMC peripheral is shared between the SD card slot and the C6 SDIO link. The ESP-Hosted MCU firmware does not properly serialise concurrent access, leading to a corrupted ring buffer allocation and a system panic.
->This is a known ESP-Hosted firmware bug, tracked upstream at https://github.com/espressif/esp-hosted-mcu/issues/144 and #184. Espressif has acknowledged it; a fix is expected in a future release.
->**Workaround:** Disable WiFi via CLI Settings 
-
-
 If the board has a BOOT button it is possible to use power saving functions.
 To do this, simply include the following Build Flags in the required env in platformio.ini
 
@@ -110,7 +111,7 @@ To do this, simply include the following Build Flags in the required env in plat
 ```-DINVERT_BOOT_PIN``` (if the button signal is inverted, e.g. Waveshare P4 boards) <br>
 
 > [!IMPORTANT]
-> Currently, this project can run on any board with an ESP32S3 and at least a 320x480 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
+> Currently, this project can run on any board with an ESP32S3 or ESP32P4, PSRAM and at least a 320x240 TFT screen. The idea is to support all existing boards on the market that I can get to work, so if you don't want to use the specific IceNav board, please feel free to create an issue, and I will look into providing support.
 > Any help or contribution is always welcome
 
 
@@ -130,6 +131,24 @@ To do this, simply include the following Build Flags in the required env in plat
 > If you are using a TFT with SPI shared bus, for example with an SD card, you need to add the following buildflag:
 > ```-DSPI_SHARED```
 
+### SD Card Interface
+
+| Interface   | Boards                                          | Build Flags [^3]                                                 | Pins [^2]                               |
+|:------------|:------------------------------------------------|:-----------------------------------------------------------------|:----------------------------------------|
+| SPI         | All the ESP32-S3 boards except the MA028IPST    | None, or `-DSPI_SHARED` if the card shares the bus of the screen | `SD_CS`, `SD_MISO`, `SD_MOSI`, `SD_CLK` |
+| SDMMC 1-bit | MAKERFABS MA028IPST, or your own ESP32-S3 board | `-DSDMMC_1BIT`                                                   | `SD_CLK`, `SD_CMD`, `SD_D0`             |
+| SDMMC 4-bit | Only the two Waveshare ESP32-P4 boards          | None                                                             | Fixed, nothing to define                |
+
+To use 1-bit SDMMC on another ESP32-S3 board:
+
+1. Add `-DSDMMC_1BIT` to the build flags of your environment, and remove `-DSPI_SHARED` if it is there. They cannot be used together.
+2. Define `SD_CLK`, `SD_CMD` and `SD_D0` for your board in **hal.hpp**. On the card they are the same lines as CLK, MOSI and MISO in SPI. Any free GPIO works, but avoid 0, 45 and 46.
+3. Check that the CMD, D0 and D3 lines of the card have 10 kΩ pull-ups. D3 (CS in SPI) needs it even if it is not connected to the ESP32; without it, the card can start in SPI mode.
+
+> [!IMPORTANT]
+> `-DSDMMC_1BIT` is only for the ESP32-S3, and 4-bit SDMMC only works on the Waveshare ESP32-P4 boards.
+> The 1-bit mode is not faster than SPI: both use one data line at 20 MHz.
+
 ### Modules
 
 |             | Type          | Build Flags [^3]                   | 
@@ -143,15 +162,15 @@ To do this, simply include the following Build Flags in the required env in plat
 | MPU6050     | 📳 IMU | ```-DMPU6050```                     |
 
 
-[^1]: For ELECROW board UART port is shared with USB connection, GPS pinout are mapped to IO19 and IO40 (Analog and Digital Port). If CLI isn't used is possible to attach GPS module to UART port but for upload the firmware (change pinout at **hal.hpp**), the module should be disconnected.
-[^2]: See **hal.hpp** for pinouts configuration
+[^1]: On the ELECROW board the UART port is shared with the USB connection, so the GPS pins are mapped to IO19 and IO40 (Analog and Digital Port). If you don't use the CLI, you can attach the GPS module to the UART port (change the pinout in **hal.hpp**), but it must be disconnected to upload the firmware.
+[^2]: See **hal.hpp** for the pinout configuration
 [^3]: **platformio.ini** file under the build_flags section
-[^4]: If Touch SPI is wired to the same SPI of ILI9488 ensure that TFT MISO line has 3-STATE for screenshots (read GRAM) or leave out 
+[^4]: If the touch controller is wired to the same SPI bus as the ILI9488, make sure that the TFT MISO line has a 3-state output, or leave it unconnected. Screenshots do not need it.
 [^5]: Widgets are draggable
 
-Other setups like another sensors types, etc... not listed in the specs, now **They are not included**
+Other setups, such as sensor types not listed in the specs, **are not included** for now.
 
-If you wish to add any other type of sensor, module, etc., you can create a PR without any problem, and we will try to implement it. Thank you!
+If you wish to add any other type of sensor, module, etc., feel free to create a PR, and we will try to include it. Thank you!
 
 ### IMU Accelerometer Axis Configuration
 
@@ -169,11 +188,17 @@ These flags can be set either in the board definition JSON (`boards/*.json`) und
 
 ## Wiring
 
-See **hal.hpp** for pinouts configuration
+See **hal.hpp** for the pinout configuration
 
 ## SD Card File Structure
 
-IceNav reads every map, route, track and waypoint from the SD card. The [SD Card File Structure](docs/sd-card-file-structure.md) document describes the folder layout of each data type — rendered tiles, vectorized maps, A* routes, GPX tracks and waypoints — and how to generate the map and route files.
+IceNav reads every map, route, track and waypoint from the SD card. The [SD Card File Structure](docs/sd-card-file-structure.md) document describes the folder layout of each data type — rendered tiles, vectorized maps, PMTiles basemaps, A* routes, GPX tracks and waypoints — and how to generate the map and route files.
+
+## PMTiles Extracts
+
+IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of [Protomaps](https://protomaps.com/) basemaps, one archive per zoom level, with no conversion on a computer. The [tools/pmtiles-extract.py](tools/pmtiles-extract.py) script downloads only the tiles around your area. The board needs at least **8 MB of PSRAM**.
+
+See [how to create the files and copy them to the SD card](docs/sd-card-file-structure.md#sd-pmtiles-map-file-structure).
 
 ## Mass Copy Script for Map Tiles
 
@@ -194,15 +219,17 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 
 
 > [!IMPORTANT]
->Please install first [PlatformIO](http://platformio.org/) open source ecosystem for IoT development compatible with **Arduino** IDE and its command line tools (Windows, MacOs and Linux). Also, you may need to install [git](http://git-scm.com/) in your system.
-> 
->For ICENAV board run:
+>Please install first [PlatformIO](http://platformio.org/) open source ecosystem for IoT development compatible with **Arduino** IDE and its command line tools (Windows, macOS and Linux). Also, you may need to install [git](http://git-scm.com/) in your system.
+>
+>PlatformIO Core **6.2.0 or later** is required (check it with `pio --version`). With an older one the build stops with `PlatformIO toolchain mismatch`.
+>
+>For the ICENAV board run:
 > 
 >```bash
 >pio run --target upload
 >```
 >
->For ESP32S3 Makerfab board:
+>For the ESP32S3 Makerfabs board:
 > 
 >```bash
 >pio run -e MAKERF_ESP32S3 --target upload
@@ -214,7 +241,7 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 >pio run -e MAKERF_MA028IPST --target upload
 >```
 >
-> For Other boards:
+> For other boards:
 >
 > ```bash
 > pio run -e environment --target upload
@@ -223,14 +250,20 @@ Download link: [tools/mass_copy/rsync_copy.sh](tools/mass_copy/rsync_copy.sh)
 > After this, load the icons and assets with:
 > 
 > ```bash
-> pio run --target uploadfs
+> pio run -e environment --target uploadfs
 > ```
 
-> [!TIP]
-> Optional, firmware upgrade is possible from SD Card, please see [PR #259](https://github.com/jgauchia/IceNav-v3/pull/259) for detailed instructions
+### From the SD card
 
-> [!TIP]
-> Optional, for map debugging with specific coordinates, or when you are in indoors, you are able to set the defaults coordinates, on two ways:
+Once IceNav is installed, you can update it without a cable:
+
+1. Build the firmware with `pio run -e environment` and copy `.pio/build/environment/firmware.bin` to the root of the SD card.
+2. On the device, open **Settings → Device → Firmware Upgrade** and press **UPGRADE**. The device restarts when it finishes.
+   If the file is not valid, it shows an error and keeps the firmware it had.
+
+On the Waveshare ESP32-P4 4.3 the screen can flash blue during the upgrade. Do not turn the device off.
+
+This only replaces the firmware. If a version also changes the icons and assets, its entry in the [changelog](CHANGELOG.md) asks for `uploadfs`.
 
 ### Via Docker
 
@@ -240,28 +273,30 @@ First, build the Docker image for your system, using the following command line:
 docker build --build-arg DOCKER_USER=$USER --build-arg DOCKER_USERID=$UID -t platformio-core:master .
 ```
 
-(don't forget the last point in the line)
+(don't forget the dot at the end of the line)
 
-This will build a basic compiler image with all PlatformIO (Pioarduino) stuff. You need perform this step, just **only one time**.
+This builds a basic compiler image with everything that PlatformIO (pioarduino) needs. You only have to do this step **once**.
 
-Then, for build the project or default firmware, you only needs to run the next command, each time that you need, for instance:
+Then, each time you want to build the firmware, run a command like this one:
 
 ```bash
 ./docker_build run -e TDECK_ESP32S3
 ```
 
-For build and upload to your device you should specific the port, for instance:
+To build and upload to your device, specify the port, for instance:
 
 ```bash
 PORT=/dev/ttyACM0 ./docker_build run -e TDECK_ESP32S3 --target upload
 ```
 
-After build and upload. If you want, you can remove the hidden directories `.platformio` and `.cache` for free space in your disk.
+Afterwards, if you want, you can remove the hidden directories `.platformio` and `.cache` to free up disk space.
 
-## Using the builtin CLI
+## Default coordinates
+
+Optionally, for map debugging at a specific position, or when you are indoors, you can set the default coordinates in two ways.
 
 >
-> Using the next commands to set your default coordinates, for instance:
+> **Using the builtin CLI**, for instance:
 >
 > ```bash
 > klist
@@ -269,9 +304,9 @@ After build and upload. If you want, you can remove the hidden directories `.pla
 > kset defLON 13.4049
 > ```
 > 
-> **Using enviroment variables**:
+> **Using environment variables**:
 >
-> Export your coordinates before to build and upload, for instance:
+> Export your coordinates before building and uploading, for instance:
 > 
 > ```bash
 > export ICENAV3_LAT=52.5200
@@ -292,8 +327,10 @@ If the previous session ended in a crash, the ESP32 automatically stores a core 
 To get a full decoded report (source file and line for each backtrace frame), analyze `COREDUMP.elf` on your PC with the `espcoredump.py` tool included with ESP-IDF/PlatformIO, using the ELF of the same firmware build (`.pio/build/<environment>/firmware.elf`):
 
 ```bash
-espcoredump.py info_corefile -c COREDUMP.elf -t elf .pio/build/ICENAV_BOARD/firmware.elf
+espcoredump.py info_corefile -c COREDUMP.elf -t raw .pio/build/ICENAV_BOARD/firmware.elf
 ```
+
+The format is `raw`, not `elf`, because the file is an exact copy of the flash partition, with its header.
 
 > [!TIP]
 > If there is no SD card inserted, the core dump is kept in flash (the serial monitor shows `coredump stored` at boot) and will be recovered on the first boot with an SD card. Alternatively it can be extracted over USB without SD card:
@@ -321,34 +358,30 @@ webfile:        enable/disable Web file server
 wipe:           wipe preferences to factory default
 ```
 
-For more details about these commands, see [CLI documentation](docs/cli.md).
+For more details about these commands and the list of preferences, see the [CLI documentation](docs/cli.md).
 
-## Web File Server 
+## Web File Server
 
-IceNav has a small web file server (https://youtu.be/IYLcdP40cU4) to manage existing files on the SD card.
-An active WiFi connection is required (to do this, see how to do it using CLI).
+IceNav has a small web file server to manage the files on the SD card from the browser of a computer or a phone
+([video of an earlier version](https://youtu.be/IYLcdP40cU4)). With it you can:
 
-The Web File Server will start automatically if default automatic network connection is enabled (see CLI).
+* **Upload** files with the button, or drop files and folders anywhere on the page. If a file with that name already exists, it is replaced only when the new one has arrived complete.
+* **Download** a file, or a whole folder as a ZIP.
+* **Delete** files and folders. The page asks first, and the track being recorded is protected.
+* **Restart** the device, which is needed to use new maps and routes.
 
-To access the Web File Server, simply use any browser and go to the following address: http://icenav.local
+To open it:
 
-**Known issue (ESP32-P4 boards):** uploading files crashes the device
-(`assert failed: sdio_rx_get_buffer`). This is a known upstream bug in the ESP-Hosted SDIO
-driver used for WiFi on the C6 co-processor
-([espressif/esp-hosted-mcu#144](https://github.com/espressif/esp-hosted-mcu/issues/144),
-[#184](https://github.com/espressif/esp-hosted-mcu/issues/184)), not fixable from this project.
-Two triggers confirmed: uploading a file larger than ~100KB, and uploading any file (even a
-few hundred bytes) into a new folder that has to be created on the SD card. Uploading into an
-existing folder works fine for small files. Downloading files is not affected. Track the
-upstream issues for a fix.
+1. Connect the device to your WiFi network with the CLI, `nmcli connect your_ssid password "your_password"`, and restart it. The server only starts if the WiFi is connected during start-up, so keep the automatic connection enabled (`nmcli auto enable`).
+2. Open http://icenav.local in a browser on the same network. If the name is not found, use the IP address shown by `nmcli status`.
 
-   
+The server is enabled by default. `webfile disable` and `webfile enable` turn it off and on from the next restart.
 
-## Special thanks to....
+## Special thanks to...
 * [@hpsaturn](https://github.com/hpsaturn) Thanks to him and his knowledge, this project is no longer sitting in a drawer :smirk:.
-* [@Xinyuan-LilyGO](https://github.com/Xinyuan-LilyGO) for provide me hardware to test it.
-* [@waveshareteam](https://github.com/waveshareteam) for provide me latest ESP32P4 hardware to test it.
-* [@Elecrow-RD](https://github.com/Elecrow-RD)  For your interest in my project and for providing me with hardware to test it.
+* [@Xinyuan-LilyGO](https://github.com/Xinyuan-LilyGO) for providing me with hardware to test it.
+* [@waveshareteam](https://github.com/waveshareteam) for providing me with the latest ESP32P4 hardware to test it.
+* [@Elecrow-RD](https://github.com/Elecrow-RD) for your interest in my project and for providing me with hardware to test it.
 * [@pcbway](https://github.com/pcbway) for bringing a first prototype of the IceNav PCB to reality :muscle:
 * [@lovyan03](https://github.com/lovyan03/LovyanGFX) for his library; I still have a lot to learn from it.
 * [@lvgl](https://github.com/lvgl/lvgl) for creating an amazing UI
@@ -357,16 +390,20 @@ upstream issues for a fix.
 
 ## Credits
 
-* Added support to [Makerfabs ESP32-S3 Parallel TFT with Touch 3.5" ILI9488](https://www.makerfabs.com/esp32-s3-parallel-tft-with-touch-ili9488.html) from [@makerfabs](https://github.com/makerfabs) thanks to [@hpsaturn](https://github.com/hpsaturn) to test it!
+* Added support to [Makerfabs ESP32-S3 Parallel TFT with Touch 3.5" ILI9488](https://www.makerfabs.com/esp32-s3-parallel-tft-with-touch-ili9488.html) from [@makerfabs](https://github.com/makerfabs) thanks to [@hpsaturn](https://github.com/hpsaturn) for testing it!
 * Improved documentation thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Improved auto mainScreen selection from env variable preset thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Improved getLat getLon from environment variables thanks to [@hpsaturn](https://github.com/hpsaturn)
 * 3DPrint case for an ESP32S3 Makerfabs Parallel board thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Preferences Library [Easy Preferences](https://github.com/hpsaturn/easy-preferences) thanks to [@hpsaturn](https://github.com/hpsaturn)
 * Wifi CLI manager [esp32-wifi-cli](https://github.com/hpsaturn/esp32-wifi-cli) thanks to [@hpsaturn](https://github.com/hpsaturn)
-* Web file server based in [@smford](https://github.com/smford) [esp32-asyncwebserver-fileupload-example](https://github.com/smford/esp32-asyncwebserver-fileupload-example)
+* ZIP downloads of the web file server made with [JSZip](https://github.com/Stuk/jszip) thanks to [@Stuk](https://github.com/Stuk)
 * Solar sunset and sunrise [SolarCalculator](https://github.com/jpb10/SolarCalculator) thanks to [@jpb10](https://github.com/jpb10)
 
+
+## License
+
+IceNav-v3 is released under the [GNU General Public License v3.0](LICENSE).
 
 ---
 Map data is available thanks to the great OpenStreetMap project and contributors. The map data is available under the Open Database License.

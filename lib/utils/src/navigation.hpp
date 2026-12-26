@@ -2,8 +2,8 @@
  * @file navigation.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief Navigation functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -24,8 +24,6 @@ struct NavConfig
 {
     int searchWindow = 100;          /**< Window size for local search in findClosestTrackPoint */
     float offTrackThreshold = 50.0f; /**< Distance threshold for off-track detection (meters) */
-    float minTurnDistance = 5.0f;    /**< Minimum distance for valid turn detection (meters) */
-    float maxTurnDistance = 2000.0f; /**< Maximum distance for suspicious turn filtering (meters) */
     int maxBackwardJump = 8;         /**< Maximum backward positions to prevent GPS noise jumps */
     uint32_t rerouteOffTimeMs = 30000u;  /**< Sustained off-track time that triggers an auto reroute (ms) */
     float    rerouteOffDistM  = 200.0f;  /**< Off-track travelled distance that triggers an auto reroute (meters) */
@@ -53,19 +51,16 @@ struct NavState
     int lastValidTurnIdx = 0;
     bool isOffTrack = false;
     bool isFinished = false;
-    float projLat = 0;    /**< Projected latitude on the track segment. */
-    float projLon = 0;    /**< Projected longitude on the track segment. */
 };
 
 void resetNavigationUI();
 int findClosestTrackPoint(float userLat, float userLon, const TrackVector& track, int lastIdx, const NavConfig& config = NavConfig{});
 void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx, const NavConfig& config = NavConfig{});
 void advanceTurnIndex(const std::vector<TurnPoint>& turns, NavState& state, int closestIdx);
-int findNextValidTurn(const TrackVector& track, const std::vector<TurnPoint>& turns, 
-                      float userLat, float userLon, int closestIdx, NavState& state, const NavConfig& config = NavConfig{});
+int findNextValidTurn(const std::vector<TurnPoint>& turns, int closestIdx, NavState& state);
 void updateNavigation
 (
-    float userLat, float userLon, float userHeading, float speed_kmh,
+    float userLat, float userLon,
     const TrackVector& track,
     const std::vector<TurnPoint>& turns,
     NavState& state,
