@@ -109,7 +109,7 @@ bool QMC5883L_Driver::setSamples(uint8_t samples)
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
  *
- * @return True when new data was read.
+ * @return True when the data is new and no axis is saturated.
  */
 bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -125,7 +125,7 @@ bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
     x = (int16_t)(buffer[0] | (buffer[1] << 8));  // LSB first (little-endian)
     y = (int16_t)(buffer[2] | (buffer[3] << 8));
     z = (int16_t)(buffer[4] | (buffer[5] << 8));
-    return true;
+    return (status & QMC5883L_STATUS_OVL) == 0;
 }
 
 #ifdef TOUCH_CAPACITIVE
@@ -242,7 +242,7 @@ void HMC5883L_Driver::setSamples(uint8_t samples)
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
  *
- * @return True when new data was read.
+ * @return True when the data is new and no axis is saturated.
  */
 bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -259,7 +259,7 @@ bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
     x = (int16_t)((buffer[0] << 8) | buffer[1]);
     z = (int16_t)((buffer[2] << 8) | buffer[3]);
     y = (int16_t)((buffer[4] << 8) | buffer[5]);
-    return true;
+    return x != HMC5883L_OVERFLOW && y != HMC5883L_OVERFLOW && z != HMC5883L_OVERFLOW;
 }
 
 #ifdef TOUCH_CAPACITIVE
@@ -391,14 +391,17 @@ int16_t MPU9250_Driver::read16LE(uint8_t addr, uint8_t reg)
  * @param ax X-axis acceleration in g.
  * @param ay Y-axis acceleration in g.
  * @param az Z-axis acceleration in g.
+ * @return False when the read failed or all the axes are 0, which gravity makes impossible.
  */
-void MPU9250_Driver::readAccel(float &ax, float &ay, float &az)
+bool MPU9250_Driver::readAccel(float &ax, float &ay, float &az)
 {
     uint8_t buffer[6];
-    readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, 6);
+    if (!readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, 6))
+        return false;
     ax = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
     ay = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
     az = (int16_t)((buffer[4] << 8) | buffer[5]) / accelScale;
+    return ax != 0.0f || ay != 0.0f || az != 0.0f;
 }
 
 /**
@@ -505,7 +508,7 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
  * @details Checks data ready status and reads 6 bytes of magnetometer data.
  *          Applies sensitivity adjustment to raw values.
  *
- * @return True when new data was read.
+ * @return True when the data is new and the sensor is not saturated.
  */
 bool MPU9250_Driver::readSensor()
 {
@@ -522,7 +525,9 @@ bool MPU9250_Driver::readSensor()
     int16_t rawX = buffer[0] | (buffer[1] << 8);
     int16_t rawY = buffer[2] | (buffer[3] << 8);
     int16_t rawZ = buffer[4] | (buffer[5] << 8);
-    // buffer[6] is ST2 register (required to complete read)
+    // buffer[6] is ST2 register (required to complete read), with the overflow flag
+    if (buffer[6] & AK8963_ST2_HOFL)
+        return false;
 
     // Apply sensitivity adjustment and convert to microtesla
     // AK8963 scale: 4912 uT for 16-bit mode (32760 counts)
@@ -658,6 +663,7 @@ void Compass::init()
         ESP_LOGE(TAG, "Check IMU wiring or try cycling power");
         return;
     }
+    headingValid = true;
     ESP_LOGI(TAG, "MPU9250/AK8963 init OK");
 #endif
 }
@@ -691,6 +697,7 @@ bool Compass::initShared(int i2cPort)
         compQmcShared.setDataRate(3);   // 200Hz
         compQmcShared.setSamples(2);    // 128 oversampling
         sharedChip = SharedChip::QMC5883L;
+        headingValid = true;
         ESP_LOGI(TAG, "QMC5883L init OK (auto-detected)");
         return true;
     }
@@ -705,6 +712,7 @@ bool Compass::initShared(int i2cPort)
         compHmcShared.setDataRate(6);   // 75Hz
         compHmcShared.setSamples(0);    // 1 sample
         sharedChip = SharedChip::HMC5883L;
+        headingValid = true;
         ESP_LOGI(TAG, "HMC5883L init OK (auto-detected)");
         return true;
     }
@@ -721,7 +729,7 @@ bool Compass::initShared(int i2cPort)
  * @param y Reference variable for Y-axis.
  * @param z Reference variable for Z-axis.
  *
- * @return True when the values are new.
+ * @return True when the values are new and not saturated.
  */
 bool Compass::read(float &x, float &y, float &z)
 {
@@ -753,6 +761,26 @@ bool Compass::read(float &x, float &y, float &z)
 }
 
 /**
+ * @brief Updates the validity of the heading with the result of one reading.
+ *
+ * @details A good reading makes up for a missed one, so the isolated misses of a healthy chip never count.
+ *
+ * @param good True when the reading was new and not saturated.
+ */
+void Compass::updateValidity(bool good)
+{
+    if (good && badReadings > 0)
+        badReadings--;
+    else if (!good && badReadings < COMPASS_BAD_READINGS)
+        badReadings++;
+
+    if (badReadings == 0)
+        headingValid = true;
+    else if (badReadings == COMPASS_BAD_READINGS)
+        headingValid = false;
+}
+
+/**
  * @brief Calculates the heading (in degrees) from the magnetometer data.
  *
  * @details Applies the spike filter, calibration offsets, tilt compensation via
@@ -766,7 +794,9 @@ int Compass::getHeading()
     float y = 0.0f;
     float z = 0.0f;
 
-    if (!read(x, y, z))
+    const bool good = read(x, y, z);
+    updateValidity(good);
+    if (!good)
     {
         int headingDeg = static_cast<int>(headingSmooth * (180.0f / M_PI));
         if (headingDeg < 0)
@@ -788,31 +818,38 @@ int Compass::getHeading()
     float ax = 0.0f;
     float ay = 0.0f;
     float az = 1.0f;
+    bool tiltKnown = false;
 
     #ifdef MPU6050
-        mpu.getAccel(ax, ay, az);
+        tiltKnown = mpu.getAccel(ax, ay, az);
     #endif
 
     #ifdef IMU_MPU9250
-        IMU.readAccel(ax, ay, az);
+        tiltKnown = IMU.readAccel(ax, ay, az);
     #endif
 
-    ax = ax * imuSigns[0];
-    ay = ay * imuSigns[1];
-    az = az * imuSigns[2];
+    // Without the accelerometer the flat heading is the best one, whatever the axis signs
+    if (tiltKnown)
+    {
+        ax = ax * imuSigns[0];
+        ay = ay * imuSigns[1];
+        az = az * imuSigns[2];
 
-    float pitch = atan2f(ay, sqrtf(ax * ax + az * az));
-    float roll  = atan2f(ax, az);
+        float pitch = atan2f(ay, sqrtf(ax * ax + az * az));
+        float roll  = atan2f(ax, az);
 
-    float sinPitch = sinf(pitch);
-    float cosPitch = cosf(pitch);
-    float sinRoll  = sinf(roll);
-    float cosRoll  = cosf(roll);
+        float sinPitch = sinf(pitch);
+        float cosPitch = cosf(pitch);
+        float sinRoll  = sinf(roll);
+        float cosRoll  = cosf(roll);
 
-    float hxc = hx * cosPitch + hz * sinPitch;
-    float hyc = hx * sinRoll * sinPitch + hy * cosRoll - hz * sinRoll * cosPitch;
+        float hxc = hx * cosPitch + hz * sinPitch;
+        float hyc = hx * sinRoll * sinPitch + hy * cosRoll - hz * sinRoll * cosPitch;
+        hx = hxc;
+        hy = hyc;
+    }
 
-    float heading = atan2f(hyc, hxc);
+    float heading = atan2f(hy, hx);
 #else
     float heading = atan2f(hy, hx);
 #endif

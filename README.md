@@ -161,6 +161,7 @@ To use 1-bit SDMMC on another ESP32-S3 board:
 | DPS310      | 🌡️ Temp <br> ☁️ Pres             | ```-DDPS310```                     |
 | MPU6050     | 📳 IMU | ```-DMPU6050```                     |
 
+> The MAKERFABS MA028IPST board has no compass on it. If you connect a module to its I2C connector, enable `-DCOMPASS_AUTO` in its section of **platformio.ini**.
 
 [^1]: On the ELECROW board the UART port is shared with the USB connection, so the GPS pins are mapped to IO19 and IO40 (Analog and Digital Port). If you don't use the CLI, you can attach the GPS module to the UART port (change the pinout in **hal.hpp**), but it must be disconnected to upload the firmware.
 [^2]: See **hal.hpp** for the pinout configuration

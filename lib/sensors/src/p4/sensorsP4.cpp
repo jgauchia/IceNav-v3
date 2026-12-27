@@ -110,6 +110,20 @@ public:
     }
 
     /**
+     * @brief Reports whether the last heading can be trusted.
+     *
+     * @return False without compass, or while it is saturated or does not answer.
+     */
+    bool headingValid() const override
+    {
+        #ifdef COMPASS_AUTO
+            return compass.isHeadingValid();
+        #else
+            return false;
+        #endif
+    }
+
+    /**
      * @brief Reads the ambient sensor.
      *
      * @param data Output readings.

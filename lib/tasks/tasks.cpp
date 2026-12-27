@@ -345,7 +345,9 @@ void sensorTask(void *pvParameters)
         if (sensors().hasCompass())
         {
             int newHeading = sensors().heading();
-            if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+            const bool headingValid = sensors().headingValid();
+            // An invalid heading is not published: the map stays at the last good one
+            if (headingValid && sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
             {
                 globalSensorData.heading = newHeading;
                 xSemaphoreGive(sensorMutex);
@@ -354,8 +356,10 @@ void sensorTask(void *pvParameters)
                best-effort; if LVGL holds the mutex this cycle is discarded. */
             if (isMainScreen && !canMoveWidget && lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, 0) == pdTRUE)
             {
-                lv_subject_set_int(&subject_compass_heading, newHeading);
-                if (mapSet.mapRotationComp)
+                lv_subject_set_int(&subject_compass_valid, headingValid ? 1 : 0);
+                if (headingValid)
+                    lv_subject_set_int(&subject_compass_heading, newHeading);
+                if (headingValid && mapSet.mapRotationComp)
                     lv_subject_set_int(&subject_heading, newHeading);
                 xSemaphoreGive(lvgl_mutex);
             }

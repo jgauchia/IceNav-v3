@@ -25,6 +25,7 @@
 #define QMC5883L_REG_CTRL2    0x0A
 #define QMC5883L_REG_SET_RST  0x0B
 #define QMC5883L_REG_CHIP_ID  0x0D
+#define QMC5883L_STATUS_OVL   0x02
 
 // QMC5883L Configuration values
 // Data Rate: 0=10Hz, 1=50Hz, 2=100Hz, 3=200Hz
@@ -38,6 +39,7 @@
 #define HMC5883L_REG_DATA     0x03
 #define HMC5883L_REG_STATUS   0x09
 #define HMC5883L_REG_ID_A     0x0A
+#define HMC5883L_OVERFLOW     (-4096)
 
 // HMC5883L Configuration values
 // Data Rate: 0=0.75Hz, 1=1.5Hz, 2=3Hz, 3=7.5Hz, 4=15Hz, 5=30Hz, 6=75Hz
@@ -58,6 +60,7 @@
 #define AK8963_REG_CNTL1      0x0A
 #define AK8963_REG_CNTL2      0x0B
 #define AK8963_REG_ASAX       0x10
+#define AK8963_ST2_HOFL       0x08
 
 // AK8963 Configuration values
 // Mode: 0=PowerDown, 1=Single, 2=Continuous8Hz, 6=Continuous100Hz
@@ -142,7 +145,7 @@ public:
         bool beginShared(int i2cPort, uint8_t addr = MPU9250_ADDRESS);
     #endif
     bool readSensor();
-    void readAccel(float &ax, float &ay, float &az);
+    bool readAccel(float &ax, float &ay, float &az);
     float getMagX_uT();
     float getMagY_uT();
     float getMagZ_uT();
@@ -168,6 +171,7 @@ private:
     bool bringUp(uint8_t addr);
 };
 
+inline constexpr uint8_t COMPASS_BAD_READINGS = 50; /**< Bad readings over the good ones that void the heading, about 1 s. */
 inline constexpr int COMPASS_CAL_TIME = 16000; /**< Compass calibration duration in milliseconds. */
 
 /**
@@ -307,6 +311,7 @@ class Compass
         #endif
         bool read(float &x, float &y, float &z);
         int getHeading();
+        bool isHeadingValid() const { return headingValid; }
         void calibrate();
         void setDeclinationAngle(float angle);
         void setOffsets(float offsetX, float offsetY);
@@ -337,11 +342,14 @@ class Compass
         MedianFilter filterX;         /**< Spike filter for X axis. */
         MedianFilter filterY;         /**< Spike filter for Y axis. */
         MedianFilter filterZ;         /**< Spike filter for Z axis. */
+        uint8_t badReadings = 0;      /**< Bad readings not yet made up for by good ones. */
+        bool headingValid = false;    /**< False without a chip, or while its readings are not usable. */
         bool kalmanFilterEnabled;     /**< True if the Kalman filter is enabled for heading smoothing. */
         KalmanFilter kalmanFilter;    /**< Kalman filter instance used for heading estimation. */
         #ifdef ENABLE_IMU
             int8_t imuSigns[3] = {IMU_ACCEL_X_SIGN, IMU_ACCEL_Y_SIGN, IMU_ACCEL_Z_SIGN}; /**< Sign of each accelerometer axis. */
         #endif
+        void updateValidity(bool good);
         float wrapToPi(float angle);
         float unwrapFromPi(float angle, float previousAngle);
 };

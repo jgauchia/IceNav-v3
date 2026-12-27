@@ -1121,7 +1121,9 @@ static void updateNavEvent(lv_event_t *event)
     }
     else
     {
-        float navHeading = (float)lv_subject_get_int(&subject_heading);
+        // Without a valid compass its heading is stale: the course of the GPS is still good
+        const bool staleCompass = mapSet.mapRotationComp && lv_subject_get_int(&subject_compass_valid) == 0;
+        float navHeading = staleCompass ? (float)gpsSnap.heading : (float)lv_subject_get_int(&subject_heading);
         float wptCourse = calcCourse(gpsSnap.latitude, gpsSnap.longitude, loadWpt.lat, loadWpt.lon) - navHeading;
         lv_image_set_rotation(arrowNav, (wptCourse * 10));
     }

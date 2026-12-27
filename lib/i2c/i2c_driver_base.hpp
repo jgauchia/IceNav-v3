@@ -27,7 +27,7 @@
  * @class I2CDriverBase
  * @brief Provides common single-byte and multi-byte I2C helpers for peripheral drivers.
  *
- * @details Drivers inherit protected access to read8/write8/read16/read16LE/
+ * @details Drivers inherit protected access to read8/write8/read16LE/
  *          readBytes. On boards where the touch panel is I2C (TOUCH_CAPACITIVE),
  *          calling beginShared() makes every helper dispatch to lgfx::i2c, reusing
  *          the bus already owned by LovyanGFX. Otherwise (or before beginShared()
@@ -99,19 +99,6 @@ protected:
                 return lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len).has_value();
         #endif
         return i2c.readBytes(i2cAddr, reg, buffer, len) == len;
-    }
-
-    /**
-     * @brief Reads a 16-bit value (MSB first).
-     *
-     * @param reg Starting register address.
-     * @return 16-bit signed value.
-     */
-    int16_t read16(uint8_t reg)
-    {
-        uint8_t buf[2] = {0, 0};
-        readBytes(reg, buf, 2);
-        return static_cast<int16_t>((buf[0] << 8) | buf[1]);
     }
 
     /**

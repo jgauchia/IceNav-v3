@@ -33,6 +33,9 @@ lv_obj_t *mapSpeedLabel;
 lv_obj_t *mapSpeed;
 lv_obj_t *miniCompass;
 lv_obj_t *mapCompassImg;
+static lv_obj_t *mapCompassWarn;
+static lv_obj_t *compassArrow;
+static lv_obj_t *compassWarn;
 lv_obj_t *scaleWidget;
 lv_obj_t *scaleLabel;
 lv_obj_t *turnByTurn;
@@ -206,16 +209,64 @@ static void registerWidgetEvents(lv_obj_t *obj, const char *tag)
 /**
  * @brief Observer callback for compass updates
  * 
- * @details Updates both the heading label and the compass image rotation.
+ * @details Updates both the heading label and the compass image rotation, only while the reading is valid.
  * 
  * @param observer Pointer to the observer.
  * @param subject Pointer to the subject.
  */
 static void compassObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
-    int32_t heading_val = lv_subject_get_int(subject);
+    if (lv_subject_get_int(&subject_compass_valid) == 0)
+        return;
+
+    int32_t heading_val = lv_subject_get_int(&subject_compass_heading);
     lv_label_set_text_fmt(compassHeading, "%5d\xC2\xB0", (int)heading_val);
     lv_image_set_rotation(compassImg, -(heading_val * 10));
+}
+
+/**
+ * @brief Shows one of two objects and hides the other.
+ *
+ * @param shown Object to show.
+ * @param hidden Object to hide.
+ */
+static void swapVisible(lv_obj_t *shown, lv_obj_t *hidden)
+{
+    lv_obj_remove_flag(shown, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(hidden, LV_OBJ_FLAG_HIDDEN);
+}
+
+/**
+ * @brief Creates the icon shown while the compass has no valid reading.
+ *
+ * @param parent Widget that holds it.
+ * @return Icon, hidden.
+ */
+static lv_obj_t *createCompassWarning(lv_obj_t *parent)
+{
+    lv_obj_t *icon = lv_label_create(parent);
+    lv_label_set_text_static(icon, LV_SYMBOL_WARNING);
+    lv_obj_set_style_text_font(icon, fontVeryLarge, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(0xFFB300), 0);
+    lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
+    return icon;
+}
+
+/**
+ * @brief Observer callback for the validity of the compass, in the compass widget.
+ *
+ * @param observer Pointer to the observer.
+ * @param subject Pointer to the subject.
+ */
+static void compassValidObserverCb(lv_observer_t *observer, lv_subject_t *subject)
+{
+    const bool valid = lv_subject_get_int(subject) != 0;
+    swapVisible(valid ? compassArrow : compassWarn, valid ? compassWarn : compassArrow);
+    lv_obj_set_style_opa(compassImg, valid ? LV_OPA_COVER : LV_OPA_30, 0);
+    if (valid)
+        compassObserverCb(observer, subject);
+    else
+        lv_label_set_text_static(compassHeading, "---\xC2\xB0");
 }
 
 /**
@@ -374,6 +425,9 @@ void compassWidget(lv_obj_t *screen)
     lv_obj_align(img, LV_ALIGN_CENTER, 0, (int)(-30 * scale));
     lv_image_set_scale(img, iconScale);
     lv_obj_update_layout(img);
+    compassArrow = img;
+    compassWarn = createCompassWarning(obj);
+    lv_obj_align(compassWarn, LV_ALIGN_CENTER, 0, (int)(-30 * scale));
 
     LV_IMG_DECLARE(bruj);
     compassImg = lv_image_create(obj);
@@ -390,6 +444,7 @@ void compassWidget(lv_obj_t *screen)
     lv_label_set_text_static(compassHeading, "---\xC2\xB0");
     
     lv_subject_add_observer_obj(&subject_compass_heading, compassObserverCb, obj, NULL);
+    lv_subject_add_observer_obj(&subject_compass_valid, compassValidObserverCb, obj, NULL);
     
     objUnselect(obj);
     registerWidgetEvents(obj, "Compass_");
@@ -620,6 +675,20 @@ static void miniCompassObserverCb(lv_observer_t *observer, lv_subject_t *subject
 }
 
 /**
+ * @brief Observer callback for the validity of the compass, in the map mini-compass.
+ *
+ * @details The warning takes the place of the rose, and only when the compass turns the map.
+ *
+ * @param observer Pointer to the observer.
+ * @param subject Pointer to the subject.
+ */
+static void miniCompassValidObserverCb(lv_observer_t *observer, lv_subject_t *subject)
+{
+    const bool warn = mapSet.mapRotationComp && lv_subject_get_int(subject) == 0;
+    swapVisible(warn ? mapCompassWarn : mapCompassImg, warn ? mapCompassImg : mapCompassWarn);
+}
+
+/**
  * @brief Map compass widget
  *
  * @param screen Pointer to the LVGL screen object where the map compass widget will be created.
@@ -638,6 +707,9 @@ void mapCompassWidget(lv_obj_t *screen)
     lv_obj_set_align(mapCompassImg, LV_ALIGN_CENTER);
     lv_obj_add_flag(miniCompass, LV_OBJ_FLAG_HIDDEN);
     lv_subject_add_observer_obj(&subject_heading, miniCompassObserverCb, mapCompassImg, NULL);
+    mapCompassWarn = createCompassWarning(miniCompass);
+    lv_obj_center(mapCompassWarn);
+    lv_subject_add_observer_obj(&subject_compass_valid, miniCompassValidObserverCb, miniCompass, NULL);
 }
 
 /**
