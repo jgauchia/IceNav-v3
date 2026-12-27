@@ -197,7 +197,12 @@ void loadPreferences()
         cfg.saveShort(PKEYS::KGPS_SPEED, gpsBaud);
         cfg.saveShort(PKEYS::KCFG_VER, 1);
     }
-    gpsUpdate = cfg.getShort(PKEYS::KGPS_RATE, 3);
+    gpsUpdate = cfg.getShort(PKEYS::KGPS_RATE, GPS_RATE_DEFAULT);
+    // The console can store any index: outside the tables, use the factory one
+    if (gpsBaud > GPS_BAUD_AUTO)
+        gpsBaud = GPS_BAUD_AUTO;
+    if (gpsUpdate >= sizeof(GPS_RATE_HZ) / sizeof(GPS_RATE_HZ[0]))
+        gpsUpdate = GPS_RATE_DEFAULT;
     compassPosX = cfg.getInt(PKEYS::KCOMP_X, (TFT_WIDTH / 2) - (100 * scale));
     compassPosY = cfg.getInt(PKEYS::KCOMP_Y, 80 * scale);
     coordPosX = cfg.getInt(PKEYS::KCOORD_X, (TFT_WIDTH / 2) - (90 * scale));
