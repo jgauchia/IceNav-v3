@@ -35,6 +35,7 @@ uint8_t zoom = 0;            /**< Current Zoom Level */
  */
 uint8_t  defaultZoom    = 0;    /**< Default Zoom Value */
 uint8_t  defBright      = 255;  /**< Default Brightness */
+uint8_t  screenTimeout  = 0;    /**< Minutes without input before the backlight turns off, 0 = never */
 uint16_t gpsBaud        = 0;    /**< GPS Baud Rate */
 uint16_t gpsUpdate      = 0;    /**< GPS Update Rate */
 uint16_t compassPosX    = 0;    /**< Compass widget position X */
@@ -214,6 +215,13 @@ void loadPreferences()
     sunPosX = cfg.getInt(PKEYS::KSUN_X, 170);
     sunPosY = cfg.getInt(PKEYS::KSUN_Y, TFT_HEIGHT - (170 * scale));
     defBright = cfg.getUInt(PKEYS::KDEF_BRIGT, 254);
+    // Without touch or button nothing could turn the backlight back on
+    #if defined(TOUCH_INPUT) || defined(POWER_SAVE)
+        const uint32_t storedTimeout = cfg.getUInt(PKEYS::KSCR_TIMEOUT, 0);
+        for (uint8_t minutes : SCREEN_TIMEOUT_MIN)
+            if (minutes == storedTimeout)
+                screenTimeout = minutes;
+    #endif
     loadMapKindAndZoom();
     GPS_TX = cfg.getUInt(PKEYS::KGPS_TX, GPS_TX);
     GPS_RX = cfg.getUInt(PKEYS::KGPS_RX, GPS_RX);

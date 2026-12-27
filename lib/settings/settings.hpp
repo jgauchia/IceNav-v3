@@ -25,7 +25,10 @@ extern uint8_t minZoom;         /**< Minimum Zoom Level */
 extern uint8_t maxZoom;         /**< Maximum Zoom Level */
 extern uint8_t zoom;            /**< Current Zoom Level */
 extern uint8_t defBright;       /**< Default screen brightness */
+extern uint8_t screenTimeout;   /**< Minutes without input before the backlight turns off, 0 = never */
 extern uint8_t defaultZoom;     /**< Default Zoom Value */
+
+inline constexpr uint8_t SCREEN_TIMEOUT_MIN[] = {0, 1, 2, 5, 10}; /**< Selectable screen timeouts, in minutes */
 
 /** 
  * @brief UI and toolbar settings
