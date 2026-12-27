@@ -41,6 +41,7 @@
   X(KLAT_DFL, "defLAT", FLOAT)           \
   X(KLON_DFL, "defLON", FLOAT)           \
   X(KDEF_BRIGT, "defBright", UINT)       \
+  X(KSCR_TIMEOUT, "scrTimeout", UINT)    \
   X(KVMAX_BATT, "VmaxBatt", FLOAT)       \
   X(KVMIN_BATT, "VminBatt", FLOAT)       \
   X(KTEMP_OFFS, "tempOffs", INT)         \

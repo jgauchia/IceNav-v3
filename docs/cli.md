@@ -37,6 +37,7 @@ Lists the user preferences. `klist all` also shows the internal ones, such as th
 | `defLAT` | Not set | Latitude used without a GPS fix, see [Default coordinates](../README.md#default-coordinates) |
 | `defLON` | Not set | Longitude used without a GPS fix |
 | `defBright` | 254 | Screen brightness (0-255) |
+| `scrTimeout` | 0 | Minutes without use before the screen turns off: 0 = never, 1, 2, 5 or 10. Any other value counts as never. Not used on `ESP32S3_N16R8` |
 | `VmaxBatt` | 4.2 | Battery voltage when full |
 | `VminBatt` | 3.6 | Battery voltage when empty |
 | `tempOffs` | 0 | Temperature offset, in degrees (-/+) |

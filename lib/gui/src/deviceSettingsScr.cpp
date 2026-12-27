@@ -52,6 +52,11 @@ static void deviceSettingsEvent(lv_event_t *event)
         cfg.saveBool(PKEYS::KNMEA_DEBUG, nmeaDebugTileEnabled);
         needReboot = true;
     }
+    if (strcmp(option, "scrtimeout") == 0)
+    {
+        screenTimeout = SCREEN_TIMEOUT_MIN[lv_dropdown_get_selected(obj)];
+        cfg.saveUInt(PKEYS::KSCR_TIMEOUT, screenTimeout);
+    }
     if (strcmp(option, "back") == 0)
     {
         cfg.saveUInt(PKEYS::KDEF_BRIGT, defBright);
@@ -259,6 +264,23 @@ void createDeviceSettingsScr()
     lv_label_set_text_static(label, "Firmware Upgrade");
     lv_obj_center(label);
     lv_obj_add_event_cb(btn, upgradeEvent, LV_EVENT_CLICKED, NULL);
+    // Screen Timeout
+    #if defined(TOUCH_INPUT) || defined(POWER_SAVE)
+        list = lv_list_add_button(deviceSettingsOptions, NULL, "Screen\nTimeout");
+        lv_obj_set_style_text_font(list, fontOptions, 0);
+        lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_align(list, LV_ALIGN_OUT_LEFT_BOTTOM);
+        dropdown = lv_dropdown_create(list);
+        lv_dropdown_set_options(dropdown, "Never\n1 min\n2 min\n5 min\n10 min");
+        for (uint8_t i = 0; i < sizeof(SCREEN_TIMEOUT_MIN); i++)
+            if (SCREEN_TIMEOUT_MIN[i] == screenTimeout)
+                lv_dropdown_set_selected(dropdown, i);
+        item = lv_dropdown_get_list(dropdown);
+        lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+        lv_obj_align_to(dropdown, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+        lv_obj_set_width(dropdown, TFT_WIDTH / 3);
+        lv_obj_add_event_cb(dropdown, deviceSettingsEvent, LV_EVENT_VALUE_CHANGED, (char*)"scrtimeout");
+    #endif
     // Brightness Slider
     createBrightSlider(deviceSettingsOptions, LV_SYMBOL_SETTINGS, "Brightness", 5, 255, defBright, brightnessEvent, LV_EVENT_VALUE_CHANGED);
     // Back button

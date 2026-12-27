@@ -25,6 +25,10 @@ routes and settings are kept.
 - **GPS at 38400 baud**: new option in Settings → Device Settings → GPS Speed, also found by AUTO. Some T-Deck Plus units come
   with a u-blox module at this speed. By @FoxKyong. Before going back to 0.3.3, set the speed to 9600.
   ([#364](https://github.com/jgauchia/IceNav-v3/pull/364))
+- **Screen timeout**: the screen can turn off after 1, 2, 5 or 10 minutes without use. A touch or a press of the button only
+  turns it back on. GPS and track recording keep running, and it stays on while navigating. Disabled by default: choose the time
+  in Settings → Device Settings → Screen Timeout. Not available on `ESP32S3_N16R8`.
+  ([#421](https://github.com/jgauchia/IceNav-v3/issues/421))
 
 ### Changed
 
