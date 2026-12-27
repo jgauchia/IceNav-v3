@@ -56,7 +56,7 @@
 |:-:|:-:|:-:|:-:|
 | Settings | Compass Calibration | Touch Calibration | Map Settings |
 
-|<img src="images/dev/devicesettings.png">|<img src="images/dev/sensorinfo.png">|
+|<img src="images/dev/devicesettings.png" width="320">|<img src="images/dev/sensorinfo.png">|
 |:-:|:-:|
 | Device Settings | Sensor Info | 
 
