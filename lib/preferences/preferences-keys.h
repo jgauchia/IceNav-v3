@@ -23,6 +23,7 @@
   X(KGPS_SPEED, "gpsBaud", SHORT)        \
   X(KGPS_RATE, "gpsRate", SHORT)         \
   X(KWEB_FILE, "webServer", BOOL)        \
+  X(KCFG_VER, "cfgVer", SHORT)           \
   X(KUSER, "-----", UNKNOWN)             \
   X(KDEF_ZOOM, "defZoom", UINT)          \
   X(KMAP_VECTOR, "vectMap", BOOL)        \
