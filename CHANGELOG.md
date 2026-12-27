@@ -22,6 +22,9 @@ routes and settings are kept.
 - **SD card over SDMMC**: ESP32-S3 boards can use the SD card in 1-bit mode, with `-DSDMMC_1BIT`, by @Slocan.
   ([#338](https://github.com/jgauchia/IceNav-v3/issues/338),
   [details](https://github.com/jgauchia/IceNav-v3/blob/devel/README.md#sd-card-interface))
+- **GPS at 38400 baud**: new option in Settings → Device Settings → GPS Speed, also found by AUTO. Some T-Deck Plus units come
+  with a u-blox module at this speed. By @FoxKyong. Before going back to 0.3.3, set the speed to 9600.
+  ([#364](https://github.com/jgauchia/IceNav-v3/pull/364))
 
 ### Changed
 
@@ -40,6 +43,7 @@ routes and settings are kept.
 
 - **GPS speed**: the module keeps the chosen baud rate after a power cycle. AUTO only accepts a rate that gives valid data, and is
   applied on the next restart. ([#417](https://github.com/jgauchia/IceNav-v3/pull/417))
+- **GPS settings**: a speed or update rate out of range, saved from the console, is now ignored and the default one is used.
 - **Distances and headings** were wrong on short steps towards the south or the west, by @gistrec.
   ([#411](https://github.com/jgauchia/IceNav-v3/pull/411))
 - **Time zones** updated to IANA 2026e: Morocco, Kazakhstan, western Canada and others, by @CyberNativeAI.
