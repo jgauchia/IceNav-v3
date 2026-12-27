@@ -174,7 +174,7 @@ If you wish to add any other type of sensor, module, etc., feel free to create a
 
 ### IMU Accelerometer Axis Configuration
 
-When using an IMU for tilt-compensated heading (`-DMPU6050` or `-DIMU_MPU9250`), the physical mounting orientation must be configured via build flags.
+When using an IMU for tilt-compensated heading (`-DMPU6050` or `-DIMU_MPU9250`), the firmware has to know how the sensor is mounted.
 
 | Flag | Default | Description |
 |:-----|:--------|:------------|
@@ -182,9 +182,26 @@ When using an IMU for tilt-compensated heading (`-DMPU6050` or `-DIMU_MPU9250`),
 | `-DIMU_ACCEL_Y_SIGN` | `1` | Sign applied to raw ay (+1 or -1) |
 | `-DIMU_ACCEL_Z_SIGN` | `1` | Sign applied to raw az (+1 or -1) |
 
-The correct value for each axis depends on how the IMU is physically mounted. If tilting the device causes the heading to drift instead of remaining stable, invert the sign of the affected axis.
+The correct value for each axis depends on how the IMU is physically mounted. The flags can be set either in the board definition JSON (`boards/*.json`) under `extra_flags`, or in `platformio.ini` under `build_flags` for the target environment.
 
-These flags can be set either in the board definition JSON (`boards/*.json`) under `extra_flags`, or in `platformio.ini` under `build_flags` for the target environment.
+#### Changing the axes on the device
+
+You can also change the signs without building the firmware again. A value saved on the device takes precedence over the build flag.
+
+* **On the screen**: go to **Settings → Device Settings → IMU Axes**, at the end of the list, and choose the value of each axis. Tap **Back** and the device restarts to apply it.
+* **From the [console](docs/cli.md#kset)**: `kset imuAxisX -1`, for example, and then `reboot`. The keys are `imuAxisX`, `imuAxisY` and `imuAxisZ`.
+
+`-1` and `+1` are the two directions of the axis. X and Y also accept `0`, which ignores the tilt on that axis.
+
+To find the right values:
+
+1. Calibrate the compass in **Settings → Compass Calibration**, away from metal objects.
+2. Open **Settings → Sensor Info**, which shows the heading and the accelerometer. The `Accel` values are always the raw ones: they do not change with the signs.
+3. Leave the device flat and compare the heading with another compass. If east and west are swapped, change Z.
+4. Tilt the device about 30° to each side, until `Accel X` shows around ±0.50 g, without turning it. Repeat it facing north, east, south and west, and keep the X value with which the heading moves the least.
+5. Do the same with `Accel Y` and the Y value.
+
+Some movement is normal even with the right values, because the calibration does not correct the vertical axis of the compass. If that error is large, steps 4 and 5 can point to the wrong value: unless the difference is clear, keep the value of the board.
 
 ## Wiring
 

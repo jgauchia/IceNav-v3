@@ -29,6 +29,11 @@ routes and settings are kept.
   turns it back on. GPS and track recording keep running, and it stays on while navigating. Disabled by default: choose the time
   in Settings → Device Settings → Screen Timeout. Not available on `ESP32S3_N16R8`.
   ([#421](https://github.com/jgauchia/IceNav-v3/issues/421))
+- **IMU axes**: on boards with an accelerometer, its X, Y and Z axes can be inverted in Settings → Device Settings or with `kset`,
+  without building the firmware again. X and Y can also be set to 0, to ignore the tilt on that axis. Try it if the heading
+  drifts when you tilt the device. Nothing changes until you set one.
+  ([#381](https://github.com/jgauchia/IceNav-v3/issues/381),
+  [details](https://github.com/jgauchia/IceNav-v3/blob/devel/docs/cli.md#klist))
 
 ### Changed
 
@@ -38,6 +43,8 @@ routes and settings are kept.
   is a progress bar with `Cancel`, and it asks before deleting.
 - **Map settings**: the map type and the rotation are dropdowns, and active switches use the accent colour.
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
+- **Settings lists**: the options of an open dropdown are as large as the rest of the text, so they are easier to read and touch.
+  Boards with a 240x320 screen do not change.
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
 - **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.

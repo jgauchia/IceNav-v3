@@ -179,6 +179,11 @@ void loadPreferences()
         compass.setDeclinationAngle(cfg.getFloat(PKEYS::KDECL_ANG, 0.22f));
         compass.enableKalmanFilter(cfg.getBool(PKEYS::KKALM_FIL, false));
         compass.setKalmanFilterConst(cfg.getFloat(PKEYS::KKALM_Q, 0.01f),cfg.getFloat(PKEYS::KKALM_R, 0.1f));
+        #ifdef ENABLE_IMU
+            compass.setImuAxisSigns(cfg.getInt(PKEYS::KIMU_AXIS_X, IMU_ACCEL_X_SIGN),
+                                    cfg.getInt(PKEYS::KIMU_AXIS_Y, IMU_ACCEL_Y_SIGN),
+                                    cfg.getInt(PKEYS::KIMU_AXIS_Z, IMU_ACCEL_Z_SIGN));
+        #endif
     #endif  
     mapSet.mapRotationComp = cfg.getBool(PKEYS::KMAP_ROT_MODE, false);
     mapSet.showMapCompass = cfg.getBool(PKEYS::KMAP_COMPASS, true);

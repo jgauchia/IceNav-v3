@@ -46,9 +46,24 @@ Lists the user preferences. `klist all` also shows the internal ones, such as th
 | `kalmanFil` | false | Enable the Kalman filter of the compass |
 | `kalmanQ` | 0.01 | Kalman filter: process noise covariance (0-1) |
 | `kalmanR` | 0.1 | Kalman filter: measurement noise covariance (0-1) |
+| `imuAxisX` | Set by the board, or 1 | Sign of the X axis of the accelerometer, used to correct the heading when the device is tilted: -1 or 1, or 0 to ignore the tilt on that axis. Any other number counts as the default, but a text is saved as 0. Only used on boards with a compass and an accelerometer |
+| `imuAxisY` | Set by the board, or 1 | The same for the Y axis |
+| `imuAxisZ` | Set by the board, or 1 | The same for the Z axis, only -1 or 1: 0 and a text count as the default |
 | `routeSpeed` | 130 | Routing profile, as its maximum speed in km/h: 130 = car, 25 = bike, 5 = walk. Selects `ROUTE/CAR`, `BIKE` or `WALK` on the SD card |
 | `nmeaDbgTile` | false | Show the NMEA debug screen |
 | `logProfile` | 0 | GPX logger profile: 0 = walk, 1 = bike, 2 = car |
+
+The internal keys, only shown by `klist all`, are saved by the device itself. Change them from the screen, not with `kset`:
+
+| Key | Default | Description |
+|:----|:--------|:------------|
+| `Compass_X`, `Compass_Y`, `Coords_X`, `Coords_Y`, `Altitude_X`, `Altitude_Y`, `Speed_X`, `Speed_Y`, `Sun_X`, `Sun_Y` | Depends on the screen | Position of each widget on the main screen, in pixels |
+| `compOfsX`, `compOfsY` | 0 | Compass calibration, saved by Settings → Compass Calibration |
+| `mapRotMode` | false | What turns the map: false = GPS heading, true = compass |
+| `gpsBaud` | 4 | GPS speed: 0 = 4800, 1 = 9600, 2 = 19200, 3 = 38400, 4 = AUTO. Changing it here does not change the speed of the GPS module |
+| `gpsRate` | 3 | GPS update rate: 0 = 1 Hz, 1 = 2 Hz, 2 = 4 Hz, 3 = 5 Hz, 4 = 10 Hz |
+| `webServer` | true | Web file server, see [webfile](#webfile) |
+| `cfgVer` | 1 | Version of the saved preferences. Do not change it |
 
 ### kset
 
