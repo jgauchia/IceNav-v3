@@ -57,6 +57,7 @@ extern Storage storage;
     inline constexpr const lv_font_t *fontLargeMedium = &lv_font_montserrat_28;  /**< Large-medium font for large screens */
     inline constexpr const lv_font_t *fontVeryLarge   = &lv_font_montserrat_48;  /**< Very large font for large screens */
     inline constexpr const lv_font_t *fontOptions     = &lv_font_montserrat_22;  /**< Options font for large screens */
+    inline constexpr const lv_font_t *fontDropdown    = &lv_font_montserrat_22;  /**< Open dropdown font for large screens */
     inline constexpr const lv_font_t *fontSplash      = &lv_font_montserrat_16;  /**< Splash screen font for large screens */
     inline constexpr const lv_font_t *fontSplashVersion = &lv_font_montserrat_24; /**< Splash screen version font for large screens */
     inline constexpr float scale                      = 1.5f;                    /**< UI scale for large screens */
@@ -71,6 +72,7 @@ extern Storage storage;
     inline constexpr const lv_font_t *fontLargeMedium = &lv_font_montserrat_28;  /**< Large-medium font for extra large screens */
     inline constexpr const lv_font_t *fontVeryLarge   = &lv_font_montserrat_48;  /**< Very large font for extra large screens */
     inline constexpr const lv_font_t *fontOptions     = &lv_font_montserrat_22;  /**< Options font for extra large screens */
+    inline constexpr const lv_font_t *fontDropdown    = &lv_font_montserrat_22;  /**< Open dropdown font for extra large screens */
     inline constexpr const lv_font_t *fontSplash      = &lv_font_montserrat_16;  /**< Splash screen font for extra large screens */
     inline constexpr const lv_font_t *fontSplashVersion = &lv_font_montserrat_24; /**< Splash screen version font for extra large screens */
     inline constexpr float scale                      = 1.5f;                    /**< UI scale for extra large screens */
@@ -85,6 +87,7 @@ extern Storage storage;
     inline constexpr const lv_font_t *fontLargeMedium = &lv_font_montserrat_24;  /**< Large-medium font for large screens */
     inline constexpr const lv_font_t *fontVeryLarge   = &lv_font_montserrat_48;  /**< Very large font for large screens */
     inline constexpr const lv_font_t *fontOptions     = &lv_font_montserrat_18;  /**< Options font for large screens */
+    inline constexpr const lv_font_t *fontDropdown    = &lv_font_montserrat_18;  /**< Open dropdown font for large screens */
     inline constexpr const lv_font_t *fontSplash      = &lv_font_montserrat_12;  /**< Splash screen font for large screens */
     inline constexpr const lv_font_t *fontSplashVersion = &lv_font_montserrat_18; /**< Splash screen version font for large screens */
     inline constexpr float scale                      = 1.0f;                    /**< UI scale for large screens */
@@ -99,6 +102,7 @@ extern Storage storage;
     inline constexpr const lv_font_t *fontLargeMedium = &lv_font_montserrat_16;  /**< Large-medium font for small screens */
     inline constexpr const lv_font_t *fontVeryLarge   = &lv_font_montserrat_38;  /**< Very large font for small screens */
     inline constexpr const lv_font_t *fontOptions     = &lv_font_montserrat_12;  /**< Options font for small screens */
+    inline constexpr const lv_font_t *fontDropdown    = &lv_font_montserrat_14;  /**< Open dropdown font for small screens */
     inline constexpr const lv_font_t *fontSplash      = &lv_font_montserrat_12;  /**< Splash screen font for small screens */
     inline constexpr const lv_font_t *fontSplashVersion = &lv_font_montserrat_16; /**< Splash screen version font for small screens */
     inline constexpr float scale                      = 0.75f;                   /**< UI scale for small screens */

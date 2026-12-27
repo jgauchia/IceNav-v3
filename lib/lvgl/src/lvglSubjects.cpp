@@ -16,6 +16,7 @@
 
 lv_subject_t subject_heading;
 lv_subject_t subject_compass_heading;
+lv_subject_t subject_compass_valid;
 lv_subject_t subject_battery;
 lv_subject_t subject_speed;
 lv_subject_t subject_altitude;
@@ -99,6 +100,7 @@ void initLvglSubjects()
 {
     lv_subject_init_int(&subject_heading, 0);
     lv_subject_init_int(&subject_compass_heading, 0);
+    lv_subject_init_int(&subject_compass_valid, sensors().headingValid() ? 1 : 0);
     lv_subject_init_int(&subject_battery, 0);
     lv_subject_init_int(&subject_speed, 0);
     lv_subject_init_int(&subject_altitude, 0);
@@ -154,6 +156,7 @@ void notifyAllSubjects()
 {
     lv_subject_notify(&subject_heading);
     lv_subject_notify(&subject_compass_heading);
+    lv_subject_notify(&subject_compass_valid);
     lv_subject_notify(&subject_battery);
     lv_subject_notify(&subject_speed);
     lv_subject_notify(&subject_altitude);

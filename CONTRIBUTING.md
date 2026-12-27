@@ -2,7 +2,7 @@
 
 Thanks for your interest in contributing to IceNav-v3. This document explains how to set up the environment, project conventions, and the process for submitting changes.
 
-> Note: IceNav-v3 is under active development and some parts (vector maps, new board support) are marked as experimental. Keep this in mind when opening PRs.
+> Note: IceNav-v3 is under active development and some parts (PMTiles maps, new board support) are marked as experimental. Keep this in mind when opening PRs.
 
 ## Before you start
 
@@ -64,6 +64,9 @@ The project has strict naming and formatting rules. Code that doesn't follow the
 - `src/` — entry point (`main.cpp`) and `hal.cpp`
 - `boards/` — per-board hardware definitions
 - `data/` — filesystem assets (fonts, icons, web utils)
+- `docs/` — user documentation linked from the README
+- `tools/` — scripts for maps, SD card copies and code checks
+- `test/` — tests that run on the PC; each file explains how to build it
 
 Match the naming style of the module you're touching.
 
@@ -91,12 +94,13 @@ If you add a new user preference (accessible via the `klist`/`kset` CLI commands
    ```
    pio run -e <environment>
    ```
-3. Verify you haven't broken other environments if you touched shared code (`hal.hpp`, renderer, etc.).
-4. Open the PR against `devel` with:
+3. Run `./tools/check_layer_discipline.sh`. The CI runs it too and rejects interface, route, GPX, utility or map code that includes hardware headers.
+4. Verify you haven't broken other environments if you touched shared code (`hal.hpp`, renderer, etc.).
+5. Open the PR against `devel` with:
    - Description of the change and motivation
    - Board(s) it has been tested on
    - Screenshots if the change affects the UI
-5. Wait for review. PRs touching multiple boards or the core rendering path may take longer to review.
+6. Wait for review. PRs touching multiple boards or the core rendering path may take longer to review.
 
 Do not change the version in `platformio.ini`: the maintainer sets it when merging. While a version is in progress it ends in `-devel`; releases drop the suffix and reach `master` through a dedicated release PR. The changes of each version are listed in [CHANGELOG.md](CHANGELOG.md).
 

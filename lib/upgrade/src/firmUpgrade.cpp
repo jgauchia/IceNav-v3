@@ -17,6 +17,8 @@
 
 TFT_eSprite upgradeSprite = TFT_eSprite(&tft);  
 
+static bool upgradeDone = false; /**< True when the new firmware is written and verified. */
+
 /**
  * @brief Check if firmware file exists
  * 
@@ -36,10 +38,14 @@ bool checkFileUpgrade()
  * @brief Firmware upgrade start callback
  * 
  * @details Initiates the firmware upgrade by opening the firmware file, starting the update process, 
- * 			and handling upgrade progress and result.
+ * 			and handling upgrade progress and result. On failure it leaves the error and the Back button on screen.
  */
 void onUpgrdStart()
 {
+    upgradeDone = false;
+    #ifdef PANEL_BUS_DSI
+        static_cast<PANEL_TYPE *>(tft.getPanel())->drawOnVisibleBuffer();
+    #endif
     upgradeSprite.createSprite(tft.width(),tft.height());  
     ESP_LOGV(TAG, "Try to upgrade firmware...");
     FILE *firmware = storage.open(upgrdFile, "r");
@@ -49,20 +55,29 @@ void onUpgrdStart()
         Update.begin(storage.size(upgrdFile), U_FLASH);
         FileStream firmwareStream(firmware);
         Update.writeStream(firmwareStream);
-        if (Update.end())
-            ESP_LOGV(TAG, "Upgrade finished!");
-        else
-        {
-            ESP_LOGE(TAG, "Upgrade error!");
-            lv_label_set_text_static(msgUprgdText, LV_SYMBOL_WARNING " Upgrade error!");
-            lv_obj_remove_flag(btnMsgBack,LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(contMeter,LV_OBJ_FLAG_HIDDEN);
-        }
-        upgradeSprite.deleteSprite();
+        upgradeDone = Update.end();
+        if (!upgradeDone)
+            ESP_LOGE(TAG, "Upgrade error: %s", Update.errorString());
         storage.close(firmware);
     }
     else
         ESP_LOGE(TAG, "Upgrade firmware error , file open error");
+
+    if (upgradeDone)
+    {
+        ESP_LOGV(TAG, "Upgrade finished!");
+        upgradeSprite.drawCenterString("Upgrade complete", tft.width() >> 1, (tft.height() >> 1)+25, &fonts::FreeSans9pt7b);
+        upgradeSprite.pushSprite(0,0);
+    }
+    else
+    {
+        lv_label_set_text_static(msgUprgdText, LV_SYMBOL_WARNING " Upgrade error!");
+        lv_obj_remove_flag(btnMsgBack,LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(contMeter,LV_OBJ_FLAG_HIDDEN);
+        // The progress bar is drawn over the whole screen without LVGL knowing.
+        lv_obj_invalidate(msgUpgrade);
+    }
+    upgradeSprite.deleteSprite();
 }
 
 /**
@@ -105,8 +120,6 @@ void onUpgrdProcess(size_t currSize, size_t totalSize)
     snprintf(strProgress, sizeof(strProgress), "Upgrading... %d%%", (int)progress);
     upgradeSprite.drawCenterString(strProgress, tft.width() >> 1, (tft.height() >> 1)+25, &fonts::FreeSans9pt7b);
     drawProgressBar(40,tft.height() >> 1,TFT_WIDTH - 80,20,(int)progress,TFT_WHITE,TFT_BLUE);
-    if ((int)progress == 100)
-        upgradeSprite.drawCenterString("Upgrade complete", tft.width() >> 1, (tft.height() >> 1)+25, &fonts::FreeSans9pt7b);
 
     upgradeSprite.pushSprite(0,0);
 }
@@ -114,10 +127,12 @@ void onUpgrdProcess(size_t currSize, size_t totalSize)
 /**
  * @brief Firmware upgrade end callback
  * 
- * @details Called when the firmware upgrade process finishes. 
+ * @details Called when the firmware upgrade process finishes. Restarts only if the upgrade succeeded.
  */
 void onUpgrdEnd()
 {
+    if (!upgradeDone)
+        return;
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGI(TAG, "Rebooting ESP32: ");
     esp_restart();

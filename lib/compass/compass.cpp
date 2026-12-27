@@ -109,7 +109,7 @@ bool QMC5883L_Driver::setSamples(uint8_t samples)
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
  *
- * @return True when new data was read.
+ * @return True when the data is new and no axis is saturated.
  */
 bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -125,7 +125,7 @@ bool QMC5883L_Driver::readRaw(float &x, float &y, float &z)
     x = (int16_t)(buffer[0] | (buffer[1] << 8));  // LSB first (little-endian)
     y = (int16_t)(buffer[2] | (buffer[3] << 8));
     z = (int16_t)(buffer[4] | (buffer[5] << 8));
-    return true;
+    return (status & QMC5883L_STATUS_OVL) == 0;
 }
 
 #ifdef TOUCH_CAPACITIVE
@@ -242,7 +242,7 @@ void HMC5883L_Driver::setSamples(uint8_t samples)
  * @param y Reference for Y-axis raw value.
  * @param z Reference for Z-axis raw value.
  *
- * @return True when new data was read.
+ * @return True when the data is new and no axis is saturated.
  */
 bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
 {
@@ -259,7 +259,7 @@ bool HMC5883L_Driver::readRaw(float &x, float &y, float &z)
     x = (int16_t)((buffer[0] << 8) | buffer[1]);
     z = (int16_t)((buffer[2] << 8) | buffer[3]);
     y = (int16_t)((buffer[4] << 8) | buffer[5]);
-    return true;
+    return x != HMC5883L_OVERFLOW && y != HMC5883L_OVERFLOW && z != HMC5883L_OVERFLOW;
 }
 
 #ifdef TOUCH_CAPACITIVE
@@ -391,14 +391,17 @@ int16_t MPU9250_Driver::read16LE(uint8_t addr, uint8_t reg)
  * @param ax X-axis acceleration in g.
  * @param ay Y-axis acceleration in g.
  * @param az Z-axis acceleration in g.
+ * @return False when the read failed or all the axes are 0, which gravity makes impossible.
  */
-void MPU9250_Driver::readAccel(float &ax, float &ay, float &az)
+bool MPU9250_Driver::readAccel(float &ax, float &ay, float &az)
 {
     uint8_t buffer[6];
-    readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, 6);
+    if (!readBytes(mpuAddr, MPU9250_REG_ACCEL_XOUT, buffer, 6))
+        return false;
     ax = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
     ay = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
     az = (int16_t)((buffer[4] << 8) | buffer[5]) / accelScale;
+    return ax != 0.0f || ay != 0.0f || az != 0.0f;
 }
 
 /**
@@ -504,23 +507,27 @@ bool MPU9250_Driver::bringUp(uint8_t addr)
  *
  * @details Checks data ready status and reads 6 bytes of magnetometer data.
  *          Applies sensitivity adjustment to raw values.
+ *
+ * @return True when the data is new and the sensor is not saturated.
  */
-void MPU9250_Driver::readSensor()
+bool MPU9250_Driver::readSensor()
 {
     // Check if data is ready
     uint8_t st1 = read8(akAddr, AK8963_REG_ST1);
     if (!(st1 & 0x01))
-        return;
+        return false;
 
     // Read magnetometer data (6 bytes) + ST2 to complete read cycle
     uint8_t buffer[7];
     if (!readBytes(akAddr, AK8963_REG_DATA, buffer, 7))
-        return;
+        return false;
 
     int16_t rawX = buffer[0] | (buffer[1] << 8);
     int16_t rawY = buffer[2] | (buffer[3] << 8);
     int16_t rawZ = buffer[4] | (buffer[5] << 8);
-    // buffer[6] is ST2 register (required to complete read)
+    // buffer[6] is ST2 register (required to complete read), with the overflow flag
+    if (buffer[6] & AK8963_ST2_HOFL)
+        return false;
 
     // Apply sensitivity adjustment and convert to microtesla
     // AK8963 scale: 4912 uT for 16-bit mode (32760 counts)
@@ -528,6 +535,7 @@ void MPU9250_Driver::readSensor()
     magX = rawX * asaX * scale;
     magY = rawY * asaY * scale;
     magZ = rawZ * asaZ * scale;
+    return true;
 }
 
 /**
@@ -567,6 +575,64 @@ float MPU9250_Driver::getMagZ_uT() { return magZ; }
 #endif
 
 /**
+ * @brief Adds a reading to the circle.
+ *
+ * @param x X-axis value.
+ * @param y Y-axis value.
+ */
+void CircleFit::add(float x, float y)
+{
+    if (count == 0)
+    {
+        originX = x;
+        originY = y;
+    }
+
+    double dx = x - originX;
+    double dy = y - originY;
+    double r = dx * dx + dy * dy;
+
+    count++;
+    sumX += dx;
+    sumY += dy;
+    sumXX += dx * dx;
+    sumXY += dx * dy;
+    sumYY += dy * dy;
+    sumXR += dx * r;
+    sumYR += dy * r;
+}
+
+/**
+ * @brief Calculates the center of the circle.
+ *
+ * @param x Receives the X of the center, untouched without a result.
+ * @param y Receives the Y of the center, untouched without a result.
+ * @return False without readings, or when all of them are in a line.
+ */
+bool CircleFit::getCenter(float &x, float &y) const
+{
+    if (count < 3)
+        return false;
+
+    double meanX = sumX / count;
+    double meanY = sumY / count;
+    double meanR = (sumXX + sumYY) / count;
+    double xx = sumXX - sumX * meanX;
+    double xy = sumXY - sumX * meanY;
+    double yy = sumYY - sumY * meanY;
+    double xr = sumXR - sumX * meanR;
+    double yr = sumYR - sumY * meanR;
+
+    double det = xx * yy - xy * xy;
+    if (det <= xx * yy * 0.001)
+        return false;
+
+    x = (float)(originX + (xr * yy - yr * xy) / (2.0 * det));
+    y = (float)(originY + (yr * xx - xr * xy) / (2.0 * det));
+    return true;
+}
+
+/**
  * @brief Compass class constructor with default filter and calibration values.
  *
  */
@@ -574,7 +640,6 @@ Compass::Compass()
         : declinationAngle(0.22f), // default ~12.6 deg (Barcelona) in radians
           offX(0.0f), offY(0.0f),
           headingSmooth(0.0f), headingPrevious(0.0f),
-          minX(0.0f), maxX(0.0f), minY(0.0f), maxY(0.0f),
           kalmanFilterEnabled(true),
           kalmanFilter(0.01f, 0.1f, 1.0f, 0.0f)
 {
@@ -598,6 +663,7 @@ void Compass::init()
         ESP_LOGE(TAG, "Check IMU wiring or try cycling power");
         return;
     }
+    headingValid = true;
     ESP_LOGI(TAG, "MPU9250/AK8963 init OK");
 #endif
 }
@@ -631,6 +697,7 @@ bool Compass::initShared(int i2cPort)
         compQmcShared.setDataRate(3);   // 200Hz
         compQmcShared.setSamples(2);    // 128 oversampling
         sharedChip = SharedChip::QMC5883L;
+        headingValid = true;
         ESP_LOGI(TAG, "QMC5883L init OK (auto-detected)");
         return true;
     }
@@ -645,6 +712,7 @@ bool Compass::initShared(int i2cPort)
         compHmcShared.setDataRate(6);   // 75Hz
         compHmcShared.setSamples(0);    // 1 sample
         sharedChip = SharedChip::HMC5883L;
+        headingValid = true;
         ESP_LOGI(TAG, "HMC5883L init OK (auto-detected)");
         return true;
     }
@@ -661,7 +729,7 @@ bool Compass::initShared(int i2cPort)
  * @param y Reference variable for Y-axis.
  * @param z Reference variable for Z-axis.
  *
- * @return True when the values are new.
+ * @return True when the values are new and not saturated.
  */
 bool Compass::read(float &x, float &y, float &z)
 {
@@ -675,11 +743,13 @@ bool Compass::read(float &x, float &y, float &z)
 #endif
 
 #ifdef IMU_MPU9250
-    IMU.readSensor();
-    x = IMU.getMagX_uT();
-    y = IMU.getMagY_uT();
-    z = IMU.getMagZ_uT();
-    newData = true;
+    newData = IMU.readSensor();
+    if (newData)
+    {
+        x = IMU.getMagX_uT();
+        y = IMU.getMagY_uT();
+        z = IMU.getMagZ_uT();
+    }
 #endif
 
 #if defined(ICENAV_BOARD) || defined(WAVESHARE_P4_43)
@@ -691,10 +761,30 @@ bool Compass::read(float &x, float &y, float &z)
 }
 
 /**
+ * @brief Updates the validity of the heading with the result of one reading.
+ *
+ * @details A good reading makes up for a missed one, so the isolated misses of a healthy chip never count.
+ *
+ * @param good True when the reading was new and not saturated.
+ */
+void Compass::updateValidity(bool good)
+{
+    if (good && badReadings > 0)
+        badReadings--;
+    else if (!good && badReadings < COMPASS_BAD_READINGS)
+        badReadings++;
+
+    if (badReadings == 0)
+        headingValid = true;
+    else if (badReadings == COMPASS_BAD_READINGS)
+        headingValid = false;
+}
+
+/**
  * @brief Calculates the heading (in degrees) from the magnetometer data.
  *
- * @details Applies calibration offsets, tilt compensation via IMU accelerometer
- *          (when available), and Kalman filter if enabled.
+ * @details Applies the spike filter, calibration offsets, tilt compensation via
+ *          IMU accelerometer (when available), and Kalman filter if enabled.
  *
  * @return Heading in degrees.
  */
@@ -704,7 +794,9 @@ int Compass::getHeading()
     float y = 0.0f;
     float z = 0.0f;
 
-    if (!read(x, y, z))
+    const bool good = read(x, y, z);
+    updateValidity(good);
+    if (!good)
     {
         int headingDeg = static_cast<int>(headingSmooth * (180.0f / M_PI));
         if (headingDeg < 0)
@@ -714,6 +806,10 @@ int Compass::getHeading()
         return headingDeg;
     }
 
+    x = filterX.update(x);
+    y = filterY.update(y);
+    z = filterZ.update(z);
+
     float hx = x - offX;
     float hy = y - offY;
 
@@ -722,31 +818,38 @@ int Compass::getHeading()
     float ax = 0.0f;
     float ay = 0.0f;
     float az = 1.0f;
+    bool tiltKnown = false;
 
     #ifdef MPU6050
-        mpu.getAccel(ax, ay, az);
+        tiltKnown = mpu.getAccel(ax, ay, az);
     #endif
 
     #ifdef IMU_MPU9250
-        IMU.readAccel(ax, ay, az);
+        tiltKnown = IMU.readAccel(ax, ay, az);
     #endif
 
-    ax = ax * IMU_ACCEL_X_SIGN;
-    ay = ay * IMU_ACCEL_Y_SIGN;
-    az = az * IMU_ACCEL_Z_SIGN;
+    // Without the accelerometer the flat heading is the best one, whatever the axis signs
+    if (tiltKnown)
+    {
+        ax = ax * imuSigns[0];
+        ay = ay * imuSigns[1];
+        az = az * imuSigns[2];
 
-    float pitch = atan2f(ay, sqrtf(ax * ax + az * az));
-    float roll  = atan2f(ax, az);
+        float pitch = atan2f(ay, sqrtf(ax * ax + az * az));
+        float roll  = atan2f(ax, az);
 
-    float sinPitch = sinf(pitch);
-    float cosPitch = cosf(pitch);
-    float sinRoll  = sinf(roll);
-    float cosRoll  = cosf(roll);
+        float sinPitch = sinf(pitch);
+        float cosPitch = cosf(pitch);
+        float sinRoll  = sinf(roll);
+        float cosRoll  = cosf(roll);
 
-    float hxc = hx * cosPitch + hz * sinPitch;
-    float hyc = hx * sinRoll * sinPitch + hy * cosRoll - hz * sinRoll * cosPitch;
+        float hxc = hx * cosPitch + hz * sinPitch;
+        float hyc = hx * sinRoll * sinPitch + hy * cosRoll - hz * sinRoll * cosPitch;
+        hx = hxc;
+        hy = hyc;
+    }
 
-    float heading = atan2f(hyc, hxc);
+    float heading = atan2f(hy, hx);
 #else
     float heading = atan2f(hy, hx);
 #endif
@@ -775,7 +878,8 @@ int Compass::getHeading()
  * @brief Performs compass calibration routine.
  *
  * @details Guides the user through a calibration process using the screen and touch input.
- * 			Saves the calculated X and Y offsets to persistent configuration.
+ * 			Saves the center of the turn as X and Y offsets to persistent configuration,
+ * 			or keeps the previous ones when the sensor gave no valid reading.
  */
 void Compass::calibrate()
 {
@@ -816,24 +920,12 @@ void Compass::calibrate()
     vTaskDelay(pdMS_TO_TICKS(1000));
 
     unsigned long calTimeWas = millisIDF();
-
-    read(x, y, z);
-
-    maxX = minX = x;
-    maxY = minY = y;
+    CircleFit circle;
 
     while (cal)
     {
-        read(x, y, z);
-
-        if (x > maxX)
-            maxX = x;
-        if (x < minX)
-            minX = x;
-        if (y > maxY)
-            maxY = y;
-        if (y < minY)
-            minY = y;
+        if (read(x, y, z))
+            circle.add(x, y);
 
         int secmillis = millisIDF() - calTimeWas;
         int secs = (int)((COMPASS_CAL_TIME - secmillis + 1000) / 1000);
@@ -848,15 +940,13 @@ void Compass::calibrate()
         compassCalSprite.pushSprite(0,0);
 
         if (secs == 0)
-        {
-            offX = (maxX + minX) / 2;
-            offY = (maxY + minY) / 2;
             cal = 0;
-        }
     }
 
+    bool calibrated = circle.getCenter(offX, offY);
+
     compassCalSprite.setTextSize(1);
-    compassCalSprite.drawCenterString("DONE!", tft.width() >> 1, 340 * scale, fontLarge);
+    compassCalSprite.drawCenterString(calibrated ? "DONE!" : "NO DATA", tft.width() >> 1, 340 * scale, fontLarge);
     compassCalSprite.drawCenterString("TOUCH TO CONTINUE.", tft.width() >> 1, 380 * scale, fontSmall);
 
     compassCalSprite.pushSprite(0,0);
@@ -867,8 +957,11 @@ void Compass::calibrate()
 
     compassCalSprite.deleteSprite();
 
-    cfg.saveFloat(PKEYS::KCOMP_OFFSET_X, offX);
-    cfg.saveFloat(PKEYS::KCOMP_OFFSET_Y, offY);
+    if (calibrated)
+    {
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_X, offX);
+        cfg.saveFloat(PKEYS::KCOMP_OFFSET_Y, offY);
+    }
 }
 
 /**
@@ -913,6 +1006,24 @@ void Compass::setKalmanFilterConst(float processNoise, float measureNoise)
 {
     kalmanFilter.setConstants(processNoise, measureNoise);
 }
+
+#ifdef ENABLE_IMU
+/**
+ * @brief Sets the sign of each accelerometer axis for the tilt compensation.
+ *
+ * @details A value that is not valid is replaced by the one of the board. Z cannot be 0: there is no heading without it.
+ *
+ * @param signX Sign of the X axis: -1, 1, or 0 to ignore its tilt.
+ * @param signY Sign of the Y axis: -1, 1, or 0 to ignore its tilt.
+ * @param signZ Sign of the Z axis: -1 or 1.
+ */
+void Compass::setImuAxisSigns(int signX, int signY, int signZ)
+{
+    imuSigns[0] = (signX >= -1 && signX <= 1) ? signX : IMU_ACCEL_X_SIGN;
+    imuSigns[1] = (signY >= -1 && signY <= 1) ? signY : IMU_ACCEL_Y_SIGN;
+    imuSigns[2] = (signZ == -1 || signZ == 1) ? signZ : IMU_ACCEL_Z_SIGN;
+}
+#endif
 
 /**
  * @brief Wraps an angle to the range [-pi, pi].

@@ -488,8 +488,9 @@ void wcli_webfile(char *args, Stream *response)
 }
 
 /**
- * @brief Initializes the CLI remote shell (e.g., Telnet).
+ * @brief Puts the IceNav logo on the CLI remote shell (Telnet).
  *
+ * @details The library sets its own logo every time it starts the server, so the CLI task repeats the call.
  */
 void initRemoteShell()
 {

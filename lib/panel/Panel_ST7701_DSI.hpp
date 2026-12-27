@@ -145,6 +145,13 @@ namespace lgfx
 
             uint8_t lastPresentedIndex() const { return _last_presented; }
 
+            /// Points direct drawing at the frame buffer on screen: LVGL swaps the two of them.
+            void drawOnVisibleBuffer()
+            {
+                if (_lines_buffer != nullptr)
+                    assignLines((uint8_t*)_fbs[_last_presented]);
+            }
+
         protected:
             SemaphoreHandle_t _refresh_done_sem = nullptr;
             void *_fbs[2] = {nullptr, nullptr};
@@ -157,6 +164,17 @@ namespace lgfx
                 BaseType_t need_yield = pdFALSE;
                 xSemaphoreGiveFromISR(self->_refresh_done_sem, &need_yield);
                 return need_yield == pdTRUE;
+            }
+
+            /// Points each line of the line array at its place in a frame buffer.
+            void assignLines(uint8_t *ptr)
+            {
+                const size_t lineLength = ((_cfg.panel_width * _write_bits >> 3) + 3) & ~3;
+                for (int y = 0; y < _cfg.panel_height; y++)
+                {
+                    _lines_buffer[y] = ptr;
+                    ptr += lineLength;
+                }
             }
 
             bool buildLineArray(void)
@@ -172,14 +190,8 @@ namespace lgfx
                     return false;
                 memset(lineArray, 0, la_size);
 
-                const size_t line_length = ((_cfg.panel_width * _write_bits >> 3) + 3) & ~3;
-
                 _lines_buffer = lineArray;
-                for (int y = 0; y < height; y++)
-                {
-                    lineArray[y] = ptr;
-                    ptr += line_length;
-                }
+                assignLines(ptr);
                 return true;
             }
 

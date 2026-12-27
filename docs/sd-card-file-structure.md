@@ -13,15 +13,15 @@ Besides the folders below, these files live in the root of the card:
 | `screenshot.png` | Written by the `scshot` command, see the [CLI documentation](cli.md) |
 | `firmware.bin` | Added manually: firmware installed from **Settings → Device → Firmware Upgrade** |
 
-## SD Renderized Map Tile File structure
+## SD Rendered Map Tile File structure
 
-Using [Maperitive](http://maperitive.net/) select your zone and generate your tiles. For that enter to `MAP-> Set Geometry bounds` draw or expand the square of your zone and run the command `generate-tiles minzoom=6 maxzoom=17`, It could takes long time, maybe 1 hour or more depending your area.
+Use [Maperitive](http://maperitive.net/) to select your area and generate the tiles: open `MAP -> Set Geometry bounds`, draw or expand the square of your area and run the command `generate-tiles minzoom=6 maxzoom=17`. It can take an hour or more, depending on the area.
 
 ![Maperitive zone selection](../images/maperitive_zone_selection.jpg)
 
-After that, copy the contents of directory `Tiles` into your SD in a directory called `MAP`.
+After that, copy the contents of the `Tiles` directory to a directory called `MAP` on the SD card.
 
-On SD Card map tiles (256x256 PNG Format) should be stored, in these folders structure:
+The map tiles (256x256 PNG) are stored on the SD card in this folder structure:
 
       [ 📁 MAP ]
          |________ [ 📁 zoom folder (number) ]
@@ -34,7 +34,7 @@ Vectorized maps for IceNav can be generated using the **nav_generator** utility,
 
 The OSM PBF extracts can be downloaded from the [geofabrik](https://download.geofabrik.de/) website.
 
-On SD Card vectorized files should be stored, in these folders structure:
+The vector map files are stored on the SD card in this folder structure:
 
       [ 📁 NAVMAP ]
             |_______ 🗺️ Z<zoom>.nav
@@ -60,7 +60,34 @@ IceNav can also read [PMTiles](https://docs.protomaps.com/pmtiles/) archives of 
             |_______ 🗺️ Z<zoom>.pmtiles
             |_______ ...
 
-The extracts are generated with the [tools/pmtiles-extract.py](../tools/pmtiles-extract.py) script, which needs the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI and downloads only the tiles around your area; the [PMTiles Extracts](../README.md#pmtiles-extracts) section of the README covers its options. On the device, choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot. The archives go up to **zoom 15**: the basemap builds end there, so z16 and z17 have no PMTiles file.
+The [tools/pmtiles-extract.py](../tools/pmtiles-extract.py) script creates the files. It calls the [go-pmtiles](https://github.com/protomaps/go-pmtiles) CLI once per zoom level and downloads only the tiles around your area: enough to cover the screen, plus a ring to move around.
+
+```bash
+# once: the extracting CLI, from the Go toolchain or the release binaries
+go install github.com/protomaps/go-pmtiles/pmtiles@latest
+mv ~/go/bin/pmtiles ~/bin/
+
+# dry run: prints the grid, the source of the day and one command per zoom
+python3 tools/pmtiles-extract.py --bbox=0.15,40.52,3.34,42.87 --screen=800
+
+# extract zooms 6 to 15 into ./pmtiles
+python3 tools/pmtiles-extract.py --bbox=0.15,40.52,3.34,42.87 --screen=800 --pmtiles ~/bin/pmtiles --outdir pmtiles --run
+```
+
+| Option | Description |
+|:-------|:------------|
+| `--bbox` | Your area: `min_lon,min_lat,max_lon,max_lat` |
+| `--screen` | Largest side of the screen in pixels. It decides the grid of tiles: 3×3 on a 320×480 S3, 5×5 on a 480×800 P4 |
+| `--zooms` | Zoom levels: `6-15` or `6,7,9-11` |
+| `--center` | `lat,lon` where the map starts. By default, the centre of the area |
+| `--run` | Downloads the files. Without it, the script only prints what it would do |
+| `--date`, `--src` | Use the build of one day (`YYYYMMDD`), or another archive or mirror, which can also be set in the `PMTILES` environment variable. By default, the build of today or of the two previous days |
+
+Copy the contents of the output folder to the SD card as `PMTILES`. On the device, choose **PMTILES** in the map type dropdown of **Settings → Map**, or set `kset mapType 2` from the CLI; both take effect on the next reboot.
+
+- The board needs at least **8 MB of PSRAM**.
+- The archives go up to **zoom 15**: the basemap builds end there, so z16 and z17 have no PMTiles file.
+- Reference size for a region like Catalonia, zooms 6 to 15: 411.2 MB, the largest archive 192.3 MB.
 
 > [!NOTE]
 > The same **32 KB cluster size** tip of the vectorized maps applies here: one archive is read in many small seeks, and the cluster size is what decides how many sectors each one costs.
@@ -81,7 +108,7 @@ A* Route files for IceNav can be generated using the **route_generator** utility
 
 The folder in use follows the routing profile, selected from **Settings → Device → Routing Profile** (stored in the `routeSpeed` preference).
 
-On SD Card route files should be stored, in these folders structure:
+The route files are stored on the SD card in this folder structure:
 
       [ 📁 ROUTE ]
             |_______ [ 📁 CAR ]

@@ -20,7 +20,7 @@ The script lives in `tools/mass_copy/`; the examples below are meant to be run f
 ./tools/mass_copy/rsync_copy.sh [SOURCE] [DESTINATION_MOUNT] [DEVICE] [MODE]
 ```
 
-- **SOURCE**: Directory containing map tiles (e.g., `./NAVMAP`).
+- **SOURCE**: Directory containing map tiles (e.g., `./MAP`). It keeps its name on the card.
 - **DESTINATION_MOUNT**: Where to mount the SD card (e.g., `/mnt/sd`).
 - **DEVICE**: SD card device path (e.g., `/dev/sdb1`).
 - **MODE**: `incremental` (default) or `full`.
@@ -28,11 +28,13 @@ The script lives in `tools/mass_copy/`; the examples below are meant to be run f
 ### Examples
 ```bash
 # Quick development sync (updates only)
-./tools/mass_copy/rsync_copy.sh ./NAVMAP /mnt/sd /dev/sdc1
+./tools/mass_copy/rsync_copy.sh ./MAP /mnt/sd /dev/sdc1
 
 # Production deployment (wipes destination, zero fragmentation)
-./tools/mass_copy/rsync_copy.sh ./NAVMAP /mnt/sd /dev/sdc1 full
+./tools/mass_copy/rsync_copy.sh ./MAP /mnt/sd /dev/sdc1 full
 ```
+
+The script also accepts `NAVMAP` and `PMTILES`, but they hold one file per zoom level and a normal copy is enough for them.
 
 ---
 

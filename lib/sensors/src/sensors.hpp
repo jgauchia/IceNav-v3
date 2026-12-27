@@ -49,6 +49,11 @@ public:
     virtual int heading() = 0;
 
     /**
+     * @brief Whether the last heading can be trusted: false without compass, or while it is saturated.
+     */
+    virtual bool headingValid() const = 0;
+
+    /**
      * @brief Read ambient temperature, pressure, humidity and altitude.
      *
      * @param data Destination for the readings.

@@ -17,5 +17,6 @@
 #include "power.hpp"
 
 void initCLI();
+void initRemoteShell();
 
 #endif

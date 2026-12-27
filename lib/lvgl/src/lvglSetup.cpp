@@ -32,6 +32,9 @@ static const char *TAG = "LVGL";
  */
 static constexpr float ROTATE_REDRAW_DEGREES = 2.0f;
 
+static constexpr uint32_t IDLE_CHECK_MS = 1000; /**< Period of the inactivity check. */
+static constexpr uint32_t IDLE_STALL_MS = 3000; /**< Gap between checks that means the GUI task was blocked. */
+
 extern void triggerMapRedraw();
 
 volatile bool twoFingerGesture = false; /**< True while two touch points are reported; suppresses single-finger scroll during pinch/rotate. */
@@ -52,6 +55,59 @@ lv_group_t *keyGroup;   /**< LVGL group for GPIO keys. */
 uint32_t DOUBLE_TOUCH_EVENT; /**< Event identifier for double touch gesture. */
 
 Maps mapView;
+
+static bool screenOff = false;   /**< True while the backlight is off because of inactivity. */
+static uint32_t lastInputMs = 0; /**< Time of the last touch, key or button press. */
+
+/**
+ * @brief Records an input press and, with the screen off, turns the backlight back on.
+ *
+ * @details Must be called on every read, pressed or not: the release is what ends the swallowed press.
+ *
+ * @param pressed    True while the input is pressed.
+ * @param swallowing Flag kept by each input, true until the press that turned the screen on is released.
+ * @return true when the press must not reach LVGL.
+ */
+static bool swallowWakePress(bool pressed, bool &swallowing)
+{
+    if (!pressed)
+    {
+        swallowing = false;
+        return false;
+    }
+
+    lastInputMs = millisIDF();
+    if (screenOff)
+    {
+        screenOff = false;
+        swallowing = true;
+        display().setBrightness(defBright);
+    }
+    return swallowing;
+}
+
+/**
+ * @brief Turns the backlight off after the chosen time without input, except while navigating.
+ *
+ * @details After a suspend or a long blocking operation the count starts again.
+ *
+ * @param timer LVGL timer handle.
+ */
+static void screenIdleTimerCb(lv_timer_t *timer)
+{
+    static uint32_t lastCheckMs = 0;
+    const uint32_t now = millisIDF();
+    const bool wasBlocked = now - lastCheckMs > IDLE_STALL_MS;
+    lastCheckMs = now;
+
+    if (screenTimeout == 0 || wasBlocked || isTrackLoaded || mapView.getHasWaypoint())
+        lastInputMs = now;
+    else if (!screenOff && now - lastInputMs >= screenTimeout * 60000UL)
+    {
+        screenOff = true;
+        display().setBrightness(0);
+    }
+}
 
 /**
  * @brief LVGL round callback for T4-S3
@@ -222,6 +278,7 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
     static int lastZoomDir = ZOOM_NONE;
     static bool rotationLocked = false;
     static bool zoomLocked = false;
+    static bool swallowing = false;
     static unsigned long lastTime = 0;
     
     // Variables for drag detection
@@ -245,6 +302,12 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
         return;
     }
     count = read;
+
+    if (swallowWakePress(count > 0, swallowing))
+    {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
 
     unsigned long now = millisIDF();
     float dt_ms = (now > lastTime) ? (float)(now - lastTime) : 1.0f;
@@ -466,9 +529,11 @@ uint32_t keypadGetKey()
 void IRAM_ATTR keypadRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
 {
     static uint32_t last_key = 0;
+    static bool swallowing = false;
     uint32_t act_key;
     act_key = keypadGetKey();
-    if (act_key != 0) 
+    const bool swallowed = swallowWakePress(act_key != 0, swallowing);
+    if (act_key != 0 && !swallowed)
     {
         data->state = LV_INDEV_STATE_PRESSED;
         last_key = act_key;
@@ -491,9 +556,11 @@ void IRAM_ATTR keypadRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
  */
 void IRAM_ATTR gpioRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
 {
+    static bool swallowing = false;
     uint8_t currentStat = gpioGetBut();
+    const bool swallowed = swallowWakePress(currentStat == 0, swallowing);
 
-    if (currentStat == 0)
+    if (currentStat == 0 && !swallowed)
     {
         data->key = LV_KEY_ENTER;
         data->state = LV_INDEV_STATE_PRESSED;
@@ -751,6 +818,8 @@ void initLVGL()
         lv_indev_add_event_cb(indev_gpio, gpioClickEvent, LV_EVENT_SHORT_CLICKED, NULL);
     #endif
 
+    lv_timer_create(screenIdleTimerCb, IDLE_CHECK_MS, NULL);
+
     modifyTheme();    
     //  Create Screens
     #ifdef SPLASH_FULLSCREEN
@@ -770,7 +839,9 @@ void initLVGL()
     createGpxListScreen();
 
     // Create and start a periodic timer interrupt to call lv_tick_inc 
-    const esp_timer_create_args_t periodic_timer_args = { .callback = &lvglTickTask, .name = "periodic_gui" };
+    // Without skipping, the ticks missed in a long light sleep run in a row on wake and trip the task watchdog
+    const esp_timer_create_args_t periodic_timer_args = { .callback = &lvglTickTask, .name = "periodic_gui",
+                                                          .skip_unhandled_events = true };
     esp_timer_handle_t periodic_timer;
     ESP_ERROR_CHECK(esp_timer_create(&periodic_timer_args, &periodic_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(periodic_timer, LV_TICK_PERIOD_MS * 1000));

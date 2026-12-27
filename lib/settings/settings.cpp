@@ -35,6 +35,7 @@ uint8_t zoom = 0;            /**< Current Zoom Level */
  */
 uint8_t  defaultZoom    = 0;    /**< Default Zoom Value */
 uint8_t  defBright      = 255;  /**< Default Brightness */
+uint8_t  screenTimeout  = 0;    /**< Minutes without input before the backlight turns off, 0 = never */
 uint16_t gpsBaud        = 0;    /**< GPS Baud Rate */
 uint16_t gpsUpdate      = 0;    /**< GPS Update Rate */
 uint16_t compassPosX    = 0;    /**< Compass widget position X */
@@ -178,6 +179,11 @@ void loadPreferences()
         compass.setDeclinationAngle(cfg.getFloat(PKEYS::KDECL_ANG, 0.22f));
         compass.enableKalmanFilter(cfg.getBool(PKEYS::KKALM_FIL, false));
         compass.setKalmanFilterConst(cfg.getFloat(PKEYS::KKALM_Q, 0.01f),cfg.getFloat(PKEYS::KKALM_R, 0.1f));
+        #ifdef ENABLE_IMU
+            compass.setImuAxisSigns(cfg.getInt(PKEYS::KIMU_AXIS_X, IMU_ACCEL_X_SIGN),
+                                    cfg.getInt(PKEYS::KIMU_AXIS_Y, IMU_ACCEL_Y_SIGN),
+                                    cfg.getInt(PKEYS::KIMU_AXIS_Z, IMU_ACCEL_Z_SIGN));
+        #endif
     #endif  
     mapSet.mapRotationComp = cfg.getBool(PKEYS::KMAP_ROT_MODE, false);
     mapSet.showMapCompass = cfg.getBool(PKEYS::KMAP_COMPASS, true);
@@ -188,8 +194,21 @@ void loadPreferences()
     mapSet.map3D = cfg.getBool(PKEYS::KMAP_3D, false);
     navSet.simNavigation = cfg.getBool(PKEYS::KSIM_NAV, false);
     navSet.routeSpeed = cfg.getShort(PKEYS::KROUTE_SPEED, 130);
-    gpsBaud = cfg.getShort(PKEYS::KGPS_SPEED, 3);
-    gpsUpdate = cfg.getShort(PKEYS::KGPS_RATE, 3);
+    gpsBaud = cfg.getShort(PKEYS::KGPS_SPEED, GPS_BAUD_AUTO);
+    // Move a stored AUTO from index 3 to 4 once, then stamp the schema
+    if (cfg.getShort(PKEYS::KCFG_VER, 0) < 1)
+    {
+        if (gpsBaud == GPS_BAUD_AUTO_LEGACY)
+            gpsBaud = GPS_BAUD_AUTO;
+        cfg.saveShort(PKEYS::KGPS_SPEED, gpsBaud);
+        cfg.saveShort(PKEYS::KCFG_VER, 1);
+    }
+    gpsUpdate = cfg.getShort(PKEYS::KGPS_RATE, GPS_RATE_DEFAULT);
+    // The console can store any index: outside the tables, use the factory one
+    if (gpsBaud > GPS_BAUD_AUTO)
+        gpsBaud = GPS_BAUD_AUTO;
+    if (gpsUpdate >= sizeof(GPS_RATE_HZ) / sizeof(GPS_RATE_HZ[0]))
+        gpsUpdate = GPS_RATE_DEFAULT;
     compassPosX = cfg.getInt(PKEYS::KCOMP_X, (TFT_WIDTH / 2) - (100 * scale));
     compassPosY = cfg.getInt(PKEYS::KCOMP_Y, 80 * scale);
     coordPosX = cfg.getInt(PKEYS::KCOORD_X, (TFT_WIDTH / 2) - (90 * scale));
@@ -201,6 +220,13 @@ void loadPreferences()
     sunPosX = cfg.getInt(PKEYS::KSUN_X, 170);
     sunPosY = cfg.getInt(PKEYS::KSUN_Y, TFT_HEIGHT - (170 * scale));
     defBright = cfg.getUInt(PKEYS::KDEF_BRIGT, 254);
+    // Without touch or button nothing could turn the backlight back on
+    #if defined(TOUCH_INPUT) || defined(POWER_SAVE)
+        const uint32_t storedTimeout = cfg.getUInt(PKEYS::KSCR_TIMEOUT, 0);
+        for (uint8_t minutes : SCREEN_TIMEOUT_MIN)
+            if (minutes == storedTimeout)
+                screenTimeout = minutes;
+    #endif
     loadMapKindAndZoom();
     GPS_TX = cfg.getUInt(PKEYS::KGPS_TX, GPS_TX);
     GPS_RX = cfg.getUInt(PKEYS::KGPS_RX, GPS_RX);
@@ -233,15 +259,15 @@ void loadPreferences()
  * 			accordingly. If not using auto baud detection, switches the GPS module
  * 			(AT6558D) to the new baud rate, reopens the port at that rate, and only then
  * 			persists the module configuration.
- * 			If using auto baud detection (gpsBaud == 3), the running port is left alone:
- * 			it already runs at the module rate, and the sweep happens on the next boot.
+ * 			If using auto baud detection (gpsBaud == GPS_BAUD_AUTO), the running port is left
+ * 			alone: it already runs at the module rate, and the sweep happens on the next boot.
  *
  * @param gpsBaud Baud rate index to save and configure
  */
 void saveGPSBaud(uint16_t gpsBaud)
 {
     cfg.saveShort(PKEYS::KGPS_SPEED, gpsBaud);
-    if (gpsBaud != 3)
+    if (gpsBaud != GPS_BAUD_AUTO)
     {
         #ifdef AT6558D_GPS
             gpsPort.flush();

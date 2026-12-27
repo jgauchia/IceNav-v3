@@ -258,6 +258,7 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(item, fontMedium, 0);
 #else
     lv_obj_set_width(mapType, TFT_WIDTH / 3);
+    lv_obj_set_style_text_font(item, fontDropdown, 0);
 #endif
     lv_obj_add_event_cb(mapType, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
     // Map Rotation
@@ -281,6 +282,7 @@ void createMapSettingsScr()
     lv_obj_set_style_text_font(item, fontMedium, 0);
 #else
     lv_obj_set_width(mapSwitch, TFT_WIDTH / 3);
+    lv_obj_set_style_text_font(item, fontDropdown, 0);
 #endif
     lv_obj_add_event_cb(mapSwitch, mapSettingsEvents, LV_EVENT_VALUE_CHANGED, NULL);
     // Default zoom level

@@ -269,8 +269,8 @@ void initGpsTask()
  * @brief Command-line interface processing task
  *
  * @details Handles CLI operations including command parsing, execution, and response
- *          generation. Runs on core 1 with 11KB stack size. Peak usage measured
- *          at ~33KB with screenshot (scshot); 11KB provides 25% margin. The task
+ *          generation. Runs on core 1 with 11KB stack size. Peak usage measured with
+ *          scshot, klist, info and nmcli scan: 7644 bytes on the S3, 7296 on the P4. The task
  *          processes commands at 60ms intervals to maintain responsive user interaction.
  */
 #ifndef DISABLE_CLI
@@ -281,6 +281,7 @@ void cliTask(void *param)
     while (1)
     {
         wcli.loop();
+        initRemoteShell();
         vTaskDelay(60 / portTICK_PERIOD_MS);
     }
     vTaskDelete(NULL);
@@ -344,7 +345,9 @@ void sensorTask(void *pvParameters)
         if (sensors().hasCompass())
         {
             int newHeading = sensors().heading();
-            if (sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
+            const bool headingValid = sensors().headingValid();
+            // An invalid heading is not published: the map stays at the last good one
+            if (headingValid && sensorMutex != NULL && xSemaphoreTake(sensorMutex, portMAX_DELAY) == pdTRUE)
             {
                 globalSensorData.heading = newHeading;
                 xSemaphoreGive(sensorMutex);
@@ -353,8 +356,10 @@ void sensorTask(void *pvParameters)
                best-effort; if LVGL holds the mutex this cycle is discarded. */
             if (isMainScreen && !canMoveWidget && lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, 0) == pdTRUE)
             {
-                lv_subject_set_int(&subject_compass_heading, newHeading);
-                if (mapSet.mapRotationComp)
+                lv_subject_set_int(&subject_compass_valid, headingValid ? 1 : 0);
+                if (headingValid)
+                    lv_subject_set_int(&subject_compass_heading, newHeading);
+                if (headingValid && mapSet.mapRotationComp)
                     lv_subject_set_int(&subject_heading, newHeading);
                 xSemaphoreGive(lvgl_mutex);
             }
@@ -437,7 +442,7 @@ void sensorTask(void *pvParameters)
                 xSemaphoreGive(sensorMutex);
             }
 
-            #ifdef ENABLE_IMU
+            #ifdef MPU6050
             {
                 float ax = 0.0f;
                 float ay = 0.0f;

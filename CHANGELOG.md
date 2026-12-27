@@ -19,6 +19,25 @@ routes and settings are kept.
 - **New board, in testing**: Makerfabs MaTouch ESP32-S3 2.8" (MA028IPST), by @Slocan.
   ([#408](https://github.com/jgauchia/IceNav-v3/pull/408))
 - **New sensor**: DPS310, temperature and pressure, by @Slocan. ([#415](https://github.com/jgauchia/IceNav-v3/pull/415))
+- **SD card over SDMMC**: ESP32-S3 boards can use the SD card in 1-bit mode, with `-DSDMMC_1BIT`, by @Slocan.
+  ([#338](https://github.com/jgauchia/IceNav-v3/issues/338),
+  [details](https://github.com/jgauchia/IceNav-v3/blob/devel/README.md#sd-card-interface))
+- **GPS at 38400 baud**: new option in Settings → Device Settings → GPS Speed, also found by AUTO. Some T-Deck Plus units come
+  with a u-blox module at this speed. By @FoxKyong. Before going back to 0.3.3, set the speed to 9600.
+  ([#364](https://github.com/jgauchia/IceNav-v3/pull/364))
+- **Screen timeout**: the screen can turn off after 1, 2, 5 or 10 minutes without use. A touch or a press of the button only
+  turns it back on. GPS and track recording keep running, and it stays on while navigating. Disabled by default: choose the time
+  in Settings → Device Settings → Screen Timeout. Not available on `ESP32S3_N16R8`.
+  ([#421](https://github.com/jgauchia/IceNav-v3/issues/421))
+- **IMU axes**: on boards with an accelerometer, its X, Y and Z axes can be inverted in Settings → Device Settings or with `kset`,
+  without building the firmware again. X and Y can also be set to 0, to ignore the tilt on that axis. Try it if the heading
+  drifts when you tilt the device. Nothing changes until you set one.
+  ([#381](https://github.com/jgauchia/IceNav-v3/issues/381),
+  [details](https://github.com/jgauchia/IceNav-v3/blob/devel/docs/cli.md#klist))
+- **Compass warning**: when the compass is saturated, for example by a magnet, or does not answer, the map no longer turns with that
+  reading. A warning icon takes the place of the rose, and the big compass shows `---°` instead of a false heading. It goes back to
+  normal by itself. Metal that only deflects the compass is not detected.
+  ([#387](https://github.com/jgauchia/IceNav-v3/issues/387))
 
 ### Changed
 
@@ -28,6 +47,8 @@ routes and settings are kept.
   is a progress bar with `Cancel`, and it asks before deleting.
 - **Map settings**: the map type and the rotation are dropdowns, and active switches use the accent colour.
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
+- **Settings lists**: the options of an open dropdown are as large as the rest of the text, so they are easier to read and touch.
+  Boards with a 240x320 screen do not change.
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
 - **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.
@@ -37,16 +58,22 @@ routes and settings are kept.
 
 - **GPS speed**: the module keeps the chosen baud rate after a power cycle. AUTO only accepts a rate that gives valid data, and is
   applied on the next restart. ([#417](https://github.com/jgauchia/IceNav-v3/pull/417))
+- **GPS settings**: a speed or update rate out of range, saved from the console, is now ignored and the default one is used.
 - **Distances and headings** were wrong on short steps towards the south or the west, by @gistrec.
   ([#411](https://github.com/jgauchia/IceNav-v3/pull/411))
 - **Time zones** updated to IANA 2026e: Morocco, Kazakhstan, western Canada and others, by @CyberNativeAI.
   ([#410](https://github.com/jgauchia/IceNav-v3/pull/410))
+- **Sunrise and sunset** use your GPS position as soon as there is a fix. Without default coordinates they were wrong until the
+  next day. The local time is now right everywhere: it could be 30 minutes off, or show times such as `07:-1`. `--:--` means that
+  the sun does not rise or set that day.
 - **Zoom buttons** keep the point you are looking at in the centre, by @Slocan.
   ([#399](https://github.com/jgauchia/IceNav-v3/issues/399))
 - **Waypoints** with empty GPX elements no longer crash the device.
 - **Vector maps in an old format**, made with a Tile-Generator earlier than 1.0.0, were read as if they were valid. They are now left
   blank and, if it is the map of the default zoom, a message at start-up says that it has to be generated again.
   ([Tile-Generator#21](https://github.com/jgauchia/Tile-Generator/issues/21))
+- **Firmware upgrade from the SD card**: if `firmware.bin` is not valid or cannot be read, the error stays on screen and the device
+  keeps running. It used to restart without showing it.
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
 - **GPX tracks** written on a single line load all their points.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.
@@ -70,6 +97,11 @@ routes and settings are kept.
   driver are now fixed, because the newest ones kept the WiFi from starting.
 - **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
+- **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. If
+  the compass does not answer, it says `NO DATA` and keeps the previous calibration. Calibrate again if your heading was off.
+- **Compass heading** is much steadier at rest: isolated wrong readings are filtered out.
+- **Compass heading** is no longer mirrored when the accelerometer does not answer.
+- **MPU9250**: the firmware can now be built with this sensor as the compass. It has not been tested on a real one.
 - **Touch**: on boards with the FT5x06 controller, such as the IceNav board, a failed read is no longer taken as a touch. On the
   LILYGO T4-S3, using three or more fingers no longer writes out of bounds in memory.
 - **Waveshare ESP32-P4 4.3**: the screen is released before sleep and rebuilt on wake-up.
@@ -91,6 +123,7 @@ routes and settings are kept.
 
 - The device can restart after stopping a track recording. Seen on the LILYGO T-Deck.
   ([#405](https://github.com/jgauchia/IceNav-v3/issues/405))
+- Waveshare ESP32-P4 4.3: the screen can flash blue while the firmware is upgraded from the SD card. Wait until it finishes.
 - This version is tested on the IceNav board and the Waveshare ESP32-P4 4.3. The other boards are only compiled, except
   `MAKERF_ESP32S3` and `ESP32S3_N16R8`, which have not been built with it.
 

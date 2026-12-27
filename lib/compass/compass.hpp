@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <EasyPreferences.hpp>
 #include "i2c_espidf.hpp"
 #include "i2c_driver_base.hpp"
@@ -24,6 +25,7 @@
 #define QMC5883L_REG_CTRL2    0x0A
 #define QMC5883L_REG_SET_RST  0x0B
 #define QMC5883L_REG_CHIP_ID  0x0D
+#define QMC5883L_STATUS_OVL   0x02
 
 // QMC5883L Configuration values
 // Data Rate: 0=10Hz, 1=50Hz, 2=100Hz, 3=200Hz
@@ -37,6 +39,7 @@
 #define HMC5883L_REG_DATA     0x03
 #define HMC5883L_REG_STATUS   0x09
 #define HMC5883L_REG_ID_A     0x0A
+#define HMC5883L_OVERFLOW     (-4096)
 
 // HMC5883L Configuration values
 // Data Rate: 0=0.75Hz, 1=1.5Hz, 2=3Hz, 3=7.5Hz, 4=15Hz, 5=30Hz, 6=75Hz
@@ -57,6 +60,7 @@
 #define AK8963_REG_CNTL1      0x0A
 #define AK8963_REG_CNTL2      0x0B
 #define AK8963_REG_ASAX       0x10
+#define AK8963_ST2_HOFL       0x08
 
 // AK8963 Configuration values
 // Mode: 0=PowerDown, 1=Single, 2=Continuous8Hz, 6=Continuous100Hz
@@ -140,8 +144,8 @@ public:
     #ifdef TOUCH_CAPACITIVE
         bool beginShared(int i2cPort, uint8_t addr = MPU9250_ADDRESS);
     #endif
-    void readSensor();
-    void readAccel(float &ax, float &ay, float &az);
+    bool readSensor();
+    bool readAccel(float &ax, float &ay, float &az);
     float getMagX_uT();
     float getMagY_uT();
     float getMagZ_uT();
@@ -167,6 +171,7 @@ private:
     bool bringUp(uint8_t addr);
 };
 
+inline constexpr uint8_t COMPASS_BAD_READINGS = 50; /**< Bad readings over the good ones that void the heading, about 1 s. */
 inline constexpr int COMPASS_CAL_TIME = 16000; /**< Compass calibration duration in milliseconds. */
 
 /**
@@ -231,6 +236,66 @@ class KalmanFilter
 };
 
 /**
+ * @class MedianFilter
+ * @brief Median of the last readings.
+ *
+ * @details Drops the short spikes that interference leaves in the magnetometer.
+ */
+class MedianFilter
+{
+    public:
+        /**
+        * @brief Adds a reading.
+        *
+        * @param value New reading.
+        * @return Median of the readings kept.
+        */
+        float update(float value)
+        {
+            values[next] = value;
+            next = (next + 1) % SIZE;
+            if (count < SIZE)
+                count++;
+
+            float sorted[SIZE];
+            std::copy(values, values + count, sorted);
+            std::nth_element(sorted, sorted + count / 2, sorted + count);
+            return sorted[count / 2];
+        }
+
+    private:
+        static constexpr uint8_t SIZE = 9;
+        float values[SIZE] = {};
+        uint8_t next = 0;
+        uint8_t count = 0;
+};
+
+/**
+ * @class CircleFit
+ * @brief Least squares circle through the readings of a turn.
+ *
+ * @details Every reading counts the same, so a few spikes hardly move the center.
+ */
+class CircleFit
+{
+    public:
+        void add(float x, float y);
+        bool getCenter(float &x, float &y) const;
+
+    private:
+        uint32_t count = 0;
+        double originX = 0.0;   /**< First reading: the sums are relative to it. */
+        double originY = 0.0;
+        double sumX = 0.0;
+        double sumY = 0.0;
+        double sumXX = 0.0;
+        double sumXY = 0.0;
+        double sumYY = 0.0;
+        double sumXR = 0.0;     /**< Sum of x by its squared distance to the origin. */
+        double sumYR = 0.0;     /**< Sum of y by its squared distance to the origin. */
+};
+
+/**
  * @class Compass
  * @brief Provides high-level interface for compass (magnetometer) sensor management and heading calculation.
  *
@@ -246,11 +311,23 @@ class Compass
         #endif
         bool read(float &x, float &y, float &z);
         int getHeading();
+        bool isHeadingValid() const { return headingValid; }
         void calibrate();
         void setDeclinationAngle(float angle);
         void setOffsets(float offsetX, float offsetY);
         void enableKalmanFilter(bool enabled);
         void setKalmanFilterConst(float processNoise, float measureNoise);
+        #ifdef ENABLE_IMU
+            void setImuAxisSigns(int signX, int signY, int signZ);
+
+            /**
+             * @brief Sign in use for an accelerometer axis.
+             *
+             * @param axis 0 = X, 1 = Y, 2 = Z.
+             * @return -1, 0 or 1.
+             */
+            int8_t getImuAxisSign(uint8_t axis) const { return imuSigns[axis]; }
+        #endif
 
     private:
         #ifdef COMPASS_AUTO
@@ -262,12 +339,17 @@ class Compass
         float offY;                   /**< Magnetometer offset for Y axis. */
         float headingSmooth;          /**< Smoothed heading value. */
         float headingPrevious;        /**< Previous heading value (for smoothing or change detection). */
-        float minX;                   /**< Minimum observed value for X axis (for calibration). */
-        float maxX;                   /**< Maximum observed value for X axis (for calibration). */
-        float minY;                   /**< Minimum observed value for Y axis (for calibration). */
-        float maxY;                   /**< Maximum observed value for Y axis (for calibration). */
+        MedianFilter filterX;         /**< Spike filter for X axis. */
+        MedianFilter filterY;         /**< Spike filter for Y axis. */
+        MedianFilter filterZ;         /**< Spike filter for Z axis. */
+        uint8_t badReadings = 0;      /**< Bad readings not yet made up for by good ones. */
+        bool headingValid = false;    /**< False without a chip, or while its readings are not usable. */
         bool kalmanFilterEnabled;     /**< True if the Kalman filter is enabled for heading smoothing. */
         KalmanFilter kalmanFilter;    /**< Kalman filter instance used for heading estimation. */
+        #ifdef ENABLE_IMU
+            int8_t imuSigns[3] = {IMU_ACCEL_X_SIGN, IMU_ACCEL_Y_SIGN, IMU_ACCEL_Z_SIGN}; /**< Sign of each accelerometer axis. */
+        #endif
+        void updateValidity(bool good);
         float wrapToPi(float angle);
         float unwrapFromPi(float angle, float previousAngle);
 };

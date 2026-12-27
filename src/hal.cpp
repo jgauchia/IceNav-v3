@@ -24,7 +24,7 @@
 #ifdef DPS310
     #include "dps310.hpp"
 #endif
-#ifdef ENABLE_IMU
+#ifdef MPU6050
     #include "imu.hpp"
 #endif
 
@@ -81,7 +81,7 @@ void initHAL()
             compass.initShared();
             vTaskDelay(pdMS_TO_TICKS(50));
         #endif
-        #ifdef ENABLE_IMU
+        #ifdef MPU6050
             initIMU();
         #endif
     #endif

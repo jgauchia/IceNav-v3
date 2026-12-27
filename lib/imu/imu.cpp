@@ -142,18 +142,24 @@ void MPU6050_Driver::setGyroRange(uint8_t range)
 /**
  * @brief Reads accelerometer data.
  *
- * @details Reads raw 16-bit values from ACCEL_XOUT, ACCEL_YOUT, ACCEL_ZOUT registers
- *          and converts to g units using current scale factor.
+ * @details Reads the three axes in a single I2C transaction and converts to g units
+ *          using current scale factor.
  *
  * @param x Reference for X-axis acceleration in g.
  * @param y Reference for Y-axis acceleration in g.
  * @param z Reference for Z-axis acceleration in g.
+ * @return False when the read failed or all the axes are 0, which gravity makes impossible.
  */
-void MPU6050_Driver::getAccel(float &x, float &y, float &z)
+bool MPU6050_Driver::getAccel(float &x, float &y, float &z)
 {
-    x = read16(0x3B) / accelScale;
-    y = read16(0x3D) / accelScale;
-    z = read16(0x3F) / accelScale;
+    uint8_t buffer[6];
+    if (!readBytes(0x3B, buffer, 6))
+        return false;
+
+    x = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
+    y = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
+    z = (int16_t)((buffer[4] << 8) | buffer[5]) / accelScale;
+    return x != 0.0f || y != 0.0f || z != 0.0f;
 }
 
 /**

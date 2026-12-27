@@ -15,6 +15,45 @@ lv_obj_t *deviceSettingsScreen; /**< Device Settings Screen. */
 
 static const uint16_t ROUTE_SPEED_VALUES[] = {130, 25, 5}; /**< Speed (km/h) per routing profile index: car, bike, pedestrian. */
 
+#if defined(ENABLE_COMPASS) && defined(ENABLE_IMU)
+extern Compass compass;
+
+/**
+ * @brief Accelerometer axis shown in the IMU Axes row.
+ */
+struct ImuAxis
+{
+    PKEYS key;           /**< Preference where its sign is saved. */
+    const char *options; /**< Dropdown options. */
+    int8_t signs[3];     /**< Sign of each option. */
+    uint8_t count;       /**< Number of options. */
+};
+
+static const ImuAxis IMU_AXES[] =
+{
+    {PKEYS::KIMU_AXIS_X, "X -1\nX  0\nX +1", {-1, 0, 1}, 3},
+    {PKEYS::KIMU_AXIS_Y, "Y -1\nY  0\nY +1", {-1, 0, 1}, 3},
+    {PKEYS::KIMU_AXIS_Z, "Z -1\nZ +1", {-1, 1}, 2}
+};
+
+/**
+ * @brief Saves the sign of an accelerometer axis. It is applied on the next restart.
+ *
+ * @param event Pointer to the LVGL event structure.
+ */
+static void imuAxisEvent(lv_event_t *event)
+{
+    lv_obj_t *obj = (lv_obj_t*)lv_event_get_target(event);
+    const ImuAxis *axis = (const ImuAxis*)lv_event_get_user_data(event);
+    int8_t sign = axis->signs[lv_dropdown_get_selected(obj)];
+    // LVGL also sends the event when the same option is chosen again
+    if (cfg.getInt(axis->key, compass.getImuAxisSign(axis - IMU_AXES)) == sign)
+        return;
+    cfg.saveInt(axis->key, sign);
+    needReboot = true;
+}
+#endif
+
 /**
  * @brief Handles device settings events, updating configuration based on user selection.
  *
@@ -51,6 +90,11 @@ static void deviceSettingsEvent(lv_event_t *event)
         nmeaDebugTileEnabled = lv_obj_has_state(obj, LV_STATE_CHECKED);
         cfg.saveBool(PKEYS::KNMEA_DEBUG, nmeaDebugTileEnabled);
         needReboot = true;
+    }
+    if (strcmp(option, "scrtimeout") == 0)
+    {
+        screenTimeout = SCREEN_TIMEOUT_MIN[lv_dropdown_get_selected(obj)];
+        cfg.saveUInt(PKEYS::KSCR_TIMEOUT, screenTimeout);
     }
     if (strcmp(option, "back") == 0)
     {
@@ -176,10 +220,11 @@ void createDeviceSettingsScr()
     lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_align(list, LV_ALIGN_OUT_LEFT_BOTTOM);
     dropdown = lv_dropdown_create(list);
-    lv_dropdown_set_options(dropdown, "4800\n9600\n19200\nAUTO");
+    lv_dropdown_set_options(dropdown, "4800\n9600\n19200\n38400\nAUTO");
     lv_dropdown_set_selected(dropdown, gpsBaud);
     lv_obj_t* item = lv_dropdown_get_list(dropdown);
     lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+    lv_obj_set_style_text_font(item, fontDropdown, 0);
     lv_obj_align_to(dropdown, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     lv_obj_set_width(dropdown,TFT_WIDTH / 3);
     lv_obj_add_event_cb(dropdown, deviceSettingsEvent, LV_EVENT_VALUE_CHANGED, (char*)"speed");
@@ -193,6 +238,7 @@ void createDeviceSettingsScr()
     lv_dropdown_set_selected(dropdown, gpsUpdate);
     item = lv_dropdown_get_list(dropdown);
     lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+    lv_obj_set_style_text_font(item, fontDropdown, 0);
     #ifndef AT6558D_GPS
         lv_obj_set_style_text_color(list, lv_palette_darken(LV_PALETTE_GREY, 2), 0);
         lv_obj_add_state(list, LV_STATE_DISABLED);
@@ -219,6 +265,7 @@ void createDeviceSettingsScr()
     }
     item = lv_dropdown_get_list(dropdown);
     lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+    lv_obj_set_style_text_font(item, fontDropdown, 0);
     lv_obj_align_to(dropdown, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     lv_obj_set_width(dropdown, TFT_WIDTH / 3);
     lv_obj_add_event_cb(dropdown, deviceSettingsEvent, LV_EVENT_VALUE_CHANGED, (char*)"routeprofile");
@@ -234,6 +281,7 @@ void createDeviceSettingsScr()
         lv_dropdown_set_selected(dropdown, gpxLogger.profileIndex());
         item = lv_dropdown_get_list(dropdown);
         lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+        lv_obj_set_style_text_font(item, fontDropdown, 0);
         lv_obj_align_to(dropdown, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
         lv_obj_set_width(dropdown, TFT_WIDTH / 3);
         lv_obj_add_event_cb(dropdown, deviceSettingsEvent, LV_EVENT_VALUE_CHANGED, (char*)"logprofile");
@@ -259,8 +307,48 @@ void createDeviceSettingsScr()
     lv_label_set_text_static(label, "Firmware Upgrade");
     lv_obj_center(label);
     lv_obj_add_event_cb(btn, upgradeEvent, LV_EVENT_CLICKED, NULL);
+    // Screen Timeout
+    #if defined(TOUCH_INPUT) || defined(POWER_SAVE)
+        list = lv_list_add_button(deviceSettingsOptions, NULL, "Screen\nTimeout");
+        lv_obj_set_style_text_font(list, fontOptions, 0);
+        lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_align(list, LV_ALIGN_OUT_LEFT_BOTTOM);
+        dropdown = lv_dropdown_create(list);
+        lv_dropdown_set_options(dropdown, "Never\n1 min\n2 min\n5 min\n10 min");
+        for (uint8_t i = 0; i < sizeof(SCREEN_TIMEOUT_MIN); i++)
+            if (SCREEN_TIMEOUT_MIN[i] == screenTimeout)
+                lv_dropdown_set_selected(dropdown, i);
+        item = lv_dropdown_get_list(dropdown);
+        lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+        lv_obj_set_style_text_font(item, fontDropdown, 0);
+        lv_obj_align_to(dropdown, list, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+        lv_obj_set_width(dropdown, TFT_WIDTH / 3);
+        lv_obj_add_event_cb(dropdown, deviceSettingsEvent, LV_EVENT_VALUE_CHANGED, (char*)"scrtimeout");
+    #endif
     // Brightness Slider
     createBrightSlider(deviceSettingsOptions, LV_SYMBOL_SETTINGS, "Brightness", 5, 255, defBright, brightnessEvent, LV_EVENT_VALUE_CHANGED);
+    // IMU Axes
+    #if defined(ENABLE_COMPASS) && defined(ENABLE_IMU)
+        list = lv_list_add_button(deviceSettingsOptions, NULL, "IMU\nAxes");
+        lv_obj_set_style_text_font(list, fontOptions, 0);
+        lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
+        for (uint8_t i = 0; i < 3; i++)
+        {
+            const ImuAxis &axis = IMU_AXES[i];
+            dropdown = lv_dropdown_create(list);
+            lv_dropdown_set_options(dropdown, axis.options);
+            lv_dropdown_set_symbol(dropdown, NULL);
+            for (uint8_t j = 0; j < axis.count; j++)
+                if (axis.signs[j] == compass.getImuAxisSign(i))
+                    lv_dropdown_set_selected(dropdown, j);
+            item = lv_dropdown_get_list(dropdown);
+            lv_obj_set_style_bg_color(item, lv_color_hex(objectColor), LV_PART_SELECTED | LV_STATE_CHECKED);
+            lv_obj_set_style_text_font(item, fontDropdown, 0);
+            lv_obj_set_width(dropdown, TFT_WIDTH * 3 / 16);
+            lv_obj_set_style_pad_hor(dropdown, 6 * scale, 0);
+            lv_obj_add_event_cb(dropdown, imuAxisEvent, LV_EVENT_VALUE_CHANGED, (void*)&axis);
+        }
+    #endif
     // Back button
     btn = lv_button_create(deviceSettingsScreen);
     lv_obj_set_size(btn, TFT_WIDTH - 30, 40 * scale);

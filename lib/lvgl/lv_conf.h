@@ -216,11 +216,7 @@
         #define LV_DRAW_SW_CIRCLE_CACHE_SIZE 4
     #endif
 
-    #if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(ARDUINO_ESP32_S3)
-        #define  LV_USE_DRAW_SW_ASM     LV_DRAW_SW_ASM_ESP32_S3
-    #else
-        #define  LV_USE_DRAW_SW_ASM     LV_DRAW_SW_ASM_NONE
-    #endif
+    #define  LV_USE_DRAW_SW_ASM     LV_DRAW_SW_ASM_NONE
 
     #if LV_USE_DRAW_SW_ASM == LV_DRAW_SW_ASM_CUSTOM
         #define  LV_DRAW_SW_ASM_CUSTOM_INCLUDE ""

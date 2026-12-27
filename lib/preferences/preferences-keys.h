@@ -23,6 +23,7 @@
   X(KGPS_SPEED, "gpsBaud", SHORT)        \
   X(KGPS_RATE, "gpsRate", SHORT)         \
   X(KWEB_FILE, "webServer", BOOL)        \
+  X(KCFG_VER, "cfgVer", SHORT)           \
   X(KUSER, "-----", UNKNOWN)             \
   X(KDEF_ZOOM, "defZoom", UINT)          \
   X(KMAP_VECTOR, "vectMap", BOOL)        \
@@ -40,6 +41,7 @@
   X(KLAT_DFL, "defLAT", FLOAT)           \
   X(KLON_DFL, "defLON", FLOAT)           \
   X(KDEF_BRIGT, "defBright", UINT)       \
+  X(KSCR_TIMEOUT, "scrTimeout", UINT)    \
   X(KVMAX_BATT, "VmaxBatt", FLOAT)       \
   X(KVMIN_BATT, "VminBatt", FLOAT)       \
   X(KTEMP_OFFS, "tempOffs", INT)         \
@@ -48,6 +50,9 @@
   X(KKALM_FIL, "kalmanFil", BOOL)        \
   X(KKALM_Q, "kalmanQ", FLOAT)           \
   X(KKALM_R, "kalmanR", FLOAT)           \
+  X(KIMU_AXIS_X, "imuAxisX", INT)        \
+  X(KIMU_AXIS_Y, "imuAxisY", INT)        \
+  X(KIMU_AXIS_Z, "imuAxisZ", INT)        \
   X(KROUTE_SPEED, "routeSpeed", SHORT)   \
   X(KNMEA_DEBUG, "nmeaDbgTile", BOOL)    \
   X(KLOG_PROFILE, "logProfile", UINT)   \

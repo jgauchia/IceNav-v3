@@ -1,6 +1,6 @@
 ## ESP32S3 Makerfabs case
 
-It is a 3DPrint case for an ESP32S3 Makerfabs Parallel board. These files are a preview, please check the last version on the official repository of [Icenav project](https://github.com/jgauchia/IceNav-v3)
+This is a 3D printed case for an ESP32S3 Makerfabs Parallel board. These files are a preview; please check the latest version in the official repository of the [IceNav project](https://github.com/jgauchia/IceNav-v3)
 
 ## Components
 
@@ -9,4 +9,4 @@ It is a 3DPrint case for an ESP32S3 Makerfabs Parallel board. These files are a 
 
 ## Source code
 
-Thanks to [@jgauchia](https://github.com/jgauchia) for this awesome development. Instructions and all versions, please enter [here](https://github.com/jgauchia/IceNav-v3#readme)
+Thanks to [@jgauchia](https://github.com/jgauchia) for this awesome development. For instructions and all versions, please go [here](https://github.com/jgauchia/IceNav-v3#readme)
