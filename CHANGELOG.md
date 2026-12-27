@@ -38,6 +38,13 @@ routes and settings are kept.
   reading. A warning icon takes the place of the rose, and the big compass shows `---°` instead of a false heading. It goes back to
   normal by itself. Metal that only deflects the compass is not detected.
   ([#387](https://github.com/jgauchia/IceNav-v3/issues/387))
+- **End of navigation**: IceNav tells you when you arrive and closes the navigation by itself. You can also end it at any time from
+  the button on the map. ([#389](https://github.com/jgauchia/IceNav-v3/issues/389))
+- **Record while navigating**: the record button stays on the map and opens a menu to start or stop recording, or to end the
+  navigation. Recording goes on when you arrive. ([#423](https://github.com/jgauchia/IceNav-v3/issues/423))
+- **Destination kept**: the waypoint you are going to is still there after a restart or a power off, and its route is calculated
+  again as soon as there is a GPS fix. It is dropped if the SD card has no map for that place.
+  ([#389](https://github.com/jgauchia/IceNav-v3/issues/389))
 
 ### Changed
 
@@ -53,6 +60,9 @@ routes and settings are kept.
 - **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.
 - The version is a single number: `rev.` is gone, and firmware built from `devel` ends in `-devel`.
+- Loading a waypoint or a track while navigating asks first.
+- The guidance screen and the turn box on the map show the distance in kilometres from 1000 m on.
+- The first row of the waypoint and track lists, the one that goes back, stays in place when you scroll.
 
 ### Fixed
 
@@ -84,6 +94,7 @@ routes and settings are kept.
 - **Route memory**: a route only takes the PSRAM that is free, so longer ones fit on boards with 8 MB.
 - Routes no longer start or end on a stretch of street that is not connected to the rest.
 - **Climb profile**: the data of the previous track is cleared when the route changes.
+- **Guidance panel**: editing another waypoint, or opening the list and going back, no longer changes or hides it while navigating.
 - **Track data** is protected while the screen, the navigation and the map use it at the same time.
 - **Web file server, uploads**: the device no longer freezes when a file cannot be saved or the WiFi drops, and no file of a
   large upload is lost, nor of a folder with more than 100 files. The 512 MB limit is gone. If an upload fails or is cancelled,

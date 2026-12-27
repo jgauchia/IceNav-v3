@@ -119,6 +119,26 @@ const uint8_t* Maps::VectorSource::readTile(uint32_t tileX, uint32_t tileY, uint
 }
 
 /**
+ * @brief Looks a tile up in the custom vector map pack of its zoom.
+ *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ * @return Unknown when the pack does not open or cannot be read.
+ */
+MapCoverage Maps::VectorSource::tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    takeVectorReadAhead();
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    if (!VectMapReader::openPack(zoom))
+        return MapCoverage::Unknown;
+    if (VectMapReader::findTileInPack(tileX, tileY, offset, size))
+        return MapCoverage::Covered;
+    return VectMapReader::isTileMissing() ? MapCoverage::Missing : MapCoverage::Unknown;
+}
+
+/**
  * @brief Lets the cache evict the tiles of the pass once their pin runs out.
  */
 void Maps::VectorSource::endPass()

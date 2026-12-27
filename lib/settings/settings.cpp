@@ -343,3 +343,45 @@ void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY)
     cfg.saveInt(widgetX, posX);
     cfg.saveInt(widgetY, posY);
 }
+
+/**
+ * @brief Save the waypoint being followed, so that it survives a restart or a power off.
+ *
+ * @param lat  Latitude of the waypoint in degrees.
+ * @param lon  Longitude of the waypoint in degrees.
+ * @param name Name of the waypoint.
+ */
+void saveDestination(float lat, float lon, const char *name)
+{
+    cfg.saveFloat(PKEYS::KDEST_LAT, lat);
+    cfg.saveFloat(PKEYS::KDEST_LON, lon);
+    cfg.saveString(PKEYS::KDEST_NAME, name);
+    cfg.saveBool(PKEYS::KDEST_SET, true);
+}
+
+/**
+ * @brief Read the saved destination.
+ *
+ * @param lat  Output: latitude in degrees.
+ * @param lon  Output: longitude in degrees.
+ * @param name Output: name of the waypoint.
+ * @return True when there is one.
+ */
+bool loadDestination(float &lat, float &lon, String &name)
+{
+    if (!cfg.getBool(PKEYS::KDEST_SET, false))
+        return false;
+    lat = cfg.getFloat(PKEYS::KDEST_LAT, 0.0f);
+    lon = cfg.getFloat(PKEYS::KDEST_LON, 0.0f);
+    name = cfg.getString(PKEYS::KDEST_NAME, "");
+    return true;
+}
+
+/**
+ * @brief Forget the saved destination. Without one, nothing is written.
+ */
+void clearDestination()
+{
+    if (cfg.getBool(PKEYS::KDEST_SET, false))
+        cfg.saveBool(PKEYS::KDEST_SET, false);
+}

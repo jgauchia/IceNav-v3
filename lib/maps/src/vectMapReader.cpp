@@ -17,6 +17,7 @@ static const char* TAG = "VECTMAPREADER";
 
 PackSlots<VectMapReader::Pack, VECTOR_PACK_SLOTS> VectMapReader::packs;
 bool VectMapReader::oldFormat = false;
+bool VectMapReader::tileMissing = false;
 
 // RAM index cache: keeps sparse-index lookups (bitmap block + rank + entry)
 // off the SD card across viewport rows. Falls back to plain per-read lookups
@@ -257,16 +258,15 @@ bool VectMapReader::parsePackHeader(uint8_t zoom)
 bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& offset, uint32_t& size)
 {
     const Pack& pack = *packs.active;
+    tileMissing = false;
     if (!pack.file || pack.tilesWide == 0 || pack.tilesHigh == 0 || pack.bitmapBytes == 0)
-        return false;
-
-    if (tileX < pack.minX || tileY < pack.minY)
         return false;
 
     uint32_t xOff = tileX - pack.minX;
     uint32_t yOff = tileY - pack.minY;
 
-    if (xOff >= pack.tilesWide || yOff >= pack.tilesHigh)
+    tileMissing = tileX < pack.minX || tileY < pack.minY || xOff >= pack.tilesWide || yOff >= pack.tilesHigh;
+    if (tileMissing)
         return false;
 
     uint32_t flat      = yOff * pack.tilesWide + xOff;
@@ -312,7 +312,8 @@ bool VectMapReader::findTileInPack(uint32_t tileX, uint32_t tileY, uint32_t& off
             idxBlkTag[blkSlot] = blockIdx;
     }
 
-    if (!(block[bitByte - blockStart] & (uint8_t)(1u << (flat & 7))))
+    tileMissing = !(block[bitByte - blockStart] & (uint8_t)(1u << (flat & 7)));
+    if (tileMissing)
         return false;
 
     uint32_t rank = 0;

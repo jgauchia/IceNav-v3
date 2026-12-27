@@ -39,6 +39,14 @@ enum class VectorGeomType : uint8_t
     Text = 4
 };
 
+/** @brief Whether the map on the SD card covers a position. */
+enum class MapCoverage : uint8_t
+{
+    Unknown,
+    Missing,
+    Covered
+};
+
 /**
  * @class Maps
  * @brief Class for handling map rendering and display
@@ -198,6 +206,8 @@ public:
     void composeMap();
     bool displayMap();
     void setWaypoint(float wptLat, float wptLon);
+    void clearWaypoint();
+    MapCoverage coverageAt(float lat, float lon);
     /** @brief Whether a destination waypoint is set. */
     bool getHasWaypoint() const { return hasWaypoint; }
     void updateMap();

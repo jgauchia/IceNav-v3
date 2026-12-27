@@ -12,6 +12,7 @@
 #include "esp_log.h"
 
 extern lv_obj_t *turnDistLabel; 
+extern lv_obj_t *turnUnitLabel;
 void setTurnIcon(const void *src);
 
 LV_IMG_DECLARE(straight);
@@ -21,6 +22,11 @@ LV_IMG_DECLARE(tleft);
 LV_IMG_DECLARE(tright);
 LV_IMG_DECLARE(finish);
 LV_IMG_DECLARE(outtrack);
+
+static constexpr float ARRIVAL_AWAY_M       = 60.0f; /**< Distance from the end that counts as having been away */
+static constexpr float ARRIVAL_STEP_M       = 10.0f; /**< Shortest move added to the travelled distance, above the GPS noise */
+static constexpr float ARRIVAL_DONE_RATIO   = 0.8f;  /**< Part of the track that proves it is done, whatever the track index says */
+static constexpr float ARRIVAL_CIRCLE_RATIO = 0.4f;  /**< Part of a circular track needed to trust the track index */
 
 // UI Throttling state
 static const void* lastIconShown = nullptr;
@@ -33,6 +39,24 @@ void resetNavigationUI()
 {
     lastIconShown = nullptr;
     lastDistShown = -1;
+}
+
+/**
+ * @brief Shows a distance in the turn box, in steps of 5 m, only when it changes.
+ *
+ * @param meters Distance in metres.
+ */
+static void showTurnDistance(int meters)
+{
+    const int roundedDist = (meters / 5) * 5;
+    if (roundedDist == lastDistShown)
+        return;
+
+    char distText[12];
+    const char *distUnit = formatDistance(roundedDist, distText, sizeof(distText));
+    lv_label_set_text(turnDistLabel, distText);
+    lv_label_set_text_static(turnUnitLabel, distUnit);
+    lastDistShown = roundedDist;
 }
 
 /**
@@ -364,12 +388,7 @@ void updateNavigation(
             setTurnIcon(&straight);
             lastIconShown = &straight;
         }
-        int roundedDist = ((int)distToEnd / 5) * 5;
-        if (roundedDist != lastDistShown)
-        {
-            lv_label_set_text_fmt(turnDistLabel, "%4d", roundedDist);
-            lastDistShown = roundedDist;
-        }
+        showTurnDistance((int)distToEnd);
     };
 
     // No more turns remaining
@@ -419,13 +438,90 @@ void updateNavigation(
         lastIconShown = currentIcon;
     }
 
-    // Update distance label only if rounded value changes
-    int roundedDist = ((int)distanceToNextEvent / 5) * 5;
-    if (roundedDist != lastDistShown)
-    {
-        lv_label_set_text_fmt(turnDistLabel, "%4d", roundedDist);
-        lastDistShown = roundedDist;
-    }
+    showTurnDistance((int)distanceToNextEvent);
 
     state.lastTrackIdx = closestIdx;
+}
+
+/**
+ * @brief Tells whether the end of a GPX track has been reached.
+ *
+ * @details On a circular track the start is also the end, and on an out-and-back one the closest point goes
+ *          backwards on the way home, so the distance covered on the track decides as well.
+ *
+ * @param userLat  Current latitude (degrees).
+ * @param userLon  Current longitude (degrees).
+ * @param track    Followed track, with the approach route in front.
+ * @param gpxStart Index of the first GPX point of the track.
+ * @param state    Navigation state, already updated for this position.
+ * @param arrival  Progress along the track.
+ * @return True at the end of the track.
+ */
+bool isTrackArrival(float userLat, float userLon, const TrackVector& track, int gpxStart, const NavState& state, ArrivalState& arrival)
+{
+    if (track.empty() || gpxStart >= (int)track.size() || state.lastTrackIdx >= (int)track.size())
+        return false;
+
+    const wayPoint& end      = track.back();
+    const float distToEnd    = calcDist(userLat, userLon, end.lat, end.lon);
+    const float leftByIndex  = end.accumDist - track[state.lastTrackIdx].accumDist;
+
+    if (distToEnd > ARRIVAL_AWAY_M)
+        arrival.wentAway = true;
+
+    if (!arrival.started && !state.isOffTrack && state.lastTrackIdx >= gpxStart)
+    {
+        arrival.started   = true;
+        arrival.circular  = calcDist(track[gpxStart].lat, track[gpxStart].lon, end.lat, end.lon) <= ARRIVAL_AWAY_M;
+        arrival.remaining = arrival.circular ? end.accumDist - track[gpxStart].accumDist : leftByIndex;
+        arrival.refLat    = userLat;
+        arrival.refLon    = userLon;
+    }
+
+    if (!arrival.started)
+        return false;
+
+    const float moved = calcDist(arrival.refLat, arrival.refLon, userLat, userLon);
+    if (moved >= ARRIVAL_STEP_M)
+    {
+        if (!state.isOffTrack)
+            arrival.travelled += moved;
+        arrival.refLat = userLat;
+        arrival.refLon = userLon;
+    }
+
+    if (!arrival.wentAway || state.isOffTrack || distToEnd > ARRIVAL_DIST_M)
+        return false;
+    if (arrival.travelled >= arrival.remaining * ARRIVAL_DONE_RATIO)
+        return true;
+    return leftByIndex <= ARRIVAL_AWAY_M &&
+           (!arrival.circular || arrival.travelled >= arrival.remaining * ARRIVAL_CIRCLE_RATIO);
+}
+
+/**
+ * @brief Tells whether the route calculated to a waypoint has been completed.
+ *
+ * @details A route ends at the nearest street, which can be far from the waypoint. It has to be travelled: a waypoint
+ *          loaded where its route already ends keeps the guidance for the stretch without streets.
+ *
+ * @param userLat Current latitude (degrees).
+ * @param userLon Current longitude (degrees).
+ * @param track   Followed route.
+ * @param state   Navigation state, already updated for this position.
+ * @param arrival Progress along the route.
+ * @return True at the end of the route.
+ */
+bool isRouteArrival(float userLat, float userLon, const TrackVector& track, const NavState& state, ArrivalState& arrival)
+{
+    if (track.empty() || state.lastTrackIdx >= (int)track.size())
+        return false;
+
+    const wayPoint& end   = track.back();
+    const float distToEnd = calcDist(userLat, userLon, end.lat, end.lon);
+
+    if (distToEnd > ARRIVAL_AWAY_M)
+        arrival.wentAway = true;
+
+    return arrival.wentAway && !state.isOffTrack && distToEnd <= ARRIVAL_DIST_M &&
+           end.accumDist - track[state.lastTrackIdx].accumDist <= ARRIVAL_AWAY_M;
 }

@@ -40,6 +40,7 @@ lv_obj_t *scaleWidget;
 lv_obj_t *scaleLabel;
 lv_obj_t *turnByTurn;
 lv_obj_t *turnDistLabel;
+lv_obj_t *turnUnitLabel;
 lv_obj_t *turnImg;
 lv_obj_t *climbOverlay;
 lv_obj_t *climbDistLabel;
@@ -768,10 +769,10 @@ void turnByTurnWidget(lv_obj_t *screen)
 
     turnDistLabel = lv_label_create(turnByTurn);
     lv_obj_set_style_text_font(turnDistLabel, widgetFont, 0);
-    lv_label_set_text_fmt(turnDistLabel, "%4d", 0);
-    lv_obj_t *obj = lv_label_create(turnByTurn);
-    lv_obj_set_style_text_font(obj, widgetFont, 0);
-    lv_label_set_text_static(obj, "m.");
+    lv_label_set_text_static(turnDistLabel, "0");
+    turnUnitLabel = lv_label_create(turnByTurn);
+    lv_obj_set_style_text_font(turnUnitLabel, widgetFont, 0);
+    lv_label_set_text_static(turnUnitLabel, "m");
     lv_obj_add_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
 }
 

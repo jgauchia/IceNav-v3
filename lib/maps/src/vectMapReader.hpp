@@ -65,6 +65,9 @@ public:
     /** @brief Whether the last pack parsed was rejected for its old index layout. */
     static inline bool isOldFormat() { return oldFormat; }
 
+    /** @brief Whether the last tile looked up is not in the pack, instead of not being readable. */
+    static inline bool isTileMissing() { return tileMissing; }
+
     /** @brief File of the active pack, null when none is open. */
     static inline FILE* file() { return packs.active->file; }
 
@@ -88,6 +91,7 @@ private:
 
     static PackSlots<Pack, VECTOR_PACK_SLOTS> packs;
     static bool oldFormat;
+    static bool tileMissing;
 
     static bool parsePackHeader(uint8_t zoom);
 };

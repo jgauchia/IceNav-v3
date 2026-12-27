@@ -2468,6 +2468,42 @@ void Maps::setWaypoint(float wptLat, float wptLon)
 }
 
 /**
+ * @brief Removes the destination waypoint from the map.
+ */
+void Maps::clearWaypoint()
+{
+    hasWaypoint = false;
+}
+
+/**
+ * @brief Tells whether the map on the SD card covers a position.
+ *
+ * @details Looks at the tile of the current zoom and, when it is missing, at the one of the zoom before: a place with
+ *          nothing to draw can lack its own tile.
+ *
+ * @param lat Latitude in degrees.
+ * @param lon Longitude in degrees.
+ * @return Unknown without a map of the active type, or when it cannot be read.
+ */
+MapCoverage Maps::coverageAt(float lat, float lon)
+{
+    if (!isMapKindAvailable(activeMapKind()))
+        return MapCoverage::Unknown;
+
+    const uint8_t startZoom = zoom;
+    const uint8_t outerZoom = stepMapZoom(startZoom, false);
+    xSemaphoreTakeRecursive(mapMutex, portMAX_DELAY);
+    MapCoverage coverage = source->tileCoverage(lon2tilex(lon, startZoom), lat2tiley(lat, startZoom), startZoom);
+    if (coverage == MapCoverage::Missing && outerZoom != startZoom)
+    {
+        coverage = source->tileCoverage(lon2tilex(lon, outerZoom), lat2tiley(lat, outerZoom), outerZoom);
+        source->openZoom(startZoom, false);
+    }
+    xSemaphoreGiveRecursive(mapMutex);
+    return coverage;
+}
+
+/**
  * @brief Returns true when there is an active navigation target (track or waypoint).
  *
  * @return True when a track is loaded or a waypoint is set.

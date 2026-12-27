@@ -101,3 +101,6 @@ uint8_t stepMapZoom(uint8_t level, bool up);
 void saveGPSBaud(uint16_t gpsBaud);
 void saveGPSUpdateRate(uint16_t gpsUpdateRate);
 void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY);
+void saveDestination(float lat, float lon, const char *name);
+bool loadDestination(float &lat, float &lon, String &name);
+void clearDestination();

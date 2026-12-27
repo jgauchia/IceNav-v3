@@ -101,6 +101,7 @@ class Gps
             float    longitude;   /**< Longitude in decimal degrees. */
             uint16_t heading;     /**< Heading in degrees. */
             uint16_t speed;       /**< Speed in km/h. */
+            bool     fixed;       /**< The position comes from a GPS fix, not from the default coordinates. */
         };
 
         void publishSnapshot();
@@ -120,6 +121,7 @@ class Gps
         {
             uint8_t satellites;   /**< Number of satellites used for fix. */
             uint8_t fixMode;      /**< GPS fix mode. */
+            bool fixed;           /**< The last position came from a GPS fix, neither estimated nor the default one. */
             int16_t altitude;     /**< Altitude in meters. */
             uint16_t speed;       /**< Speed in km/h or knots. */
             float latitude;       /**< Latitude in decimal degrees. */
@@ -151,7 +153,7 @@ class Gps
         } satTracker[MAX_SATELLITES];
 
     private:
-        GpsSnapshot snapshot = {};                              /**< Atomically published copy of {lat,lon,heading,speed} */
+        GpsSnapshot snapshot = {};                              /**< Atomically published copy of {lat,lon,heading,speed,fixed} */
         portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED; /**< Spinlock guarding the snapshot, safe across cores */
         void openPort(unsigned long baud);
         bool receivesNmea(uint16_t timeoutMs);

@@ -13,9 +13,13 @@
 #include "gps.hpp"
 #include "gpsMath.hpp"
 #include "display.hpp"
+#include "navDialogs.hpp"
 #include <new>
+#include <string>
 
 static const char *TAG = "GPXSCREEN";
+static constexpr uint32_t ROUTE_PENDING_CHECK_MS = 500; /**< Period of the check that starts the route after a restart (ms) */
+static constexpr int LIST_ROW_PAD = 15; /**< Space above and below the text of each row of the list (px) */
 
 extern Maps mapView;
 extern Gps gps;
@@ -28,6 +32,86 @@ bool isTrackLoaded = false;
 
 lv_obj_t *listGPXScreen;                /**< Add Waypoint screen */
 static bool longPressHandled = false;   /**< Guard to prevent repeated long-press action per gesture */
+static lv_obj_t *listHeader;            /**< First row of the list, which stays in place when it scrolls */
+static std::string pendingName;         /**< Entry waiting for the user to accept replacing the navigation */
+
+/**
+ * @brief Sets the waypoint to follow: its mark on the map, the guidance panel and the navigation state.
+ *
+ * @param lat  Latitude in degrees.
+ * @param lon  Longitude in degrees.
+ * @param name Name of the waypoint.
+ */
+static void setDestination(float lat, float lon, const char *name)
+{
+    LV_IMG_DECLARE(navup);
+    lv_image_set_src(arrowNav, &navup);
+
+    lv_obj_remove_flag(navTile, LV_OBJ_FLAG_HIDDEN);
+    if (mapView.has3D())
+        lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
+
+    lv_label_set_text_fmt(latNav, "%s", latFormatString(lat));
+    lv_label_set_text_fmt(lonNav, "%s", lonFormatString(lon));
+    lv_label_set_text_fmt(nameNav, "%s", name);
+
+    mapView.setWaypoint(lat, lon);
+    mapView.updateMap();
+
+    navCtx.routeDstLat = lat;
+    navCtx.routeDstLon = lon;
+    snprintf(navCtx.destName, sizeof(navCtx.destName), "%s", name);
+    navCtx.trkNavActive.store(false);
+    navCtx.wptNavActive.store(true);
+}
+
+/**
+ * @brief Asks for the route to the restored destination, once, when there is a position to start from.
+ *
+ * @details Without a GPS fix the position is the default one, so it waits for it. The simulation starts from the default
+ *          position. It gives up when the navigation ends, or when there is already a route or a track.
+ *
+ * @param timer LVGL timer handle.
+ */
+static void routeToDestinationCb(lv_timer_t *timer)
+{
+    const bool pending = navCtx.wptNavActive.load() && !isTrackLoaded;
+    if (pending && (!isMainScreen || !(navSet.simNavigation || gps.getSnapshot().fixed)))
+        return;
+
+    lv_timer_delete(timer);
+    if (pending)
+    {
+        lv_subject_set_int(&subject_rerouting, 1);
+        navCtx.rerouteRequested.store(true);
+    }
+}
+
+/**
+ * @brief Goes back to the destination saved before the restart and leaves its route pending.
+ *
+ * @details Without an SD card, or with a map that cannot be read, it stays saved and is not shown. It is only forgotten
+ *          when the map has been read and does not cover it. Runs before the GUI task starts.
+ */
+void restoreDestination()
+{
+    float lat = 0.0f;
+    float lon = 0.0f;
+    String name;
+    if (!storage.getSdLoaded() || !loadDestination(lat, lon, name))
+        return;
+
+    const MapCoverage coverage = mapView.coverageAt(lat, lon);
+    if (coverage == MapCoverage::Covered)
+    {
+        setDestination(lat, lon, name.c_str());
+        lv_timer_create(routeToDestinationCb, ROUTE_PENDING_CHECK_MS, NULL);
+    }
+    else if (coverage == MapCoverage::Missing)
+        clearDestination();
+}
 
 /**
  * @brief Loads a GPX waypoint or track from the selected file.
@@ -42,8 +126,6 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
     {
         releaseWaypoint(loadWpt);
         loadWpt = gpx.getWaypointInfo(gpxName);
-        LV_IMG_DECLARE(navup);
-        lv_image_set_src(arrowNav, &navup);
 
         if (loadWpt.lat != 0 && loadWpt.lon != 0)
         {
@@ -58,23 +140,8 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
             resetNavigationUI();
             xSemaphoreGive(navCtx.routeMutex);
 
-            lv_obj_remove_flag(navTile, LV_OBJ_FLAG_HIDDEN);
-            if (mapView.has3D())
-                lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
-            else
-                lv_obj_add_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
-
-            lv_label_set_text_fmt(latNav, "%s", latFormatString(loadWpt.lat));
-            lv_label_set_text_fmt(lonNav, "%s", lonFormatString(loadWpt.lon));
-            lv_label_set_text_fmt(nameNav, "%s", loadWpt.name);
-
-            mapView.setWaypoint(loadWpt.lat, loadWpt.lon);
-            mapView.updateMap();
-
-            navCtx.routeDstLat = loadWpt.lat;
-            navCtx.routeDstLon = loadWpt.lon;
-            navCtx.trkNavActive.store(false);
-            navCtx.wptNavActive.store(true);
+            setDestination(loadWpt.lat, loadWpt.lon, loadWpt.name);
+            saveDestination(loadWpt.lat, loadWpt.lon, loadWpt.name);
             lv_subject_set_int(&subject_rerouting, 1);
             navCtx.rerouteRequested.store(true);
 
@@ -156,6 +223,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
 
             navCtx.trackGpxStart = (int)gpxStartIdx;
             navCtx.trkNavActive.store(true);
+            snprintf(navCtx.destName, sizeof(navCtx.destName), "%s", gpxName);
 
             if (mapSet.showClimb)
             {
@@ -177,14 +245,26 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
         xSemaphoreGive(navCtx.routeMutex);
         if (mapHeld)
             mapView.reclaimRouteMemory();
-        if (isTrackLoaded && mapView.has3D())
-            lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
+        if (isTrackLoaded)
+        {
+            if (mapView.has3D())
+                lv_obj_remove_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
+        }
         mapView.updateMap();
         lv_obj_send_event(mapTile, LV_EVENT_REFRESH, NULL);
     }
     closeMsg();
     loadMainScreen();
+}
+
+/**
+ * @brief Loads the entry chosen before the question, once the previous navigation has ended.
+ */
+static void loadPendingGpx()
+{
+    GPXParser gpx(gpxFileFolder);
+    handleGpxLoad(gpx, pendingName.c_str());
 }
 
 /**
@@ -279,20 +359,42 @@ void gpxListEvent(lv_event_t *event)
             {
                 switch (gpxAction)
                 {
-                    case GPX_LOAD:   handleGpxLoad(gpx, gpxName);   break;
+                    case GPX_LOAD:
+                        if (isNavigating())
+                        {
+                            pendingName = gpxName;
+                            askReplaceNavigation(gpxName, loadPendingGpx);
+                        }
+                        else
+                            handleGpxLoad(gpx, gpxName);
+                        break;
                     case GPX_EDIT:   handleGpxEdit(gpx, gpxName);   break;
                     case GPX_DEL:    handleGpxDelete(gpx, gpxName); break;
                     default:         break;
                 }
             }
         }
-        else if (row == 0)
-        {
-            lv_obj_add_flag(navTile, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(btnToggle3D, LV_OBJ_FLAG_HIDDEN);
-            loadMainScreen();
-        }
     }
+}
+
+/**
+ * @brief Goes back to the map with a long press on the first row of the list.
+ *
+ * @param event LVGL event (LV_EVENT_LONG_PRESSED).
+ */
+static void listHeaderEvent(lv_event_t *event)
+{
+    loadMainScreen();
+}
+
+/**
+ * @brief Sets the title of the list, in its first row.
+ *
+ * @param title Title with its icon.
+ */
+void setGpxListTitle(const char *title)
+{
+    lv_label_set_text(listHeader, title);
 }
 
 /**
@@ -300,6 +402,7 @@ void gpxListEvent(lv_event_t *event)
  *
  * @details Initializes the GPX Waypoint List screen with a two-column table,
  * 			sets up column widths, headers, styles, and attaches the event callback for handling user actions.
+ * 			A label that does not scroll covers the first row, so that going back is always at hand.
  */
 void createGpxListScreen()
 {
@@ -308,16 +411,27 @@ void createGpxListScreen()
     lv_table_set_column_width(listGPXScreen,1,400);
     lv_obj_set_size(listGPXScreen, TFT_WIDTH, TFT_HEIGHT);
     lv_obj_set_style_text_font(listGPXScreen, fontMedium, 0);
-    lv_table_set_cell_value(listGPXScreen, 0, 0, LV_SYMBOL_LEFT " Waypoints");
-    lv_table_set_cell_value(listGPXScreen, 0, 1, LV_SYMBOL_FILE " File");
+    lv_table_set_row_count(listGPXScreen, 1);
     lv_table_set_column_width(listGPXScreen, 0, TFT_WIDTH);
     lv_obj_add_event_cb(listGPXScreen, gpxListEvent, LV_EVENT_ALL, NULL);
-    lv_obj_set_style_pad_ver(listGPXScreen, 15, LV_PART_ITEMS);
+    lv_obj_set_style_pad_ver(listGPXScreen, LIST_ROW_PAD, LV_PART_ITEMS);
     lv_obj_set_style_border_width(listGPXScreen, 1, LV_PART_ITEMS);
     lv_obj_set_style_border_color(listGPXScreen, lv_color_hex(0x303030), LV_PART_ITEMS);
     lv_obj_set_style_border_side(listGPXScreen, LV_BORDER_SIDE_BOTTOM, LV_PART_ITEMS | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(listGPXScreen, lv_color_hex(0x303030), LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(listGPXScreen, LV_OPA_100, LV_PART_ITEMS | LV_STATE_PRESSED);
+
+    listHeader = lv_label_create(listGPXScreen);
+    lv_obj_add_flag(listHeader, LV_OBJ_FLAG_FLOATING);
+    lv_obj_add_flag(listHeader, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(listHeader, TFT_WIDTH, lv_font_get_line_height(fontMedium) + 2 * LIST_ROW_PAD);
+    lv_obj_set_style_pad_ver(listHeader, LIST_ROW_PAD, 0);
+    lv_obj_set_style_bg_opa(listHeader, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(listHeader, lv_color_hex(0x303030), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(listHeader, 1, 0);
+    lv_obj_set_style_border_color(listHeader, lv_color_hex(0x303030), 0);
+    lv_obj_set_style_border_side(listHeader, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_add_event_cb(listHeader, listHeaderEvent, LV_EVENT_LONG_PRESSED, NULL);
 }
 
 /**
@@ -328,8 +442,8 @@ void createGpxListScreen()
 void updateGpxListScreen()
 {
     longPressHandled = false;
-    lv_obj_clean(listGPXScreen);
     lv_table_set_row_count(listGPXScreen, 1);
+    lv_obj_scroll_to(listGPXScreen, 0, 0, LV_ANIM_OFF);
     isMainScreen = false;
     showMsg(LV_SYMBOL_DOWNLOAD," Getting files...");
     if (isWaypointOpt)
