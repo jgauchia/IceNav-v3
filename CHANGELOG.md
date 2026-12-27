@@ -34,6 +34,10 @@ routes and settings are kept.
   drifts when you tilt the device. Nothing changes until you set one.
   ([#381](https://github.com/jgauchia/IceNav-v3/issues/381),
   [details](https://github.com/jgauchia/IceNav-v3/blob/devel/docs/cli.md#klist))
+- **Compass warning**: when the compass is saturated, for example by a magnet, or does not answer, the map no longer turns with that
+  reading. A warning icon takes the place of the rose, and the big compass shows `---°` instead of a false heading. It goes back to
+  normal by itself. Metal that only deflects the compass is not detected.
+  ([#387](https://github.com/jgauchia/IceNav-v3/issues/387))
 
 ### Changed
 
@@ -96,6 +100,7 @@ routes and settings are kept.
 - **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. If
   the compass does not answer, it says `NO DATA` and keeps the previous calibration. Calibrate again if your heading was off.
 - **Compass heading** is much steadier at rest: isolated wrong readings are filtered out.
+- **Compass heading** is no longer mirrored when the accelerometer does not answer.
 - **MPU9250**: the firmware can now be built with this sensor as the compass. It has not been tested on a real one.
 - **Touch**: on boards with the FT5x06 controller, such as the IceNav board, a failed read is no longer taken as a touch. On the
   LILYGO T4-S3, using three or more fingers no longer writes out of bounds in memory.

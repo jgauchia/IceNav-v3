@@ -8,6 +8,7 @@
 
 #include "sensorScr.hpp"
 #include "globalGuiDef.h"
+#include "../../sensors/src/sensors.hpp"
 #include <cmath>
 
 lv_obj_t *sensorScreen = NULL;
@@ -226,9 +227,13 @@ static void sensorUpdateCb(lv_timer_t *timer)
     #ifdef ENABLE_COMPASS
     {
         static char hBuf[8];
-        snprintf(hBuf, sizeof(hBuf), "%d°", snap.heading);
+        const bool valid = sensors().headingValid();
+        if (valid)
+            snprintf(hBuf, sizeof(hBuf), "%d°", snap.heading);
+        else
+            snprintf(hBuf, sizeof(hBuf), "---°");
         lv_label_set_text(lblHeading, hBuf);
-        lv_bar_set_value(barHeading, snap.heading, LV_ANIM_OFF);
+        lv_bar_set_value(barHeading, valid ? snap.heading : 0, LV_ANIM_OFF);
     }
     #endif
 

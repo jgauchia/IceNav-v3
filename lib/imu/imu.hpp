@@ -26,7 +26,7 @@ class MPU6050_Driver : public I2CDriverBase
         float gyroScale;
 
     public:
-        void getAccel(float &x, float &y, float &z);
+        bool getAccel(float &x, float &y, float &z);
         MPU6050_Driver();
         bool begin(uint8_t addr = MPU6050_ADDRESS);
         #ifdef TOUCH_CAPACITIVE
