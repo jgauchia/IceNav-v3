@@ -797,9 +797,9 @@ int Compass::getHeading()
         IMU.readAccel(ax, ay, az);
     #endif
 
-    ax = ax * IMU_ACCEL_X_SIGN;
-    ay = ay * IMU_ACCEL_Y_SIGN;
-    az = az * IMU_ACCEL_Z_SIGN;
+    ax = ax * imuSigns[0];
+    ay = ay * imuSigns[1];
+    az = az * imuSigns[2];
 
     float pitch = atan2f(ay, sqrtf(ax * ax + az * az));
     float roll  = atan2f(ax, az);
@@ -969,6 +969,24 @@ void Compass::setKalmanFilterConst(float processNoise, float measureNoise)
 {
     kalmanFilter.setConstants(processNoise, measureNoise);
 }
+
+#ifdef ENABLE_IMU
+/**
+ * @brief Sets the sign of each accelerometer axis for the tilt compensation.
+ *
+ * @details A value that is not valid is replaced by the one of the board. Z cannot be 0: there is no heading without it.
+ *
+ * @param signX Sign of the X axis: -1, 1, or 0 to ignore its tilt.
+ * @param signY Sign of the Y axis: -1, 1, or 0 to ignore its tilt.
+ * @param signZ Sign of the Z axis: -1 or 1.
+ */
+void Compass::setImuAxisSigns(int signX, int signY, int signZ)
+{
+    imuSigns[0] = (signX >= -1 && signX <= 1) ? signX : IMU_ACCEL_X_SIGN;
+    imuSigns[1] = (signY >= -1 && signY <= 1) ? signY : IMU_ACCEL_Y_SIGN;
+    imuSigns[2] = (signZ == -1 || signZ == 1) ? signZ : IMU_ACCEL_Z_SIGN;
+}
+#endif
 
 /**
  * @brief Wraps an angle to the range [-pi, pi].

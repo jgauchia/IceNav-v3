@@ -50,6 +50,9 @@
   X(KKALM_FIL, "kalmanFil", BOOL)        \
   X(KKALM_Q, "kalmanQ", FLOAT)           \
   X(KKALM_R, "kalmanR", FLOAT)           \
+  X(KIMU_AXIS_X, "imuAxisX", INT)        \
+  X(KIMU_AXIS_Y, "imuAxisY", INT)        \
+  X(KIMU_AXIS_Z, "imuAxisZ", INT)        \
   X(KROUTE_SPEED, "routeSpeed", SHORT)   \
   X(KNMEA_DEBUG, "nmeaDbgTile", BOOL)    \
   X(KLOG_PROFILE, "logProfile", UINT)   \

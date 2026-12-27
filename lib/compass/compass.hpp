@@ -312,6 +312,17 @@ class Compass
         void setOffsets(float offsetX, float offsetY);
         void enableKalmanFilter(bool enabled);
         void setKalmanFilterConst(float processNoise, float measureNoise);
+        #ifdef ENABLE_IMU
+            void setImuAxisSigns(int signX, int signY, int signZ);
+
+            /**
+             * @brief Sign in use for an accelerometer axis.
+             *
+             * @param axis 0 = X, 1 = Y, 2 = Z.
+             * @return -1, 0 or 1.
+             */
+            int8_t getImuAxisSign(uint8_t axis) const { return imuSigns[axis]; }
+        #endif
 
     private:
         #ifdef COMPASS_AUTO
@@ -328,6 +339,9 @@ class Compass
         MedianFilter filterZ;         /**< Spike filter for Z axis. */
         bool kalmanFilterEnabled;     /**< True if the Kalman filter is enabled for heading smoothing. */
         KalmanFilter kalmanFilter;    /**< Kalman filter instance used for heading estimation. */
+        #ifdef ENABLE_IMU
+            int8_t imuSigns[3] = {IMU_ACCEL_X_SIGN, IMU_ACCEL_Y_SIGN, IMU_ACCEL_Z_SIGN}; /**< Sign of each accelerometer axis. */
+        #endif
         float wrapToPi(float angle);
         float unwrapFromPi(float angle, float previousAngle);
 };
