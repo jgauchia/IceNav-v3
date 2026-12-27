@@ -33,6 +33,7 @@ extern lv_obj_t *scaleWidget;      /**< Scale widget object */
 extern lv_obj_t *scaleLabel;       /**< Scale label */
 extern lv_obj_t *turnByTurn;       /**< Turn-by-Turn navigation widget*/
 extern lv_obj_t *turnDistLabel;    /**< Label object showing turn distance */
+extern lv_obj_t *turnUnitLabel;    /**< Label object showing the unit of the turn distance */
 extern lv_obj_t *turnImg;          /**< Image object for turn indication */
 extern lv_obj_t *climbOverlay;  /**< climb overlay widget */
 extern lv_obj_t *climbDistLabel;   /**< Remaining climb distance label */

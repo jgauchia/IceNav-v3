@@ -24,6 +24,10 @@
   X(KGPS_RATE, "gpsRate", SHORT)         \
   X(KWEB_FILE, "webServer", BOOL)        \
   X(KCFG_VER, "cfgVer", SHORT)           \
+  X(KDEST_SET, "destSet", BOOL)          \
+  X(KDEST_LAT, "destLat", FLOAT)         \
+  X(KDEST_LON, "destLon", FLOAT)         \
+  X(KDEST_NAME, "destName", STRING)      \
   X(KUSER, "-----", UNKNOWN)             \
   X(KDEF_ZOOM, "defZoom", UINT)          \
   X(KMAP_VECTOR, "vectMap", BOOL)        \

@@ -535,6 +535,7 @@ const PmtilesReader::Entry* PmtilesReader::lastAtOrBefore(const std::vector<Entr
  */
 bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint64_t& offset, uint32_t& length)
 {
+    failure = Failure::Other;
     if (!isOpen())
     {
         errorText = "archive not open";
@@ -546,6 +547,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
     if (!entry)
     {
         errorText = "tile not in archive";
+        failure = Failure::TileMissing;
         return false;
     }
 
@@ -562,6 +564,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
         if (!entry || entry->runLength == 0)
         {
             errorText = "tile not in archive";
+            failure = Failure::TileMissing;
             return false;
         }
     }
@@ -569,6 +572,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
     if (tileId >= entry->tileId + entry->runLength)
     {
         errorText = "tile not in archive";
+        failure = Failure::TileMissing;
         return false;
     }
 
@@ -581,6 +585,7 @@ bool PmtilesReader::findTile(uint32_t tileX, uint32_t tileY, uint8_t zoom, uint6
 
     offset = tileStart;
     length = entry->length;
+    failure = Failure::None;
     return true;
 }
 

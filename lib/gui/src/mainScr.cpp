@@ -11,6 +11,7 @@
 #include "lvglSubjects.hpp"
 #include "navContext.hpp"
 #include "logger.hpp"
+#include "navDialogs.hpp"
 #include "lvgl_private.h"
 #if defined(EXTRA_LARGE_SCREEN)
 #include "esp_timer.h"
@@ -33,7 +34,6 @@ lv_timer_t *mapInertiaTimer = NULL;
 
 extern uint32_t DOUBLE_TOUCH_EVENT;
 extern Gps gps;
-extern wayPoint loadWpt;
 
 #ifdef EXTRA_LARGE_SCREEN
     int toolBarOffset = (int)(100 * scaleBut);
@@ -1111,9 +1111,11 @@ static void zoomEvent(lv_event_t *event)
 static void updateNavEvent(lv_event_t *event)
 {
     const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
-    int wptDistance = (int)calcDist(gpsSnap.latitude, gpsSnap.longitude, loadWpt.lat, loadWpt.lon);
-    lv_label_set_text_fmt(distNav, "%d m.", wptDistance);
-    if (wptDistance <= 30)
+    int wptDistance = (int)calcDist(gpsSnap.latitude, gpsSnap.longitude, navCtx.routeDstLat, navCtx.routeDstLon);
+    char distText[12];
+    const char *distUnit = formatDistance(wptDistance, distText, sizeof(distText));
+    lv_label_set_text_fmt(distNav, "%s %s", distText, distUnit);
+    if (wptDistance <= ARRIVAL_DIST_M)
     {
         LV_IMG_DECLARE(navfinish);
         lv_image_set_src(arrowNav, &navfinish);
@@ -1124,7 +1126,10 @@ static void updateNavEvent(lv_event_t *event)
         // Without a valid compass its heading is stale: the course of the GPS is still good
         const bool staleCompass = mapSet.mapRotationComp && lv_subject_get_int(&subject_compass_valid) == 0;
         float navHeading = staleCompass ? (float)gpsSnap.heading : (float)lv_subject_get_int(&subject_heading);
-        float wptCourse = calcCourse(gpsSnap.latitude, gpsSnap.longitude, loadWpt.lat, loadWpt.lon) - navHeading;
+        float wptCourse = calcCourse(gpsSnap.latitude, gpsSnap.longitude, navCtx.routeDstLat, navCtx.routeDstLon) - navHeading;
+        LV_IMG_DECLARE(navup);
+        if (lv_image_get_src(arrowNav) != &navup)
+            lv_image_set_src(arrowNav, &navup);
         lv_image_set_rotation(arrowNav, (wptCourse * 10));
     }
 }
@@ -1337,6 +1342,8 @@ static void showLoggerSummary()
 /**
  * @brief Handle REC button click: toggle recording and update UI labels.
  *
+ * @details While navigating the button on the map opens the menu, whose record row lands here too.
+ *
  * @param e LVGL event (LV_EVENT_CLICKED).
  */
 static void recBtnEvent(lv_event_t *e)
@@ -1344,6 +1351,12 @@ static void recBtnEvent(lv_event_t *e)
     lv_event_code_t code = lv_event_get_code(e);
     if (code != LV_EVENT_CLICKED)
         return;
+
+    if (isNavigating() && lv_event_get_current_target(e) == btnRec)
+    {
+        showNavMenu(btnRec);
+        return;
+    }
 
     LoggerState st = gpxLogger.state();
     if (st == LoggerState::IDLE)
@@ -1375,8 +1388,9 @@ static void recTimerCb(lv_timer_t *t)
         return;
 
     LoggerState st = gpxLogger.state();
+    const bool navigating = isNavigating();
 
-    if (!storage.getSdLoaded() && st == LoggerState::IDLE)
+    if (!storage.getSdLoaded() && st == LoggerState::IDLE && !navigating)
     {
         lv_obj_add_flag(btnRec, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -1384,16 +1398,21 @@ static void recTimerCb(lv_timer_t *t)
 
     recBlinkOn = !recBlinkOn;
 
-    // Hide button when following a route or navigating to a waypoint
-    bool navActive = isTrackLoaded || mapView.getHasWaypoint();
-    if (navActive && st == LoggerState::IDLE)
-    {
-        lv_obj_add_flag(btnRec, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_obj_remove_flag(btnRec, LV_OBJ_FLAG_HIDDEN);
+    if (lv_obj_has_flag(btnRec, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_remove_flag(btnRec, LV_OBJ_FLAG_HIDDEN);
 
-    if (st == LoggerState::IDLE)
+    if (st == LoggerState::IDLE && navigating)
+    {
+        // An arrow, because it opens the menu; painted once, not on every tick
+        if (lv_obj_has_flag(lblRec, LV_OBJ_FLAG_HIDDEN) || strcmp(lv_label_get_text(lblRec), LV_SYMBOL_GPS) != 0)
+        {
+            lv_obj_add_flag(circleRec, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(lblRec, LV_SYMBOL_GPS);
+            lv_obj_remove_flag(lblRec, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(btnRec, lv_color_make(50, 50, 50), 0);
+        }
+    }
+    else if (st == LoggerState::IDLE)
     {
         lv_obj_remove_flag(circleRec, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(lblRec, LV_OBJ_FLAG_HIDDEN);
@@ -1595,6 +1614,7 @@ void createMainScr()
         lv_obj_center(lblRec);
         lv_obj_add_flag(lblRec, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(btnRec, recBtnEvent, LV_EVENT_CLICKED, nullptr);
+        createNavDialogs(recBtnEvent);
 
         recHud = lv_label_create(mapTile);
         lv_label_set_text(recHud, "");

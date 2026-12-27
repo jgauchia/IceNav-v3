@@ -124,6 +124,8 @@ The route files are stored on the SD card in this folder structure:
 
 IceNav includes a built-in GPX data logger that records your activity directly to the SD card. Recording is controlled from a **REC** button on the map screen, with adaptive sampling, auto-pause on low speed and a summary screen on stop.
 
+While navigating, the button opens a menu to start or stop recording, or to end the navigation. Recording goes on when you arrive or end it.
+
 Tracks are stored as GPX 1.1 files in the `TRK` folder. This folder holds both the tracks recorded by the device (named after the local start time) and any external tracks you add manually — for example GPX files downloaded from the web or exported from other apps and tools:
 
       [ 📁 TRK ]

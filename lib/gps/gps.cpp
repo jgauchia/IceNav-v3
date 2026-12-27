@@ -258,6 +258,7 @@ void Gps::getGPSData()
         gpsData.latitude = getLat();
         gpsData.longitude = getLon();
     }
+    gpsData.fixed = fix.valid.location && fix.status >= gps_fix::STATUS_STD;
 
     // Time and Date
     if (fix.valid.time && fix.valid.date)
@@ -352,6 +353,7 @@ void Gps::publishSnapshot()
     snapshot.longitude = gpsData.longitude;
     snapshot.heading   = gpsData.heading;
     snapshot.speed     = gpsData.speed;
+    snapshot.fixed     = gpsData.fixed;
     taskEXIT_CRITICAL(&snapshotMux);
 }
 

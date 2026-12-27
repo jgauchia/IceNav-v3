@@ -618,6 +618,25 @@ const uint8_t* Maps::PmtilesSource::readTile(uint32_t tileX, uint32_t tileY, uin
 }
 
 /**
+ * @brief Looks a tile up in the PMTiles archive of its zoom.
+ *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ * @return Unknown when the archive does not open or cannot be read.
+ */
+MapCoverage Maps::PmtilesSource::tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    uint64_t offset = 0;
+    uint32_t length = 0;
+    if (!PmtilesReader::openPack(zoom))
+        return MapCoverage::Unknown;
+    if (PmtilesReader::findTile(tileX, tileY, zoom, offset, length))
+        return MapCoverage::Covered;
+    return PmtilesReader::lastFailure() == PmtilesReader::Failure::TileMissing ? MapCoverage::Missing : MapCoverage::Unknown;
+}
+
+/**
  * @brief Starts reading the next compressed PMTiles tile.
  *
  * @param tileX Tile column.

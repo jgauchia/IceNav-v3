@@ -23,3 +23,5 @@ void updateWaypoint(uint8_t action);
 void gpxListEvent(lv_event_t * event);
 void createGpxListScreen();
 void updateGpxListScreen();
+void setGpxListTitle(const char *title);
+void restoreDestination();

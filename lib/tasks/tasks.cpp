@@ -17,6 +17,7 @@
 #include "gpxParser.hpp"
 #include <new>
 #include "navContext.hpp"
+#include "navDialogs.hpp"
 #include "connectivity.hpp"
 #include "sensors.hpp"
 #include <algorithm>
@@ -85,6 +86,7 @@ uint8_t nmeaRawHead = 0;
 static constexpr TickType_t MUTEX_TIMEOUT_GPS  = pdMS_TO_TICKS(15);
 static constexpr TickType_t MUTEX_TIMEOUT_SLOW = pdMS_TO_TICKS(10);
 static constexpr uint32_t   REROUTE_MSG_MIN_MS = 2000u; /**< Minimum display time of the reroute progress message (ms) */
+static constexpr uint32_t   ARRIVAL_CHECK_MS   = 500u;  /**< Period of the waypoint arrival check (ms) */
 
 static const char* TAG = "TASK";
 
@@ -543,7 +545,7 @@ extern Maps mapView;
  * @details Scheduled with lv_async_call from navTask once a route calculation
  *          finishes: clears the rerouting flag, hides the climb panel until the
  *          next position update, refreshes the navigation tile,
- *          reveals the turn-by-turn widget and refreshes the map tile. Running
+ *          reveals the turn-by-turn widget if there is a route and refreshes the map tile. Running
  *          on the GUI thread guarantees the update is applied even when the GUI
  *          task is busy rendering a map frame, where a short mutex timeout from
  *          a background task would silently drop it.
@@ -553,8 +555,59 @@ static void applyRerouteUiCb(void *userData)
     lv_subject_set_int(&subject_rerouting, 0);
     lv_subject_set_int(&subject_climb_active, 0);
     lv_obj_send_event(navTile, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
+    if (isTrackLoaded)
+        lv_obj_remove_flag(turnByTurn, LV_OBJ_FLAG_HIDDEN);
     lv_obj_send_event(mapTile, LV_EVENT_REFRESH, NULL);
+}
+
+/**
+ * @brief Tells whether a position comes from the GPS or the simulation, not from the default coordinates.
+ *
+ * @param gpsSnap Position to check.
+ * @return True when the position can prove an arrival.
+ */
+static bool isPositionReal(const Gps::GpsSnapshot& gpsSnap)
+{
+    return navSet.simNavigation ? isTrackLoaded : gpsSnap.fixed;
+}
+
+/**
+ * @brief Tells whether the followed track, or the route to the waypoint, has been completed.
+ *
+ * @details Call it with lvgl_mutex held, after updating the navigation for this position.
+ *
+ * @param gpsSnap Current position.
+ * @return True at the end.
+ */
+static bool isPathCompleted(const Gps::GpsSnapshot& gpsSnap)
+{
+    if (!isPositionReal(gpsSnap))
+        return false;
+    if (navCtx.trkNavActive.load())
+        return isTrackArrival(gpsSnap.latitude, gpsSnap.longitude, navCtx.trackData,
+                              navCtx.trackGpxStart, navCtx.navState, navCtx.arrival);
+    return navCtx.wptNavActive.load() &&
+           isRouteArrival(gpsSnap.latitude, gpsSnap.longitude, navCtx.trackData, navCtx.navState, navCtx.arrival);
+}
+
+/**
+ * @brief Closes the navigation close to the waypoint, with a route or without it, on any screen.
+ *
+ * @details The distance is to the waypoint itself. The end of its route, at the nearest street, also counts: isPathCompleted().
+ */
+static void checkWaypointArrival()
+{
+    if (!navCtx.wptNavActive.load())
+        return;
+
+    if (lvgl_mutex != NULL && xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(50)) == pdTRUE)
+    {
+        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
+        if (navCtx.wptNavActive.load() && isPositionReal(gpsSnap) &&
+            calcDist(gpsSnap.latitude, gpsSnap.longitude, navCtx.routeDstLat, navCtx.routeDstLon) <= ARRIVAL_DIST_M)
+            notifyArrival();
+        xSemaphoreGive(lvgl_mutex);
+    }
 }
 
 /**
@@ -576,6 +629,7 @@ void navTask(void *pvParameters)
     // profile; refreshed on every navigation update (applyProfileNavParams).
 
     static unsigned long lastNavUpdate = 0;
+    static unsigned long lastArrivalCheck = 0;
 
     // Auto-reroute debounce state: time/dist accumulated while off-track and
     // the last auto-reroute instant (cooldown).
@@ -829,9 +883,13 @@ void navTask(void *pvParameters)
                     {
                         applyProfileNavParams(navConfig);
                         if (isTrackLoaded)
+                        {
                             updateNavigation(navSnap.latitude, navSnap.longitude,
                                              navCtx.trackData, navCtx.turnPoints, navCtx.navState,
                                              20, 200, navConfig);
+                            if (isPathCompleted(navSnap))
+                                notifyArrival();
+                        }
                         xSemaphoreGive(lvgl_mutex);
 
                         // Auto-reroute on sustained off-track: travelled distance
@@ -877,6 +935,14 @@ void navTask(void *pvParameters)
                     }
                 }
             }
+        }
+        else
+            wasOffTrack = false;
+
+        if ((unsigned long)millisIDF() - lastArrivalCheck >= ARRIVAL_CHECK_MS)
+        {
+            lastArrivalCheck = (unsigned long)millisIDF();
+            checkWaypointArrival();
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));

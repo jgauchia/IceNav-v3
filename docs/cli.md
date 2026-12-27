@@ -64,6 +64,8 @@ The internal keys, only shown by `klist all`, are saved by the device itself. Ch
 | `gpsRate` | 3 | GPS update rate: 0 = 1 Hz, 1 = 2 Hz, 2 = 4 Hz, 3 = 5 Hz, 4 = 10 Hz |
 | `webServer` | true | Web file server, see [webfile](#webfile) |
 | `cfgVer` | 1 | Version of the saved preferences. Do not change it |
+| `destSet` | false | There is a waypoint being followed, which comes back after a restart |
+| `destLat`, `destLon`, `destName` | Not set | Position and name of that waypoint. They are only used while `destSet` is true |
 
 ### kset
 

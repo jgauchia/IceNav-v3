@@ -53,6 +53,24 @@ struct NavState
     bool isFinished = false;
 };
 
+/** @brief Distance to the destination that counts as arrived (meters). */
+inline constexpr float ARRIVAL_DIST_M = 30.0f;
+
+/**
+ * @brief Progress along the followed track, to tell its end from its start.
+ */
+struct ArrivalState
+{
+    bool started = false;    /**< The GPX track has been reached, the approach route does not count */
+    bool circular = false;   /**< The track ends where it starts */
+    bool wentAway = false;   /**< The user has been away from the end */
+    bool reached = false;    /**< Arrival detected, waiting for the GUI thread to close the navigation */
+    float remaining = 0.0f;  /**< Distance left when the track was reached (meters) */
+    float travelled = 0.0f;  /**< Distance covered on the track since then (meters) */
+    float refLat = 0.0f;     /**< Last position added to travelled (degrees) */
+    float refLon = 0.0f;     /**< Last position added to travelled (degrees) */
+};
+
 void resetNavigationUI();
 int findClosestTrackPoint(float userLat, float userLon, const TrackVector& track, int lastIdx, const NavConfig& config = NavConfig{});
 void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx, const NavConfig& config = NavConfig{});
@@ -68,3 +86,5 @@ void updateNavigation
     float warnDist,
     const NavConfig& config = NavConfig{}
 );
+bool isTrackArrival(float userLat, float userLon, const TrackVector& track, int gpxStart, const NavState& state, ArrivalState& arrival);
+bool isRouteArrival(float userLat, float userLon, const TrackVector& track, const NavState& state, ArrivalState& arrival);
