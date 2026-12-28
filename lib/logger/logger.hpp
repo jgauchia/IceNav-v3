@@ -104,6 +104,7 @@ private:
     float lastLat      = 0.0f;
     float lastLon      = 0.0f;
     float lastAlt      = 0.0f;
+    float gainRefAlt   = 0.0f; ///< Altitude of the last counted gain or loss (m)
     float lastGrade    = 0.0f;
     float gradeAccDist = 0.0f;
     float gradeAccAlt  = 0.0f;
