@@ -59,7 +59,7 @@ class GPXParser
         wayPoint getWaypointInfo(const char* name);
         bool addWaypoint(const wayPoint& wp);
         bool loadTrack(TrackVector& trackData);
-        std::vector<TurnPoint> getTurnPointsSlidingWindow(float thresholdDeg, float minDist, float sharpTurnDeg,int windowSize, const TrackVector& trackData);
+        std::vector<TurnPoint> getTurnPointsSlidingWindow(const TrackVector& trackData);
 
         std::string filePath;
 

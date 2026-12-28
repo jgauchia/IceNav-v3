@@ -230,7 +230,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
                 TrackVector gpxOnly(navCtx.trackData.begin() + gpxStartIdx, navCtx.trackData.end());
                 navCtx.climbAnalyzer.analyze(gpxOnly, (int)gpxStartIdx);
             }
-            navCtx.turnPoints = gpx.getTurnPointsSlidingWindow(18.0f, 10, 70.0f, 5, navCtx.trackData);
+            navCtx.turnPoints = gpx.getTurnPointsSlidingWindow(navCtx.trackData);
         }
         catch (const std::bad_alloc&)
         {
