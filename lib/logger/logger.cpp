@@ -19,7 +19,7 @@
 
 GpxLogger gpxLogger;
 
-static constexpr float GAIN_MIN_M = 3.0f;    ///< Min altitude delta counted as gain/loss (m), rejects jitter (Garmin-style threshold)
+static constexpr float GAIN_MIN_M = 5.0f;    ///< Min altitude change since the last counted one (m), rejects GPS noise
 static constexpr float GAIN_MAX_M = 30.0f;   ///< Max plausible altitude delta between fixes (m), rejects GPS spikes
 
 /**
@@ -314,19 +314,21 @@ void GpxLogger::writeTrkpt(float lat, float lon, int16_t alt, float speedKmh, co
         float dist = loggerDist(lastLat, lastLon, lat, lon);
         trackStats.totalDistM += dist;
 
-        // Elevation gain/loss is band-filtered to reject GPS altitude noise:
-        // changes below GAIN_MIN_M are micro-jitter, and changes above GAIN_MAX_M
-        // between consecutive fixes are implausible spikes (the AT6558D can jump
-        // tens/hundreds of metres on a single fix). Both are ignored, otherwise
-        // a short track shows absurd cumulative elevation (e.g. -385 m in 55 m).
-        float dAlt    = (float)alt - lastAlt;
-        float absAlt  = (dAlt < 0.0f) ? -dAlt : dAlt;
-        if (absAlt >= GAIN_MIN_M && absAlt <= GAIN_MAX_M)
+        // Counted from the last counted altitude, not from the previous point, so a gentle
+        // climb adds up. A jump above GAIN_MAX_M between points is a GPS spike: the
+        // reference moves with it, or no later change would ever be counted.
+        float dAlt = (float)alt - lastAlt;
+        if (fabsf(dAlt) > GAIN_MAX_M)
+            gainRefAlt += dAlt;
+
+        float gain = (float)alt - gainRefAlt;
+        if (fabsf(gain) >= GAIN_MIN_M)
         {
-            if (dAlt > 0.0f)
-                trackStats.gainPos += (int32_t)dAlt;
+            if (gain > 0.0f)
+                trackStats.gainPos += (int32_t)gain;
             else
-                trackStats.gainNeg += (int32_t)(-dAlt);
+                trackStats.gainNeg += (int32_t)(-gain);
+            gainRefAlt = (float)alt;
         }
 
         // Accumulate over a ~30 m window: integer altitude (1 m steps) and short
@@ -341,6 +343,8 @@ void GpxLogger::writeTrkpt(float lat, float lon, int16_t alt, float speedKmh, co
             gradeAccAlt  = 0.0f;
         }
     }
+    else
+        gainRefAlt = (float)alt;
 
     if (speedKmh > trackStats.maxSpeedKmh)
         trackStats.maxSpeedKmh = speedKmh;

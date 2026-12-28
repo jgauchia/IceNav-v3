@@ -90,6 +90,9 @@ routes and settings are kept.
 - **Next turn**: the box on the map announced the same corner several times, sometimes to the wrong side, and could miss the first
   and the last one. Each corner now comes out once and stays until you get there. On a roundabout it announces the way in, each
   turn around it and the way out, one after another. ([#435](https://github.com/jgauchia/IceNav-v3/issues/435))
+- **Elevation of a recorded track**: the metres climbed and descended were far too low, and zero on foot. Gentle climbs now add up,
+  while recording and in the summary. Changes of less than 5 m are not counted, because the altitude of the GPS is never still.
+  The GPX file is the same as before. ([#434](https://github.com/jgauchia/IceNav-v3/issues/434))
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
 - **GPX tracks** written on a single line load all their points.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.
