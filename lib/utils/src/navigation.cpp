@@ -28,6 +28,11 @@ static constexpr float ARRIVAL_STEP_M       = 10.0f; /**< Shortest move added to
 static constexpr float ARRIVAL_DONE_RATIO   = 0.8f;  /**< Part of the track that proves it is done, whatever the track index says */
 static constexpr float ARRIVAL_CIRCLE_RATIO = 0.4f;  /**< Part of a circular track needed to trust the track index */
 
+static constexpr float SEGMENT_AHEAD_COST  = 0.15f; /**< What each metre skipped forward counts against a segment, to choose the one the user is on */
+static constexpr float SEGMENT_SKIP_M      = 20.0f; /**< The most that skipping forward counts */
+static constexpr int   SEGMENTS_BACK       = 10;    /**< Segments checked before the last one */
+static constexpr int   SEGMENTS_AHEAD      = 50;    /**< Segments checked after it, so that a long stop does not slow it down */
+
 // UI Throttling state
 static const void* lastIconShown = nullptr;
 static int lastDistShown = -1;
@@ -194,41 +199,15 @@ void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx,
 /**
  * @brief Advance turn index if turns have been passed
  *
- * @details Advances the nextTurnIdx if the corresponding turn has been passed already.
+ * @details By distance and not by the closest track point, which is already the corner from halfway through the segment before it.
  *
  * @param turns Vector of detected turn points
  * @param state Navigation state to update
- * @param closestIdx Index of the closest track point
  */
-void advanceTurnIndex(const std::vector<TurnPoint>& turns, NavState& state, int closestIdx)
+void advanceTurnIndex(const std::vector<TurnPoint>& turns, NavState& state)
 {
-    // Advance nextTurnIdx if it's already passed
-    while (state.nextTurnIdx < turns.size() && turns[state.nextTurnIdx].idx <= closestIdx)
+    while (state.nextTurnIdx < turns.size() && turns[state.nextTurnIdx].distance <= state.distAlong)
         state.nextTurnIdx++;
-}
-
-/**
- * @brief Find the next valid turn point
- *
- * @details Starts at state.nextTurnIdx and skips the turns already behind closestIdx.
- *
- * @param turns Vector of detected turn points
- * @param closestIdx Index of the closest track point.
- * @param state Navigation state
- * @return Index of the next valid turn, or -1 if none found
- */
-int findNextValidTurn(const std::vector<TurnPoint>& turns, int closestIdx, NavState& state)
-{
-    for (int i = state.nextTurnIdx; i < turns.size(); ++i)
-    {
-        // Only skip turns that are physically behind our current track index
-        if (turns[i].idx <= closestIdx)
-            continue;
-
-        return i; // Found the next logical turn
-    }
-    
-    return -1; // Truly no more turns
 }
 
 /**
@@ -282,6 +261,73 @@ float projectOnSegment(float pLat, float pLon, float aLat, float aLon, float bLa
 }
 
 /**
+ * @brief Gets the distance from the user to a track segment.
+ *
+ * @param userLat   Current latitude (degrees).
+ * @param userLon   Current longitude (degrees).
+ * @param track     Followed track.
+ * @param segment   Index of the first point of the segment.
+ * @param distAlong Output, distance from the start of the track to the closest place of the segment (meters).
+ * @return Distance to the segment (meters).
+ */
+static float getSegmentDist(float userLat, float userLon, const TrackVector& track, int segment, float& distAlong)
+{
+    const wayPoint& from = track[segment];
+    const wayPoint& to = track[segment + 1];
+    float lat;
+    float lon;
+    const float distSq = projectOnSegment(userLat, userLon, from.lat, from.lon, to.lat, to.lon, lat, lon);
+    distAlong = from.accumDist + calcDist(from.lat, from.lon, lat, lon);
+    return sqrtf(distSq) * EARTH_RADIUS;
+}
+
+/**
+ * @brief Finds the place of the track where the user is, going on from the last one.
+ *
+ * @details The closest point is not enough: before a sharp corner it can be past it, and on a U-turn both ways share the street.
+ *          Among the segments nearby, going back counts one metre per metre, and going forward much less.
+ *
+ * @param userLat    Current latitude (degrees).
+ * @param userLon    Current longitude (degrees).
+ * @param track      Followed track, with two points or more.
+ * @param closestIdx Index of the closest track point.
+ * @param state      Navigation state, its lastSegment and distAlong are updated.
+ * @param config     Navigation thresholds.
+ * @return Distance to the track (meters).
+ */
+static float locateOnTrack(float userLat, float userLon, const TrackVector& track, int closestIdx, NavState& state, const NavConfig& config)
+{
+    const int endSegment = std::min(closestIdx, (int)track.size() - 2);
+    int segment = std::min(state.lastSegment, endSegment);
+    float along;
+    float lastAlong = state.distAlong;
+    if (getSegmentDist(userLat, userLon, track, segment, along) > config.offTrackThreshold)
+    {
+        segment = endSegment;
+        lastAlong = track[closestIdx].accumDist;
+    }
+
+    const int first = std::max(0, segment - SEGMENTS_BACK);
+    const int last = std::min(endSegment, segment + SEGMENTS_AHEAD);
+    float bestCost = std::numeric_limits<float>::max();
+    float bestDist = 0.0f;
+    for (int i = first; i <= last; ++i)
+    {
+        const float dist = getSegmentDist(userLat, userLon, track, i, along);
+        const float ahead = along - lastAlong;
+        const float cost = dist + (ahead < 0.0f ? -ahead : std::min(ahead * SEGMENT_AHEAD_COST, SEGMENT_SKIP_M));
+        if (cost < bestCost)
+        {
+            bestCost = cost;
+            bestDist = dist;
+            state.lastSegment = i;
+            state.distAlong = along;
+        }
+    }
+    return bestDist;
+}
+
+/**
  * @brief Updates turn-by-turn navigation status and on-screen instructions.
  *
  * @details Determines the user's current position relative to a GPX track and selects the next valid
@@ -314,40 +360,9 @@ void updateNavigation(
 {
     int closestIdx = findClosestTrackPoint(userLat, userLon, track, state.lastTrackIdx, config);
     
-    // Convert to radians for optimized projection calculation
-    const float uLatRad = DEG2RAD(userLat);
-    const float uLonRad = DEG2RAD(userLon);
-
-    // Projection on segments for smooth tracking
-    float pLat = track[closestIdx].lat;
-    float pLon = track[closestIdx].lon;
-
-    // Check segments around closestIdx to find the real distance to the track
-    float minDistSq = calcDistSq(uLatRad, uLonRad, DEG2RAD(pLat), DEG2RAD(pLon));
-
-    // Check previous segment
-    if (closestIdx > 0)
-    {
-        float tLat;
-        float tLon;
-        float dSq = projectOnSegment(userLat, userLon, track[closestIdx - 1].lat, track[closestIdx - 1].lon,
-                                   track[closestIdx].lat, track[closestIdx].lon, tLat, tLon);
-        if (dSq < minDistSq)
-            minDistSq = dSq;
-    }
-
-    // Check next segment
-    if (closestIdx < track.size() - 1)
-    {
-        float tLat;
-        float tLon;
-        float dSq = projectOnSegment(userLat, userLon, track[closestIdx].lat, track[closestIdx].lon,
-                                   track[closestIdx + 1].lat, track[closestIdx + 1].lon, tLat, tLon);
-        if (dSq < minDistSq)
-            minDistSq = dSq;
-    }
-
-    float distToTrack = sqrtf(minDistSq) * EARTH_RADIUS;
+    float distToTrack = calcDist(userLat, userLon, track[closestIdx].lat, track[closestIdx].lon);
+    if (track.size() > 1)
+        distToTrack = std::min(distToTrack, locateOnTrack(userLat, userLon, track, closestIdx, state, config));
 
     // Handle off-track condition
     if (distToTrack > config.offTrackThreshold) 
@@ -367,7 +382,7 @@ void updateNavigation(
     }
 
     // Advance turn index if turns have been passed
-    advanceTurnIndex(turns, state, closestIdx);
+    advanceTurnIndex(turns, state);
 
     const float distToEnd = calcDist(userLat, userLon, track.back().lat, track.back().lon);
 
@@ -402,25 +417,11 @@ void updateNavigation(
         return;
     }
 
-    // Find next valid turn
-    int nextEventIdx = findNextValidTurn(turns, closestIdx, state);
-
-    if (nextEventIdx == -1)
-    {
-        if (distToEnd <= 30.0f)
-            showFinish();
-        else
-            showStraightToEnd();
-        state.lastTrackIdx = closestIdx;
-        return;
-    }
-
     // Calculate turn details
-    const float turnLat = track[turns[nextEventIdx].idx].lat;
-    const float turnLon = track[turns[nextEventIdx].idx].lon;
-    const float distanceToNextEvent = calcDist(userLat, userLon, turnLat, turnLon);
-    const float abs_angle = fabsf(turns[nextEventIdx].angle);
-    const bool isRight = (turns[nextEventIdx].angle > 0.0f);
+    const TurnPoint& nextTurn = turns[state.nextTurnIdx];
+    const float distanceToNextEvent = calcDist(userLat, userLon, track[nextTurn.idx].lat, track[nextTurn.idx].lon);
+    const float abs_angle = fabsf(nextTurn.angle);
+    const bool isRight = (nextTurn.angle > 0.0f);
 
     // Determine appropriate turn icon
     const void* currentIcon = &straight;

@@ -753,7 +753,7 @@ void navTask(void *pvParameters)
                                 buildTrackIndex(navCtx.trackData);
 
                                 GPXParser gpxTmp;
-                                navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(18.0f, 10, 70.0f, 5, navCtx.trackData);
+                                navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(navCtx.trackData);
 
                                 navCtx.climbAnalyzer.clear();
                                 if (mapSet.showClimb && navCtx.trackGpxStart < (int)navCtx.trackData.size())
@@ -817,7 +817,7 @@ void navTask(void *pvParameters)
                                 }
 
                                 GPXParser gpxTmp;
-                                navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(10.0f, 5, 45.0f, 3, navCtx.trackData);
+                                navCtx.turnPoints = gpxTmp.getTurnPointsSlidingWindow(navCtx.trackData);
                                 navCtx.navState   = NavState{};
                                 gps.resetSimulation();
                                 resetNavigationUI();
