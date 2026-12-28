@@ -5,8 +5,8 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 
 ## [Unreleased]
 
-**Updating from 0.3.3:** build and upload the firmware as usual. There is no need to run `uploadfs` again, and your maps,
-routes and settings are kept.
+**Updating from 0.3.3:** build and upload the firmware as usual. Your maps, routes and settings are kept. There is no need to run
+`uploadfs` again, unless you want the apostrophe in the place names of vector maps: then run it once.
 
 ### Added
 
@@ -93,6 +93,9 @@ routes and settings are kept.
 - **Elevation of a recorded track**: the metres climbed and descended were far too low, and zero on foot. Gentle climbs now add up,
   while recording and in the summary. Changes of less than 5 m are not counted, because the altitude of the GPS is never still.
   The GPX file is the same as before. ([#434](https://github.com/jgauchia/IceNav-v3/issues/434))
+- **Place names on vector maps** show the apostrophe, as in `l'Eixample`. It was drawn as a vertical bar. Other missing signs, such
+  as `·`, `º` and `ª`, are there too. Run `uploadfs` once to get them.
+  ([#430](https://github.com/jgauchia/IceNav-v3/issues/430))
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
 - **GPX tracks** written on a single line load all their points.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.
