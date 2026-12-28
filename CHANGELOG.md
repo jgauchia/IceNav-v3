@@ -45,6 +45,9 @@ routes and settings are kept.
 - **Destination kept**: the waypoint you are going to is still there after a restart or a power off, and its route is calculated
   again as soon as there is a GPS fix. It is dropped if the SD card has no map for that place.
   ([#389](https://github.com/jgauchia/IceNav-v3/issues/389))
+- **Case for the Waveshare ESP32-P4 4.3, prototype**: STL files to print it, with room for a GPS module, sensors and a battery, and
+  build instructions in PDF. The complete device has not been verified yet.
+  ([details](https://github.com/jgauchia/IceNav-v3/blob/devel/3D%20Case%20Models/waveshare-p4-43/README.md))
 
 ### Changed
 
