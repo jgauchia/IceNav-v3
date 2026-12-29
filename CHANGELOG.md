@@ -46,7 +46,8 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
   again as soon as there is a GPS fix. It is dropped if the SD card has no map for that place.
   ([#389](https://github.com/jgauchia/IceNav-v3/issues/389))
 - **Case for the Waveshare ESP32-P4 4.3, prototype**: STL files to print it, with room for a GPS module, sensors and a battery, and
-  build instructions in PDF. The complete device has not been verified yet.
+  build instructions in PDF. There are two back covers: a plain one, and one with a rail for a belt clip or a Garmin-style bike
+  mount. The complete device has not been verified yet, and the rail cover and its fittings have not been printed.
   ([details](https://github.com/jgauchia/IceNav-v3/blob/devel/3D%20Case%20Models/waveshare-p4-43/README.md))
 
 ### Changed
