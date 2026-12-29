@@ -176,7 +176,7 @@ void loadPreferences()
     cfg.init("ICENAV");
     #ifdef ENABLE_COMPASS
         compass.setOffsets(cfg.getFloat(PKEYS::KCOMP_OFFSET_X, 0.0f), cfg.getFloat(PKEYS::KCOMP_OFFSET_Y, 0.0f));
-        compass.setDeclinationAngle(cfg.getFloat(PKEYS::KDECL_ANG, 0.22f));
+        compass.setDeclinationAngle(cfg.getFloat(PKEYS::KDECL_ANG, 0.037f));
         compass.enableKalmanFilter(cfg.getBool(PKEYS::KKALM_FIL, false));
         compass.setKalmanFilterConst(cfg.getFloat(PKEYS::KKALM_Q, 0.01f),cfg.getFloat(PKEYS::KKALM_R, 0.1f));
         #ifdef ENABLE_IMU

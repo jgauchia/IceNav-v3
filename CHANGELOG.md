@@ -59,6 +59,11 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
   ([#384](https://github.com/jgauchia/IceNav-v3/issues/384))
 - **Settings lists**: the options of an open dropdown are as large as the rest of the text, so they are easier to read and touch.
   Boards with a 240x320 screen do not change.
+- **Magnetic declination**: the default is now the one for Barcelona, 2.1° east, instead of 12.6°. Set the one for your area, or the
+  heading will be off by the difference. A value saved with `kset` is kept, so check it if it is 0.22.
+  ([details](https://github.com/jgauchia/IceNav-v3/blob/devel/README.md#magnetic-declination))
+- **WiFi** turns off after 2 minutes without a network, until the next restart. It deflects the compass and uses battery, so it is
+  best to turn it off outdoors. ([details](https://github.com/jgauchia/IceNav-v3/blob/devel/README.md#compass-and-wifi))
 - If the stored map type or default zoom is not on the SD card, IceNav picks one that is and saves it.
 - **Console**: it opens with a new IceNav logo in two colours, with the firmware version below. It fits in an 80-column terminal.
 - The outline of buildings and other areas is lighter from zoom 16.
@@ -120,8 +125,10 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
   driver are now fixed, because the newest ones kept the WiFi from starting.
 - **Temperature** below zero is shown correctly in the top bar.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
-- **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. If
-  the compass does not answer, it says `NO DATA` and keeps the previous calibration. Calibrate again if your heading was off.
+- **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. It
+  also turns WiFi off while it lasts, because WiFi deflects the compass. If you do not turn the device enough it says `TURN MORE`,
+  and if the compass does not answer, `NO DATA`: both keep the previous calibration. Calibrate again if your heading was off.
+  ([#436](https://github.com/jgauchia/IceNav-v3/issues/436))
 - **Compass heading** is much steadier at rest: isolated wrong readings are filtered out.
 - **Compass heading** is no longer mirrored when the accelerometer does not answer.
 - **MPU9250**: the firmware can now be built with this sensor as the compass. It has not been tested on a real one.

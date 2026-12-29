@@ -173,6 +173,54 @@ Other setups, such as sensor types not listed in the specs, **are not included**
 
 If you wish to add any other type of sensor, module, etc., feel free to create a PR, and we will try to include it. Thank you!
 
+### Compass and WiFi
+
+This applies to every board with a compass: the current that WiFi uses deflects it. In our tests, with WiFi on, the heading was wrong by more than 5° about 20% of the time, and sometimes by more than 20°. With WiFi off, it was steady.
+
+**Turn WiFi off outdoors, and turn it on at home** when you need the [web file server](#web-file-server) or Telnet:
+
+```bash
+nmcli auto disable    # WiFi stays off from the next restart
+nmcli auto enable     # WiFi connects again from the next restart
+```
+
+Restart the device after each one. The saved network is not deleted.
+
+IceNav also turns WiFi off by itself, on every board:
+
+* **After 2 minutes without a network**, until the next restart. This also saves battery.
+* **During the compass calibration**. It connects again at the end.
+
+### Magnetic declination
+
+A compass points to the magnetic north, and the map uses the true north. The angle between them is the magnetic declination. It depends on where you are, so **set the value of your area once**, or the heading will be wrong by the same angle in every direction. The default is the one for Barcelona, 2.1° east.
+
+1. Look up the declination of your area in the [NOAA calculator](https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml). It gives degrees, east or west.
+2. Convert it to radians: multiply the degrees by 0.01745. **East is positive and west is negative.**
+3. Save it with the [CLI](#cli) and restart. For New York, 12.4° west:
+
+   ```bash
+   kset defDecAng -0.217
+   reboot
+   ```
+
+4. Check it with `klist`. `defDecAng` shows `default` if you have never set it, or `custom` and your value.
+
+| Place | Declination, end of 2026 | `defDecAng` |
+|:------|:-------------------------|:------------|
+| Barcelona | 2.1° E | 0.037 |
+| Berlin | 5.2° E | 0.091 |
+| London | 1.2° E | 0.022 |
+| Madrid | 0.7° E | 0.012 |
+| New York | 12.4° W | -0.217 |
+| San Francisco | 12.8° E | 0.224 |
+| São Paulo | 21.9° W | -0.382 |
+| Sydney | 12.8° E | 0.224 |
+
+> Up to version 0.3.3 the default was 0.22, which is 12.6° east. A value that you saved with `kset` is kept when you update, so check it if it is 0.22.
+
+It changes slowly, about 0.1° a year in Barcelona, so there is no need to update it often. You do not have to calibrate the compass again after changing it.
+
 ### IMU Accelerometer Axis Configuration
 
 When using an IMU for tilt-compensated heading (`-DMPU6050` or `-DIMU_MPU9250`), the firmware has to know how the sensor is mounted.
