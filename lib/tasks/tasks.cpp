@@ -284,6 +284,7 @@ void cliTask(void *param)
     {
         wcli.loop();
         initRemoteShell();
+        connectivity().update();
         vTaskDelay(60 / portTICK_PERIOD_MS);
     }
     vTaskDelete(NULL);

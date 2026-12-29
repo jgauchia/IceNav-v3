@@ -11,8 +11,7 @@
 
 #if !defined(RADIO_NONE) && !CONFIG_IDF_TARGET_ESP32P4
 
-#include <WiFi.h>
-#include <ESPmDNS.h>
+#include "wifiRadio.hpp"
 #include <esp_log.h>
 
 static const char *CONN_TAG = "CONNECTIVITY";
@@ -25,7 +24,7 @@ static const char *CONN_HOSTNAME = "icenav";
  * @details The station link is established by the WiFi CLI; begin() only starts
  *          the services that need an active connection (mDNS).
  */
-class ConnectivityS3 : public IConnectivity
+class ConnectivityS3 : public WifiRadio
 {
 public:
     /**
