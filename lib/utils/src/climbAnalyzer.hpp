@@ -2,8 +2,8 @@
  * @file climbAnalyzer.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Climb profile analysis from loaded GPX track
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -14,6 +14,7 @@
 static constexpr float CLIMB_MIN_DIST_M    = 500.0f;
 static constexpr float CLIMB_MIN_GRADE     = 3.0f;
 static constexpr float CLIMB_ANTICIPATION_M = 1000.0f;
+static constexpr float CLIMB_SMOOTH_M      = 100.0f; /**< Distance averaged before and after each point */
 
 static constexpr int TRI_ROWS   = 5;
 static constexpr int TRI_GAP    = 2;
@@ -38,7 +39,7 @@ public:
     const std::vector<ClimbSegment>& segments() const { return detectedSegments; }
     void clear();
 
-    void updatePosition(float lat, float lon, bool simMode, int simIndex, const TrackVector& track);
+    void updatePosition(float lat, float lon, const TrackVector& track);
 
 private:
     std::vector<ClimbSegment> detectedSegments;

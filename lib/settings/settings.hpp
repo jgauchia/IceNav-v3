@@ -2,8 +2,8 @@
  * @file settings.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Settings functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -15,6 +15,7 @@
 #include "gps.hpp"
 #include "battery.hpp"
 #include "compass.hpp"
+#include "mapCatalog.hpp"
 
 /**
  * @brief Map and Zoom configuration variables
@@ -24,7 +25,10 @@ extern uint8_t minZoom;         /**< Minimum Zoom Level */
 extern uint8_t maxZoom;         /**< Maximum Zoom Level */
 extern uint8_t zoom;            /**< Current Zoom Level */
 extern uint8_t defBright;       /**< Default screen brightness */
+extern uint8_t screenTimeout;   /**< Minutes without input before the backlight turns off, 0 = never */
 extern uint8_t defaultZoom;     /**< Default Zoom Value */
+
+inline constexpr uint8_t SCREEN_TIMEOUT_MIN[] = {0, 1, 2, 5, 10}; /**< Selectable screen timeouts, in minutes */
 
 /** 
  * @brief UI and toolbar settings
@@ -55,7 +59,6 @@ extern uint16_t sunPosY;        /**< Sunrise/Sunset widget position Y */
  */
 extern bool enableWeb;          /**< Enable or disable web file server */
 extern int8_t tempOffset;       /**< BME temperature sensor offset */
-extern bool calculateDST;       /**< Daylight Saving Time calculation flag */
 extern bool nmeaDebugTileEnabled; /**< Show the NMEA debug tile */
 
 /**
@@ -71,6 +74,7 @@ struct MAP
     bool mapRotationComp;   /**< Rotate map with compass heading */
     bool showMapSpeed;      /**< Show speed in map screen */
     bool vectorMap;         /**< Map type: true for vector, false for rendered */
+    bool pmtilesMap;        /**< Vector map type: true for PMTiles, false for the custom vector map */
     bool showMapScale;      /**< Show map scale on screen */
     bool showClimb;         /**< Show Climb analyzer */
     bool map3D;             /**< Enable pseudo-3D perspective view */
@@ -90,8 +94,13 @@ struct NAVIGATION
 extern NAVIGATION navSet; /**< Global instance for navigation settings */
 
 void loadPreferences();
+void saveMapKind(MapKind kind);
+MapKind activeMapKind();
+uint8_t stepMapZoom(uint8_t level, bool up);
 
 void saveGPSBaud(uint16_t gpsBaud);
 void saveGPSUpdateRate(uint16_t gpsUpdateRate);
 void saveWidgetPos(char *widget, uint16_t posX, uint16_t posY);
-void printSettings();
+void saveDestination(float lat, float lon, const char *name);
+bool loadDestination(float &lat, float &lon, String &name);
+void clearDestination();

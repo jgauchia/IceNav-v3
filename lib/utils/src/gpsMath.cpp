@@ -2,8 +2,8 @@
  * @file gpsMath.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Math and various functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "gpsMath.hpp"
@@ -157,7 +157,7 @@ float calcCourse(float lat1, float lon1, float lat2, float lon2)
 
     float y = sin_dLon * cos_lat2;
     float x = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dLon;
-    float course = atan2f(y, x) * (180.0f / M_PI);
+    float course = RAD2DEG(atan2f(y, x));
 
     if (course < 0.0f)
         course += 360.0f;
@@ -241,4 +241,27 @@ char *lonFormatString(float lon)
     static char s_buf[64];
     formatCoordinate(lon, 'E', 'W', s_buf, sizeof(s_buf));
     return s_buf;
+}
+
+/**
+ * @brief Writes a distance without its unit: metres below 1 km, then kilometres with fewer decimals the longer it is.
+ *
+ * @param meters  Distance in metres.
+ * @param buf     Output buffer.
+ * @param bufSize Size of the output buffer.
+ * @return Unit of the distance, "m" or "km".
+ */
+const char *formatDistance(int meters, char *buf, size_t bufSize)
+{
+    const int km = meters / 1000;
+    const int rest = meters % 1000;
+    if (km == 0)
+        snprintf(buf, bufSize, "%d", meters);
+    else if (km < 10)
+        snprintf(buf, bufSize, "%d.%02d", km, rest / 10);
+    else if (km < 100)
+        snprintf(buf, bufSize, "%d.%d", km, rest / 100);
+    else
+        snprintf(buf, bufSize, "%d", km);
+    return km == 0 ? "m" : "km";
 }

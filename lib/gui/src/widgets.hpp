@@ -2,8 +2,8 @@
  * @file widgets.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  LVGL - Widgets
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -33,6 +33,7 @@ extern lv_obj_t *scaleWidget;      /**< Scale widget object */
 extern lv_obj_t *scaleLabel;       /**< Scale label */
 extern lv_obj_t *turnByTurn;       /**< Turn-by-Turn navigation widget*/
 extern lv_obj_t *turnDistLabel;    /**< Label object showing turn distance */
+extern lv_obj_t *turnUnitLabel;    /**< Label object showing the unit of the turn distance */
 extern lv_obj_t *turnImg;          /**< Image object for turn indication */
 extern lv_obj_t *climbOverlay;  /**< climb overlay widget */
 extern lv_obj_t *climbDistLabel;   /**< Remaining climb distance label */
@@ -53,8 +54,6 @@ static bool widgetSelected = false;      /**< Widget selection state */
 static int32_t newX = 0;              /**< New X coordinate for widget movement */
 static int32_t newY = 0;              /**< New Y coordinate for widget movement */
 
-extern bool isScrolled;                  /**< Flag to indicate when tileview was scrolled */
-
 static const char *toggle3DIconFile   = "/gfx/2dview.bin";      /**< 3D map mode toggle icon */
 static const char *toggle2DIconFile   = "/gfx/3dview.bin";      /**< 2D map mode toggle icon */
 
@@ -64,6 +63,8 @@ void compassWidget(lv_obj_t *screen);
 void altitudeWidget(lv_obj_t *screen);
 void speedWidget(lv_obj_t *screen);
 void sunWidget(lv_obj_t *screen);
+void setScaledIcon(lv_obj_t *img, const void *src, int32_t scale);
+void setTurnIcon(const void *src);
 void navArrowWidget(lv_obj_t *screen);
 void mapZoomWidget(lv_obj_t *screen);
 void mapSpeedWidget(lv_obj_t *screen);

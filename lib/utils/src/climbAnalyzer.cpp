@@ -2,64 +2,78 @@
  * @file climbAnalyzer.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Climb profile analysis from loaded GPX track
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "climbAnalyzer.hpp"
 #include "navigation.hpp"
 #include "lvgl.h"
+#include "lvglSubjects.hpp"
+#include <algorithm>
 
 const int triMask[TRI_ROWS] = { 9, 7, 5, 3, 1 };
 
-extern lv_subject_t subject_climb_active;
-extern lv_subject_t subject_climb_dist;
-extern lv_subject_t subject_climb_gain;
-extern lv_subject_t subject_climb_grade;
-extern lv_subject_t subject_climb_idx;
-extern lv_subject_t subject_climb_seg;
-extern lv_subject_t subject_climb_total;
-extern lv_subject_t subject_climb_cat;
-extern lv_subject_t subject_climb_avg_grade;
-extern lv_subject_t subject_climb_total_dist;
-extern lv_subject_t subject_climb_total_gain;
-extern lv_subject_t subject_climb_approaching;
-
 /**
- * @brief Apply a simple moving-average smoothing to the raw elevation array.
+ * @brief Average the elevation profile around each point, by distance.
  *
  * @details Reduces GPS elevation noise that would otherwise fragment climbs into
  *          dozens of tiny ascending/descending micro-segments.
  *
  * @param trackData Source track.
  * @param smoothed  Output vector of smoothed elevations (same size as trackData).
- * @param half      Half-window size; full window = 2*half+1 points.
+ * @param halfDist  Distance taken before and after each point (meters).
  */
-static void smoothElevation(const TrackVector& trackData, std::vector<float>& smoothed, int half)
+static void smoothElevation(const TrackVector& trackData, std::vector<float>& smoothed, float halfDist)
 {
-    size_t n = trackData.size();
+    const size_t n = trackData.size();
     smoothed.resize(n);
+
+    // Area under the profile up to a distance; each side of the window only moves forward
+    struct Side
+    {
+        size_t idx = 0;
+        double area = 0.0;
+    };
+    auto areaTo = [&](Side& side, float dist)
+    {
+        while (side.idx + 1 < n && trackData[side.idx + 1].accumDist <= dist)
+        {
+            const wayPoint& from = trackData[side.idx++];
+            const wayPoint& to = trackData[side.idx];
+            side.area += 0.5 * (from.ele + to.ele) * (to.accumDist - from.accumDist);
+        }
+        if (side.idx + 1 == n)
+            return side.area;
+        const wayPoint& from = trackData[side.idx];
+        const wayPoint& to = trackData[side.idx + 1];
+        const float run = dist - from.accumDist;
+        const float slope = (to.ele - from.ele) / (to.accumDist - from.accumDist);
+        return side.area + (double)run * (from.ele + 0.5f * slope * run);
+    };
+
+    Side before;
+    Side after;
     for (size_t i = 0; i < n; ++i)
     {
-        size_t a = (i > (size_t)half) ? i - half : 0;
-        size_t b = (i + half + 1 < n) ? i + half + 1 : n;
-        float sum = 0.0f;
-        for (size_t j = a; j < b; ++j)
-            sum += trackData[j].ele;
-        smoothed[i] = sum / (float)(b - a);
+        const float start = std::max(trackData[i].accumDist - halfDist, trackData.front().accumDist);
+        const float end = std::min(trackData[i].accumDist + halfDist, trackData.back().accumDist);
+        smoothed[i] = end > start ? (float)((areaTo(after, end) - areaTo(before, start)) / (end - start)) : trackData[i].ele;
     }
 }
 
 /**
  * @brief Scan the track and populate detectedSegments with qualifying climbs.
  *
- * @details Elevation is smoothed (window=15) before analysis to remove GPS noise
+ * @details Elevation is smoothed by distance before analysis to remove GPS noise
  *          that would otherwise fragment real climbs into sub-threshold fragments.
  *          A climb starts when the smoothed grade is positive and ends when it
  *          drops to zero or negative. Only segments with horizontal distance
  *          >= CLIMB_MIN_DIST_M and average grade >= CLIMB_MIN_GRADE are kept.
  *
  * @param trackData Loaded track points with ele and accumDist populated.
+ *
+ * @param startOffset Index of trackData[0] in the full track.
  */
 void ClimbAnalyzer::analyze(const TrackVector& trackData, int startOffset)
 {
@@ -68,7 +82,7 @@ void ClimbAnalyzer::analyze(const TrackVector& trackData, int startOffset)
         return;
 
     std::vector<float> smoothed;
-    smoothElevation(trackData, smoothed, 7);  // window = 15 points
+    smoothElevation(trackData, smoothed, CLIMB_SMOOTH_M);
 
     int startIdx = -1;
     float gainAcc = 0.0f;
@@ -215,18 +229,14 @@ void ClimbAnalyzer::clear()
  *
  * @param lat      Current latitude.
  * @param lon      Current longitude.
- * @param simMode  True when simulation navigation is active (unused).
- * @param simIndex Current simulation track index (unused).
  * @param track    Loaded track points with ele and accumDist populated.
  */
-void ClimbAnalyzer::updatePosition(float lat, float lon, bool simMode, int simIndex, const TrackVector& track)
+void ClimbAnalyzer::updatePosition(float lat, float lon, const TrackVector& track)
 {
     if (track.empty() || !hasClimbs())
         return;
 
     int idx = findClosestTrackPoint(lat, lon, track, lastTrackIdx);
-    (void)simMode;
-    (void)simIndex;
     if (idx < 0)
         return;
 
@@ -279,7 +289,9 @@ void ClimbAnalyzer::updatePosition(float lat, float lon, bool simMode, int simIn
 
     float segEndEle = track[activeSeg->endIdx].ele;
     float curEle    = track[idx].ele;
-    float gainRem   = (segEndEle > curEle) ? (segEndEle - curEle) : 0.0f;
+    float gainRem   = activeSeg->totalGain;
+    if (curDist >= segStartDist)
+        gainRem = std::clamp(segEndEle - curEle, 0.0f, activeSeg->totalGain);
     int   ahead     = (idx + 5 < (int)track.size()) ? idx + 5 : (int)track.size() - 1;
     float ddist     = track[ahead].accumDist - curDist;
     float dele      = track[ahead].ele - curEle;
@@ -304,8 +316,10 @@ void ClimbAnalyzer::updatePosition(float lat, float lon, bool simMode, int simIn
     lv_subject_set_int(&subject_climb_dist,  (int32_t)distRem);
     lv_subject_set_int(&subject_climb_gain,  (int32_t)gainRem);
     lv_subject_set_int(&subject_climb_grade, (int32_t)(grade * 10.0f));
-    if (lv_subject_get_int(&subject_climb_active) != 1)
-        lv_subject_set_int(&subject_climb_active, 1);
+    const bool wasHidden = lv_subject_get_int(&subject_climb_active) != 1;
+    lv_subject_set_int(&subject_climb_active, 1);
     if (lv_subject_get_int(&subject_climb_idx) != (int32_t)idx)
         lv_subject_set_int(&subject_climb_idx, (int32_t)idx);
+    else if (wasHidden)
+        lv_subject_notify(&subject_climb_idx);
 }

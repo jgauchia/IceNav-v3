@@ -2,12 +2,13 @@
  * @file gpsMath.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Math and various functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <cmath>
 #include "esp_timer.h"
@@ -20,8 +21,7 @@
 #endif
 
 #define EARTH_RADIUS 6378137.0f          /**< Earth radius in meters */
-#define METER_PER_PIXELS 156543.03f      /**< Meters per pixel at zoom level 0 (latitude 0) */
-#define LUT_SIZE 65536                      /**< Number of entries in the lookup tables */
+#define LUT_SIZE 4096                       /**< Number of entries in the lookup tables */
 static const float LUT_RES = (TWO_PI / (float)LUT_SIZE); /**< Angular resolution (radians per LUT step) */
 
 // Lookup tables (allocated in PSRAM if available, else in normal RAM)
@@ -69,6 +69,15 @@ static inline __attribute__((always_inline)) float sinLUT(float rad)
     if (!sinLut)
         return sinf(rad);
 
+    // sin is odd: look up |rad| so small negative angles are not
+    // rounded to the float grid near 2*PI by the wrap below
+    float sign = 1.0f;
+    if (rad < 0.0f)
+    {
+        rad = -rad;
+        sign = -1.0f;
+    }
+
     rad -= TWO_PI * floorf(rad / TWO_PI);
     if (rad < 0.0f)
         rad += TWO_PI;
@@ -83,7 +92,7 @@ static inline __attribute__((always_inline)) float sinLUT(float rad)
 
     float result = sinLut[idx_low] * (1.0f - frac) + sinLut[idx_high] * frac;
 
-    return result;
+    return sign * result;
 }
 
 /**
@@ -96,6 +105,9 @@ static inline __attribute__((always_inline)) float cosLUT(float rad)
 {
 	if (!cosLut)
 		return cosf(rad);
+
+	// cos is even: same reason as in sinLUT()
+	rad = fabsf(rad);
 
 	// Normalize angle to [0, TWO_PI)
 	rad -= TWO_PI * floorf(rad / TWO_PI);
@@ -122,3 +134,4 @@ float calcCourse(float lat1, float lon1, float lat2, float lon2);
 float calcAngleDiff(float a, float b);
 char *latFormatString(float lat);
 char *lonFormatString(float lon);
+const char *formatDistance(int meters, char *buf, size_t bufSize);

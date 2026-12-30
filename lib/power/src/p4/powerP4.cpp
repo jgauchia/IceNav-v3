@@ -2,8 +2,8 @@
  * @file powerP4.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief ESP32-P4 power management implementation
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "sdkconfig.h"
@@ -17,6 +17,7 @@
 #include <freertos/task.h>
 #include <esp_sleep.h>
 #include "tft.hpp"
+#include "display.hpp"
 #include "storage.hpp"
 #include "../../../../include/hal.hpp"
 #include "lvgl.h"
@@ -38,6 +39,11 @@ static const char *TAG = "POWER";
 RTC_DATA_ATTR time_t rtcSavedTime = 0;
 RTC_DATA_ATTR bool   rtcTimeValid = false;
 
+/**
+ * @brief Reads the boot button level, honoring INVERT_BOOT_PIN.
+ *
+ * @return 0 when pressed.
+ */
 static inline uint8_t getBootPin()
 {
     #ifdef INVERT_BOOT_PIN
@@ -60,26 +66,43 @@ static inline uint8_t getBootPin()
 class PowerP4 : public IPower
 {
 public:
+    /**
+     * @brief Enters light sleep and restores the display and tasks on wake.
+     */
     void suspend() override
     {
         int brightness = tft.getBrightness();
         closeMsg();
         lv_refr_now(display_drv);
-        tftOff();
 
         suspendAllTasks();
 
+        display().sleepOff();
+
         powerLightSleep();
 
-        resumeAllTasks();
+        display().sleepOn(0);
+        // The resumed panel created fresh frame buffers; re-bind them before the repaints.
+        lvglRestoreDrawBuffers();
+        #ifdef PANEL_BUS_DSI
+            // The bridge alternates the two panel framebuffers, so both need the frame.
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(display_drv);
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(display_drv);
+        #endif
+        display().setBrightness(brightness);
 
-        tftOn(brightness);
+        resumeAllTasks();
         // Wait for button release after wake (getBootPin returns 0 = pressed)
         while (getBootPin() == 0)
             vTaskDelay(pdMS_TO_TICKS(5));
         ESP_LOGV(TAG, "Exited sleep mode");
     }
 
+    /**
+     * @brief Powers off the peripherals and enters deep sleep.
+     */
     void shutdown() override
     {
         powerOffPeripherals();
@@ -157,6 +180,8 @@ private:
 
 /**
  * @brief Provides the P4 power implementation as the Layer-1 .
+ *
+ * @return The P4 power implementation.
  */
 IPower &power()
 {

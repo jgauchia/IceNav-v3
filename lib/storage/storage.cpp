@@ -2,11 +2,12 @@
  * @file storage.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Storage definition and functions
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "storage.hpp"
+#include "dirCache.hpp"
 #include "../../include/hal.hpp"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -14,7 +15,6 @@
 #include "driver/sdspi_host.h"
 #include "esp_memory_utils.h"
 #include "esp_littlefs.h"
-#include <cmath>
 #include <cstdio>
 
 #define SD_OCR_SDHC_CAP (1 << 30) /**< SD card SDHC capacity flag */
@@ -23,32 +23,8 @@ static const char *TAG = "STORAGE";
 
 Storage storage;
 
-/**
- * @brief Formats a byte size as a human-readable string with appropriate units.
- *
- * @details Converts a size in bytes to a string with units (B, KB, MB, GB, TB), using
- * 			two decimal places of precision.
- *
- * @param size Size in bytes
- * @return std::string Human-readable string (e.g. "12.34 MB")
- */
 namespace 
 {
-	std::string formatSize(uint64_t size)
-	{
-		static const char *suffixes[] = {"B","KB","MB","GB","TB"};
-		int order = 0;
-		double formatted_size = static_cast<double>(size);
-		while (formatted_size >= 1024 && order < sizeof(suffixes) / sizeof(suffixes[0]) - 1)
-		{
-			order++;
-			formatted_size /= 1024;
-		}
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%.2f %s", formatted_size, suffixes[order]);
-		return std::string(buf);
-	}
-
 	/**
 	 * @brief Reads exactly size bytes from a file descriptor.
 	 *
@@ -112,7 +88,45 @@ esp_err_t Storage::initSD()
 		return ESP_ERR_NO_MEM;
 	}
 
-	#if CONFIG_IDF_TARGET_ESP32P4
+	#ifdef SDMMC_1BIT
+		esp_err_t ret;
+
+		sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+		host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+
+		sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+		slot_config.width = 1;
+		slot_config.clk = (gpio_num_t)SD_CLK;
+		slot_config.cmd = (gpio_num_t)SD_CMD;
+		slot_config.d0 = (gpio_num_t)SD_D0;
+		#ifdef SDMMC_SLOT_FLAG_INTERNAL_PULLUP
+			slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+		#endif
+
+		ESP_LOGI(TAG, "Initializing SD card (SDMMC 1-bit)");
+
+		esp_vfs_fat_mount_config_t mount_config = {
+			.format_if_mount_failed = false,
+			.max_files = 20,
+			.allocation_unit_size = 0
+		};
+
+		ret = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot_config, &mount_config, &card);
+		if (ret != ESP_OK)
+		{
+			if (ret == ESP_FAIL)
+				ESP_LOGE(TAG, "Failed to mount filesystem.");
+			else
+				ESP_LOGE(TAG, "Failed to initialize the card (%s).", esp_err_to_name(ret));
+			return ret;
+		}
+
+		ESP_LOGI(TAG, "SD card initialized successfully");
+		sdmmc_card_print_info(stdout, card);
+		DirCache::attach(card);
+		isSdLoaded = true;
+		return ESP_OK;
+	#elif CONFIG_IDF_TARGET_ESP32P4
 		esp_err_t ret;
 
 		sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -166,6 +180,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -191,6 +206,11 @@ esp_err_t Storage::initSD()
 		};
 
 		host.max_freq_khz = 20000;
+
+		// Without it the driver allocates a sector of internal RAM on every access
+		// to non-DMA memory, and the access fails when WiFi has used it all
+		static void *sectorBuffer = heap_caps_malloc(SD_SECTOR_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+		host.dma_aligned_buffer = sectorBuffer;
 
 		ret = spi_bus_initialize((spi_host_device_t)host.slot, &bus_cfg, SPI_DMA_CH_AUTO);
 		if (ret != ESP_OK)
@@ -221,6 +241,7 @@ esp_err_t Storage::initSD()
 		{
 			ESP_LOGI(TAG, "SD card initialized successfully");
 			sdmmc_card_print_info(stdout, card);
+			DirCache::attach(card);
 			isSdLoaded = true;
 			return ESP_OK;
 		}
@@ -255,9 +276,16 @@ void Storage::deinitSD()
 	if (!isSdLoaded)
 		return;
 
-	#if CONFIG_IDF_TARGET_ESP32P4 || !defined(SPI_SHARED)
+	#if defined(SDMMC_1BIT) || CONFIG_IDF_TARGET_ESP32P4 || !defined(SPI_SHARED)
 		if (card != nullptr)
-			esp_vfs_fat_sdcard_unmount("/sdcard", card);
+		{
+			esp_err_t err = esp_vfs_fat_sdcard_unmount("/sdcard", card);
+			if (err != ESP_OK)
+				ESP_LOGE(TAG, "Failed to unmount the SD card (%s).", esp_err_to_name(err));
+			else
+				DirCache::detach();
+			card = nullptr;
+		}
 	#else
 		SD.end();
 	#endif
@@ -317,65 +345,44 @@ esp_err_t Storage::initSPIFFS()
 /**
  * @brief Get SD card information
  *
- * @return SDCardInfo structure containing SD card details
+ * @return Card type and space, all zero without a card
  */
 SDCardInfo Storage::getSDCardInfo()
 {
 	SDCardInfo info;
 
+	if (!isSdLoaded)
+		return info;
+
 	#ifndef SPI_SHARED
-		if (card != nullptr)
+		FATFS *fs;
+		DWORD freeClusters;
+
+		info.cardType = (card->ocr & SD_OCR_SDHC_CAP) ? "SDHC/SDXC" : "SDSC";
+		if (f_getfree("0:", &freeClusters, &fs) != FR_OK)
 		{
-			info.name = std::string(reinterpret_cast<const char*>(card->cid.name));
-			info.capacity = formatSize((uint64_t)(card->csd.capacity) * card->csd.sector_size);
-			info.sector_size = card->csd.sector_size;
-			info.read_block_len = card->csd.read_block_len;
-			info.card_type = (card->ocr & SD_OCR_SDHC_CAP) ? "SDHC/SDXC" : "SDSC";
-
-			FATFS *fs;
-			DWORD fre_clust;
-			DWORD tot_sect;
-
-			if (f_getfree("0:", &fre_clust, &fs) == FR_OK)
-			{
-				tot_sect = (fs->n_fatent - 2) * fs->csize;
-				uint64_t total_space_bytes = (uint64_t)tot_sect * 512;
-				uint64_t free_space_bytes = (uint64_t)(fre_clust * fs->csize) * 512;
-				uint64_t used_space_bytes = total_space_bytes - free_space_bytes;
-
-				info.total_space = formatSize(total_space_bytes);
-				info.free_space = formatSize(free_space_bytes);
-				info.used_space = formatSize(used_space_bytes);
-			}
-			else
-			{
-				ESP_LOGE(TAG, "Failed to get filesystem info");
-				info.total_space = "0 B";
-				info.free_space = "0 B";
-				info.used_space = "0 B";
-			}
+			ESP_LOGE(TAG, "Failed to get filesystem info");
+			return info;
 		}
-		else
-			ESP_LOGE(TAG, "SD Card not initialized");
+		const uint64_t clusterBytes = (uint64_t)fs->csize * SD_SECTOR_SIZE;
+		info.totalBytes = (fs->n_fatent - 2) * clusterBytes;
+		info.freeBytes = freeClusters * clusterBytes;
 	#else
-		uint8_t cardType = SD.cardType();
+		const uint8_t cardType = SD.cardType();
 		if (cardType == CARD_MMC)
-			info.card_type = "MMC";
+			info.cardType = "MMC";
 		else if (cardType == CARD_SD)
-			info.card_type = "SDSC";
+			info.cardType = "SDSC";
 		else if (cardType == CARD_SDHC)
-			info.card_type = "SDHC";
+			info.cardType = "SDHC";
 		else
-			info.card_type = "UNKNOWN";
-
-		info.total_space = formatSize(SD.cardSize());
-		info.free_space = formatSize((SD.totalBytes() - SD.usedBytes()));
-		info.used_space = formatSize(SD.usedBytes());  
+			info.cardType = "UNKNOWN";
+		info.totalBytes = SD.totalBytes();
+		info.freeBytes = info.totalBytes - SD.usedBytes();
 	#endif
 
 	return info;
 }
-
 
 /**
  * @brief Check if SD card is loaded
@@ -402,6 +409,34 @@ FILE *Storage::open(const char *path, const char *mode)
 	FILE *file = fopen(path, mode);
 	xSemaphoreGive(sdMutex);
 	return file;
+}
+
+/**
+ * @brief Open a file that is one of many of the same folders, such as a map tile
+ *
+ * @details The folders are searched in memory. Give it back with releaseDirCache().
+ *
+ * @param path File path
+ * @return FILE* pointer open for reading, or nullptr on failure
+ */
+FILE *Storage::openCached(const char *path)
+{
+	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+		return nullptr;
+
+	DirCache::beginSearch();
+	FILE *file = fopen(path, "rb");
+	DirCache::endSearch();
+	xSemaphoreGive(sdMutex);
+	return file;
+}
+
+/**
+ * @brief Free the memory openCached() uses
+ */
+void Storage::releaseDirCache()
+{
+	DirCache::release();
 }
 
 /**
@@ -614,65 +649,20 @@ bool Storage::rmdir(const char *path)
 }
 
 /**
- * @brief Set the file position indicator
+ * @brief Rename or move a file
  *
- * @param file FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of fseek (0 on success, nonzero on error)
+ * @param from Current path
+ * @param to   New path; it must not exist
+ * @return true on success, false on failure
  */
-int Storage::seek(FILE *file, long offset, int whence)
+bool Storage::rename(const char *from, const char *to)
 {
-	if (!file)
-		return -1;
-
 	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
+		return false;
 
-	int res = fseek(file, offset, whence);
+	int res = ::rename(from, to);
 	xSemaphoreGive(sdMutex);
-	return res;
-}
-
-size_t Storage::seekAndRead(FILE *file, long offset, uint8_t *buffer, size_t size)
-{
-    if (!file || !buffer)
-        return 0;
-    size_t totalRead = 0;
-    if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-    {
-        ESP_LOGW(TAG, "seekAndRead: mutex timeout (off=%ld %u B)", offset, (unsigned)size);
-        return 0;
-    }
-    if (esp_ptr_internal(buffer))
-    {
-        fseek(file, offset, SEEK_SET);
-        totalRead = fread(buffer, 1, size, file);
-    }
-    else if (dmaBuffer)
-    {
-        long alignedOffset = offset - (offset % SD_SECTOR_SIZE);
-        size_t prefix = (size_t)(offset - alignedOffset);
-        fseek(file, alignedOffset, SEEK_SET);
-
-        size_t firstSkip = prefix;
-        while (totalRead < size)
-        {
-            size_t want = size - totalRead + firstSkip;
-            size_t toRead = (want > DMA_BUF_SIZE) ? DMA_BUF_SIZE : want;
-            size_t r = fread(dmaBuffer, 1, toRead, file);
-            if (r <= firstSkip)
-                break;
-            size_t usable = r - firstSkip;
-            if (usable > size - totalRead)
-                usable = size - totalRead;
-            memcpy(buffer + totalRead, dmaBuffer + firstSkip, usable);
-            totalRead += usable;
-            firstSkip = 0;
-        }
-    }
-    xSemaphoreGive(sdMutex);
-    return totalRead;
+	return res == 0;
 }
 
 /**
@@ -737,24 +727,42 @@ size_t Storage::readDirect(FILE* file, char* buffer, size_t size)
 }
 
 /**
- * @brief Set the file position using the VFS descriptor directly.
+ * @brief Write to a file using the VFS descriptor directly.
  *
- * @param file   FILE* pointer
- * @param offset Offset in bytes
- * @param whence Position from where offset is added (SEEK_SET, SEEK_CUR, SEEK_END)
- * @return Result of lseek (resulting offset on success, -1 on error)
+ * @details Staged through the internal DMA buffer: from PSRAM the driver writes one sector at a time.
+ * 			Not to be mixed with write() on the same file.
+ *
+ * @param file   FILE* pointer to the open file
+ * @param buffer Pointer to the data
+ * @param size   Number of bytes to write
+ * @return size_t Number of bytes successfully written
  */
-int Storage::seekDirect(FILE* file, long offset, int whence)
+size_t Storage::writeDirect(FILE* file, const uint8_t* buffer, size_t size)
 {
-	if (!file)
-		return -1;
+	if (!file || !buffer || !dmaBuffer)
+		return 0;
 
 	if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE)
-		return -1;
+	{
+		ESP_LOGW(TAG, "writeDirect: mutex timeout (%u B)", (unsigned)size);
+		return 0;
+	}
 
-	int res = (int)lseek(fileno(file), offset, whence);
+	const int fd = fileno(file);
+	size_t totalWritten = 0;
+	while (totalWritten < size)
+	{
+		const size_t toWrite = (size - totalWritten > DMA_BUF_SIZE) ? DMA_BUF_SIZE : (size - totalWritten);
+		memcpy(dmaBuffer, buffer + totalWritten, toWrite);
+		const ssize_t written = ::write(fd, dmaBuffer, toWrite);
+		if (written > 0)
+			totalWritten += written;
+		if (written != (ssize_t)toWrite)
+			break;
+	}
+
 	xSemaphoreGive(sdMutex);
-	return res;
+	return totalWritten;
 }
 
 /**

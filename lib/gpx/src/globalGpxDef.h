@@ -2,8 +2,8 @@
  * @file globalGpxDef.h
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Global GPX Variables
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -25,7 +25,7 @@ struct wayPoint
 {
     float     lat;     /**< Latitude of the waypoint. */
     float     lon;     /**< Longitude of the waypoint. */
-    float     ele;     /**< Elevation of the waypoint. */
+    float     ele;     /**< Elevation of the waypoint; NAN when nothing measured it. */
     char*     time;    /**< Timestamp of the waypoint (ISO 8601). */
     char*     name;    /**< Name of the waypoint. */
     char*     desc;    /**< Description of the waypoint. */
@@ -37,6 +37,8 @@ struct wayPoint
     float     vdop;    /**< Vertical dilution of precision. */
     float     pdop;    /**< Position dilution of precision. */
     float     accumDist; /**< Accumulated distance from start (meters). */
+    int32_t   worldX = 0; /**< Map projection X of lon, 0 until the track is first drawn. */
+    int32_t   worldY = 0; /**< Map projection Y of lat, 0 until the track is first drawn. */
 };
 
 /**
@@ -68,6 +70,7 @@ enum gpxAction_t
 {
     WPT_NONE,   /**< No waypoint action. */
     WPT_ADD,    /**< Add a new waypoint. */
+    WPT_MARK,   /**< Add the place marked on the map. */
     GPX_LOAD,   /**< Load waypoints from GPX file. */
     GPX_EDIT,   /**< Edit an existing waypoint. */
     GPX_DEL,    /**< Delete a waypoint. */

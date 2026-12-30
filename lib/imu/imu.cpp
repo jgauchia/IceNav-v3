@@ -2,8 +2,8 @@
  * @file imu.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  IMU definition and functions - Native ESP-IDF driver
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "imu.hpp"
@@ -142,49 +142,24 @@ void MPU6050_Driver::setGyroRange(uint8_t range)
 /**
  * @brief Reads accelerometer data.
  *
- * @details Reads raw 16-bit values from ACCEL_XOUT, ACCEL_YOUT, ACCEL_ZOUT registers
- *          and converts to g units using current scale factor.
+ * @details Reads the three axes in a single I2C transaction and converts to g units
+ *          using current scale factor.
  *
  * @param x Reference for X-axis acceleration in g.
  * @param y Reference for Y-axis acceleration in g.
  * @param z Reference for Z-axis acceleration in g.
+ * @return False when the read failed or all the axes are 0, which gravity makes impossible.
  */
-void MPU6050_Driver::getAccel(float &x, float &y, float &z)
+bool MPU6050_Driver::getAccel(float &x, float &y, float &z)
 {
-    x = read16(0x3B) / accelScale;
-    y = read16(0x3D) / accelScale;
-    z = read16(0x3F) / accelScale;
-}
+    uint8_t buffer[6];
+    if (!readBytes(0x3B, buffer, 6))
+        return false;
 
-/**
- * @brief Reads gyroscope data.
- *
- * @details Reads raw 16-bit values from GYRO_XOUT, GYRO_YOUT, GYRO_ZOUT registers
- *          and converts to degrees per second using current scale factor.
- *
- * @param x Reference for X-axis angular velocity in °/s.
- * @param y Reference for Y-axis angular velocity in °/s.
- * @param z Reference for Z-axis angular velocity in °/s.
- */
-void MPU6050_Driver::getGyro(float &x, float &y, float &z)
-{
-    x = read16(0x43) / gyroScale;
-    y = read16(0x45) / gyroScale;
-    z = read16(0x47) / gyroScale;
-}
-
-/**
- * @brief Reads internal temperature sensor.
- *
- * @details Reads raw 16-bit value from TEMP_OUT register and applies
- *          conversion formula: Temperature = (raw / 340.0) + 36.53
- *
- * @return Temperature in degrees Celsius.
- */
-float MPU6050_Driver::getTemp()
-{
-    int16_t raw = read16(0x41);
-    return (raw / 340.0f) + 36.53f;
+    x = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
+    y = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
+    z = (int16_t)((buffer[4] << 8) | buffer[5]) / accelScale;
+    return x != 0.0f || y != 0.0f || z != 0.0f;
 }
 
 /**
@@ -201,12 +176,14 @@ float MPU6050_Driver::getTemp()
  * @param gy Reference for Y-axis angular velocity in °/s.
  * @param gz Reference for Z-axis angular velocity in °/s.
  * @param temp Reference for temperature in °C.
+ * @return False when the read failed; the references are left untouched.
  */
-void MPU6050_Driver::readAll(float &ax, float &ay, float &az,
+bool MPU6050_Driver::readAll(float &ax, float &ay, float &az,
                               float &gx, float &gy, float &gz, float &temp)
 {
     uint8_t buffer[14];
-    readBytes(0x3B, buffer, 14);
+    if (!readBytes(0x3B, buffer, 14))
+        return false;
 
     ax = (int16_t)((buffer[0] << 8) | buffer[1]) / accelScale;
     ay = (int16_t)((buffer[2] << 8) | buffer[3]) / accelScale;
@@ -216,6 +193,7 @@ void MPU6050_Driver::readAll(float &ax, float &ay, float &az,
     gx = (int16_t)((buffer[8] << 8) | buffer[9]) / gyroScale;
     gy = (int16_t)((buffer[10] << 8) | buffer[11]) / gyroScale;
     gz = (int16_t)((buffer[12] << 8) | buffer[13]) / gyroScale;
+    return true;
 }
 
 /**

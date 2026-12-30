@@ -2,8 +2,8 @@
  * @file inputP4.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief ESP32-P4 touch input implementation (LovyanGFX)
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "sdkconfig.h"
@@ -19,6 +19,13 @@
 class InputP4 : public IInput
 {
 public:
+    /**
+     * @brief Reads the current touch points.
+     *
+     * @param points Output array.
+     * @param max Capacity of the array.
+     * @return Number of points reported by the panel.
+     */
     int readTouch(TouchPoint *points, uint8_t max) override
     {
         lgfx::touch_point_t raw[MAX_RAW_POINTS];
@@ -41,6 +48,8 @@ private:
 
 /**
  * @brief Provides the P4 input implementation as the Layer-1 .
+ *
+ * @return The P4 input implementation.
  */
 IInput &input()
 {

@@ -2,8 +2,8 @@
  * @file i2c_driver_base.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Base class for I2C peripheral drivers
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -27,7 +27,7 @@
  * @class I2CDriverBase
  * @brief Provides common single-byte and multi-byte I2C helpers for peripheral drivers.
  *
- * @details Drivers inherit protected access to read8/write8/read16/read16LE/
+ * @details Drivers inherit protected access to read8/write8/read16LE/
  *          readBytes. On boards where the touch panel is I2C (TOUCH_CAPACITIVE),
  *          calling beginShared() makes every helper dispatch to lgfx::i2c, reusing
  *          the bus already owned by LovyanGFX. Otherwise (or before beginShared()
@@ -90,30 +90,15 @@ protected:
      * @param reg    Starting register address.
      * @param buffer Destination buffer.
      * @param len    Number of bytes to read.
+     * @return True when the read succeeded.
      */
-    void readBytes(uint8_t reg, uint8_t *buffer, size_t len)
+    bool readBytes(uint8_t reg, uint8_t *buffer, size_t len)
     {
         #ifdef TOUCH_CAPACITIVE
             if (i2cPort >= 0)
-            {
-                lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len);
-                return;
-            }
+                return lgfx::i2c::readRegister(i2cPort, i2cAddr, reg, buffer, len).has_value();
         #endif
-        i2c.readBytes(i2cAddr, reg, buffer, len);
-    }
-
-    /**
-     * @brief Reads a 16-bit value (MSB first).
-     *
-     * @param reg Starting register address.
-     * @return 16-bit signed value.
-     */
-    int16_t read16(uint8_t reg)
-    {
-        uint8_t buf[2];
-        readBytes(reg, buf, 2);
-        return static_cast<int16_t>((buf[0] << 8) | buf[1]);
+        return i2c.readBytes(i2cAddr, reg, buffer, len) == len;
     }
 
     /**
@@ -124,7 +109,7 @@ protected:
      */
     uint16_t read16LE(uint8_t reg)
     {
-        uint8_t buf[2];
+        uint8_t buf[2] = {0, 0};
         readBytes(reg, buf, 2);
         return static_cast<uint16_t>((buf[1] << 8) | buf[0]);
     }

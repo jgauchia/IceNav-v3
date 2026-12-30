@@ -2,8 +2,8 @@
  * @file splashScr.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief  Splash screen - NOT LVGL
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -28,7 +28,7 @@
 inline constexpr const char* statusLine1 = "Model:%s %dMhz";             /**< Format string for model and CPU frequency */
 inline constexpr const char* statusLine2 = "Free mem:%uK %u%%";          /**< Format string for free memory in KB and percentage */
 inline constexpr const char* statusLine3 = "PSRAM: %u - Used PSRAM: %u"; /**< Format string for PSRAM total and used */
-inline constexpr const char* statusLine4 = "Firmware v.%s rev.%s";       /**< Format string for firmware version and revision */
+inline constexpr const char* statusLine4 = "Firmware v%s";               /**< Format string for firmware version */
 inline constexpr const char* statusLine5 = "ENV: %s";                    /**< Format string for environment information */
 
 extern lv_obj_t *splashScr;

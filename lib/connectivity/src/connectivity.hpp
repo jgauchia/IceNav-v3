@@ -2,8 +2,8 @@
  * @file connectivity.hpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief Layer-1 connectivity interface
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #pragma once
@@ -30,6 +30,21 @@ public:
     virtual void setPins() {}
     virtual void begin() = 0;
     virtual bool isConnected() = 0;
+
+    /**
+     * @brief Turns the radio off for a while. Its current deflects the compass.
+     */
+    virtual void pause() {}
+
+    /**
+     * @brief Turns the radio on again and reconnects, if pause() turned it off.
+     */
+    virtual void resume() {}
+
+    /**
+     * @brief Turns the radio off until the next restart when it has been too long without a network.
+     */
+    virtual void update() {}
 };
 
 IConnectivity &connectivity();

@@ -2,8 +2,8 @@
  * @file notifyBar.cpp
  * @author Jordi Gauchía (jgauchia@jgauchia.com)
  * @brief LVGL - Notify Bar Screen
- * @version 0.3.3
- * @date 2026-10
+ * @version 0.4.0
+ * @date 2026-12
  */
 
 #include "notifyBar.hpp"
@@ -23,8 +23,6 @@ lv_obj_t *temp;               /**< Temperature display object. */
 lv_obj_t *wifi;               /**< WiFi status object. */
 
 extern Storage storage;
-extern Battery battery;
-extern Gps gps;
 
 /**
  * @brief Observer callback for battery icon updates
@@ -138,6 +136,9 @@ static void fixModeObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 
 /**
  * @brief LED animation callback for GPS Fix indicator
+ *
+ * @param var LED object.
+ * @param v   Brightness for this step.
  */
 static void ledAnimCb(void * var, int32_t v)
 {
