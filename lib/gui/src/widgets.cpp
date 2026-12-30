@@ -146,8 +146,12 @@ static lv_draw_buf_t *getScaledIcon(const void *src, int32_t scale)
 static void scaledIconExtDrawEvent(lv_event_t *e)
 {
     lv_obj_t *img = (lv_obj_t *)lv_event_get_current_target(e);
-    int32_t overflowX = (lv_image_get_src_width(img) - lv_obj_get_width(img) + 1) / 2;
-    int32_t overflowY = (lv_image_get_src_height(img) - lv_obj_get_height(img) + 1) / 2;
+    int32_t width = lv_image_get_src_width(img);
+    int32_t height = lv_image_get_src_height(img);
+    if (lv_image_get_rotation(img) != 0)
+        width = height = lv_sqrt32(width * width + height * height) + 1;
+    int32_t overflowX = (width - lv_obj_get_width(img) + 1) / 2;
+    int32_t overflowY = (height - lv_obj_get_height(img) + 1) / 2;
     int32_t overflow = LV_MAX(overflowX, overflowY);
     if (overflow > 0)
         lv_event_set_ext_draw_size(e, overflow);
@@ -657,7 +661,8 @@ void mapSpeedWidget(lv_obj_t *screen)
 /**
  * @brief Observer callback for map mini-compass
  *
- * @details Updates the map mini compass image rotation based on the current heading.
+ * @details Updates the map mini compass image rotation based on the current heading. On a map moved by hand,
+ *          placeNavArrow() turns it with the map.
  *
  * @param observer Pointer to the observer.
  * @param subject Pointer to the subject containing the heading.
@@ -668,7 +673,7 @@ static void miniCompassObserverCb(lv_observer_t *observer, lv_subject_t *subject
     if (img == NULL) 
         return;
 
-    if (mapSet.compassRotation) 
+    if (mapSet.compassRotation && lv_subject_get_int(&subject_map_state) == MAP_MODE_FOLLOW)
     {
         int32_t heading_val = lv_subject_get_int(subject);
         lv_image_set_rotation(img, -(heading_val * 10));

@@ -11,6 +11,7 @@
 #include <freertos/task.h>
 #include "gpsMath.hpp"
 #include "navContext.hpp"
+#include <cmath>
 #include <new>
 
 static constexpr float TURN_WINDOW_M   = 20.0f;  /**< Distance looked at before and after a point to get its turn */
@@ -58,9 +59,102 @@ GPXParser::GPXParser() : filePath("") {}
 GPXParser::~GPXParser() {}
 
 /**
+ * @brief Walks the tags of a GPX file, wherever its lines break.
+ */
+class TagReader
+{
+    public:
+        explicit TagReader(FILE* file) : file(file) {}
+        bool next();
+        bool is(const char* name) const;
+
+        std::string text; /**< Raw text before the tag, with its CDATA sections */
+        std::string tag;  /**< Tag with its attributes, without the angle brackets */
+
+    private:
+        bool readUntil(char stop, std::string& out);
+
+        FILE* file;
+        char block[512];
+        size_t used = 0;
+        size_t filled = 0;
+};
+
+/**
+ * @brief Adds what comes up to a character, itself included.
+ *
+ * @param stop Character to look for.
+ * @param out Text to add it to.
+ * @return False when the file ends before.
+ */
+bool TagReader::readUntil(char stop, std::string& out)
+{
+    while (true)
+    {
+        if (used == filled)
+        {
+            used = 0;
+            filled = fread(block, 1, sizeof(block), file);
+            if (filled == 0)
+                return false;
+        }
+        const char* from = block + used;
+        const char* found = (const char*)memchr(from, stop, filled - used);
+        const size_t length = found ? found - from + 1 : filled - used;
+        out.append(from, length);
+        used += length;
+        if (found)
+            return true;
+    }
+}
+
+/**
+ * @brief Goes to the next tag, skipping the comments and declarations.
+ *
+ * @return False at the end of the file.
+ */
+bool TagReader::next()
+{
+    text.clear();
+    while (readUntil('<', text))
+    {
+        text.pop_back();
+        tag.clear();
+        if (!readUntil('>', tag))
+            return false;
+        if (tag.size() > 1 && tag[0] != '!' && tag[0] != '?')
+        {
+            tag.pop_back();
+            return true;
+        }
+
+        const bool isCdata = tag.compare(0, 8, "![CDATA[") == 0;
+        const std::string end = isCdata ? "]]>" : tag.compare(0, 3, "!--") == 0 ? "-->" : ">";
+        while (tag.size() < end.size() || tag.compare(tag.size() - end.size(), end.size(), end) != 0)
+            if (!readUntil('>', tag))
+                return false;
+        if (isCdata)
+            text += "<" + tag;
+    }
+    return false;
+}
+
+/**
+ * @brief Tells whether the tag has a name.
+ *
+ * @param name Name, with a leading slash for a closing tag.
+ * @return True for that tag, whatever its attributes.
+ */
+bool TagReader::is(const char* name) const
+{
+    const size_t length = strlen(name);
+    return tag.compare(0, length, name) == 0 && (tag.size() == length || strchr(" \t\r\n/", tag[length]) != nullptr);
+}
+
+/**
  * @brief Decodes the XML entities and CDATA of a raw element text.
  *
- * @details The list is built line by line, while waypoints are searched with
+ * @details The list is built from the raw file, while waypoints are searched with
  *          tinyxml2, so both must see the same name.
  *
  * @param raw Text found between the opening and closing tags.
@@ -110,43 +204,31 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                 FILE* file = fopen(filePath.c_str(), "r");
                 if (file)
                 {
-                    char line[256];
-                    std::string startTag = "<" + std::string(tag);
-                    std::string searchElement = "<" + std::string(element) + ">";
-                    std::string endElement = "</" + std::string(element) + ">";
-                    std::string emptyElement = "<" + std::string(element) + "/>";
-                    bool inTargetTag = false;
-
-                    while (fgets(line, sizeof(line), file))
+                    const std::string endElement = "/" + std::string(element);
+                    TagReader reader(file);
+                    int depth = 0;
+                    while (reader.next())
                     {
-                        const char* hit = strstr(line, startTag.c_str());
-                        if (hit)
+                        const bool selfClosed = reader.tag.back() == '/';
+                        if (depth == 0)
+                            depth = (reader.is(tag) && !selfClosed) ? 1 : 0;
+                        else if (selfClosed)
                         {
-                            char next = hit[startTag.length()];
-                            if (next == '>' || next == ' ' || next == '\t' || next == '\r' || next == '\n')
-                                inTargetTag = true;
-                        }
-
-                        if (inTargetTag && strstr(line, emptyElement.c_str()))
-                        {
-                            elementValue.push_back("");
-                            inTargetTag = false;
-                        }
-
-                        if (inTargetTag)
-                        {
-                            char* s = strstr(line, searchElement.c_str());
-                            if (s)
+                            if (depth == 1 && reader.is(element))
                             {
-                                s += searchElement.length();
-                                char* e = strstr(s, endElement.c_str());
-                                if (e)
-                                {
-                                    elementValue.push_back(decodeXmlText(std::string(s, e - s)));
-                                    inTargetTag = false; // Reset for next tag occurrence
-                                }
+                                elementValue.push_back("");
+                                depth = 0;
                             }
                         }
+                        else if (reader.tag[0] != '/')
+                            depth++;
+                        else if (depth == 2 && reader.is(endElement.c_str()))
+                        {
+                            elementValue.push_back(decodeXmlText(reader.text));
+                            depth = 0;
+                        }
+                        else
+                            depth--;
                     }
                     fclose(file);
                 }
@@ -163,9 +245,10 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
  *
  * @param tag XML tag.
  * @param name Name to match.
+ * @param repeat How many tags with that name to skip.
  * @return true if successful.
  */
-bool GPXParser::deleteTagByName(const char* tag, const char* name)
+bool GPXParser::deleteTagByName(const char* tag, const char* name, int repeat)
 {
     tinyxml2::XMLDocument doc;
     if (doc.LoadFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
@@ -185,7 +268,7 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
         if (!nameElement)
             continue;
         const char* text = nameElement->GetText() ? nameElement->GetText() : "";
-        if (strcmp(text, name) == 0)
+        if (strcmp(text, name) == 0 && repeat-- == 0)
         {
             root->DeleteChild(Tag);
             if (doc.SaveFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
@@ -235,9 +318,10 @@ void releaseWaypoint(wayPoint& wp)
  * @brief Retrieve waypoint details for a given name.
  *
  * @param name Waypoint name.
+ * @param repeat How many waypoints with that name to skip.
  * @return wayPoint structure.
  */
-wayPoint GPXParser::getWaypointInfo(const char* name)
+wayPoint GPXParser::getWaypointInfo(const char* name, int repeat)
 {
     wayPoint wp = {0};
     tinyxml2::XMLDocument doc;
@@ -253,7 +337,7 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
         if (!nameElement)
             continue;
         const char* text = nameElement->GetText() ? nameElement->GetText() : "";
-        if (strcmp(text, name) == 0)
+        if (strcmp(text, name) == 0 && repeat-- == 0)
         {
             wp.name = strdup(text);
             break;
@@ -311,9 +395,13 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     newWpt->SetAttribute(gpxLatElem, formatFloat(wp.lat, 6).c_str());
     newWpt->SetAttribute(gpxLonElem, formatFloat(wp.lon, 6).c_str());
     tinyxml2::XMLElement* element = nullptr;
-    element = doc.NewElement(gpxEleElem);
-    element->SetText(wp.ele);
-    newWpt->InsertEndChild(element);
+    const bool measured = !std::isnan(wp.ele);
+    if (measured)
+    {
+        element = doc.NewElement(gpxEleElem);
+        element->SetText(wp.ele);
+        newWpt->InsertEndChild(element);
+    }
     element = doc.NewElement(gpxTimeElem);
     element->SetText(textFmt);
     newWpt->InsertEndChild(element);
@@ -323,18 +411,21 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     element = doc.NewElement(gpxSrcElem);
     element->SetText(wp.src ? wp.src : "IceNav");
     newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxSatElem);
-    element->SetText(wp.sat);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxHdopElem);
-    element->SetText(wp.hdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxVdopElem);
-    element->SetText(wp.vdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxPdopElem);
-    element->SetText(wp.pdop);
-    newWpt->InsertEndChild(element);
+    if (measured)
+    {
+        element = doc.NewElement(gpxSatElem);
+        element->SetText(wp.sat);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxHdopElem);
+        element->SetText(wp.hdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxVdopElem);
+        element->SetText(wp.vdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxPdopElem);
+        element->SetText(wp.pdop);
+        newWpt->InsertEndChild(element);
+    }
     tinyxml2::XMLElement* lastWpt = root->LastChildElement(gpxWaypointTag);
     if (lastWpt) 
         root->InsertAfterChild(lastWpt, newWpt);
@@ -421,7 +512,7 @@ bool GPXParser::loadTrack(TrackVector& trackData)
 }
 
 /**
- * @brief Parses the track points of the GPX file line by line.
+ * @brief Parses the track points of the GPX file tag by tag.
  *
  * @param trackData Vector to store points.
  * @return true if successful.
@@ -440,59 +531,28 @@ bool GPXParser::loadTrackImpl(TrackVector& trackData)
     if (estimatedPoints > MAX_RESERVED_POINTS)
         estimatedPoints = MAX_RESERVED_POINTS;
     trackData.reserve(estimatedPoints);
-    char line[256];
-    while (fgets(line, sizeof(line), file))
+    TagReader reader(file);
+    auto readCoord = [&](const char* attribute, float& value)
     {
-        if (strstr(line, "<trkpt"))
+        const char* found = strstr(reader.tag.c_str(), attribute);
+        if (found)
+            value = strtof(found + strlen(attribute) + 1, nullptr);
+        return found != nullptr;
+    };
+    bool inPoint = false;
+    while (reader.next())
+    {
+        if (reader.is("trkpt"))
         {
             wayPoint point = {0};
-            bool latFound = false;
-            bool lonFound = false;
-            auto parseAttrs = [&](char* str) {
-                char* pLat = strstr(str, "lat=\"");
-                if (!pLat)
-                    pLat = strstr(str, "lat='");
-                if (pLat)
-                {
-                    point.lat = strtof(pLat + 5, nullptr);
-                    latFound = true;
-                }
-                char* pLon = strstr(str, "lon=\"");
-                if (!pLon)
-                    pLon = strstr(str, "lon='");
-                if (pLon)
-                {
-                    point.lon = strtof(pLon + 5, nullptr);
-                    lonFound = true;
-                }
-            };
-            parseAttrs(line);
-            while ((!latFound || !lonFound) && fgets(line, sizeof(line), file))
-            {
-                if (strstr(line, ">"))
-                    break;
-                parseAttrs(line);
-            }
-            if (latFound && lonFound)
-            {
-                // Child elements may share the line with the opening tag
-                const char* content = strstr(line, "<trkpt");
-                if (!content)
-                    content = line;
-                const char* tagEnd = strchr(content, '>');
-                const bool selfClosed = tagEnd && tagEnd > line && tagEnd[-1] == '/';
-                while (!selfClosed)
-                {
-                    const char* eleStart = strstr(content, "<ele>");
-                    if (eleStart)
-                        point.ele = strtof(eleStart + 5, nullptr);
-                    if (strstr(content, "</trkpt>") || !fgets(line, sizeof(line), file))
-                        break;
-                    content = line;
-                }
+            inPoint = readCoord("lat=", point.lat) && readCoord("lon=", point.lon);
+            if (inPoint)
                 trackData.push_back(point);
-            }
         }
+        else if (reader.is("/trkpt"))
+            inPoint = false;
+        else if (inPoint && reader.is("/ele"))
+            trackData.back().ele = strtof(reader.text.c_str(), nullptr);
     }
     fclose(file);
     if (!trackData.empty())

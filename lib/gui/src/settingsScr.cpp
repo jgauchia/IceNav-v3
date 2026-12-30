@@ -10,8 +10,6 @@
 #include "display.hpp"
 #include "connectivity.hpp"
 
-bool needReboot = false; /**< Flag to indicate if a system reboot is required */
-
 #ifdef ENABLE_COMPASS
     extern Compass compass;
 #endif

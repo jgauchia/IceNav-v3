@@ -52,11 +52,11 @@ class GPXParser
         ~GPXParser();
 
         template <typename T>
-        bool editTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& oldValue, const T& newValue);
+        bool editTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& oldValue, const T& newValue, int repeat);
 
         static std::map<std::string, std::vector<std::string>> getTagElementList(const char* tag, const char* element, const std::string& folderPath);
-        bool deleteTagByName(const char* tag, const char* name);
-        wayPoint getWaypointInfo(const char* name);
+        bool deleteTagByName(const char* tag, const char* name, int repeat);
+        wayPoint getWaypointInfo(const char* name, int repeat);
         bool addWaypoint(const wayPoint& wp);
         bool loadTrack(TrackVector& trackData);
         std::vector<TurnPoint> getTurnPointsSlidingWindow(const TrackVector& trackData);
@@ -78,10 +78,11 @@ void releaseWaypoint(wayPoint& wp);
 * @param element XML element name (can be nullptr).
 * @param oldValue Old value to find.
 * @param newValue New value to replace with.
+* @param repeat How many tags with the old value to skip.
 * @return true if the edit was successful, false otherwise.
 */
 template <typename T>
-bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& oldValue, const T& newValue)
+bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const char* element, const T& oldValue, const T& newValue, int repeat)
 {
     tinyxml2::XMLDocument doc;
     tinyxml2::XMLError result = doc.LoadFile(filePath.c_str());
@@ -110,7 +111,7 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         if (attribute)
         {
             const char* attrValue = tagElement->Attribute(attribute);
-            if (attrValue && oldValueStr == attrValue)
+            if (attrValue && oldValueStr == attrValue && repeat-- == 0)
             {
                 tagElement->SetAttribute(attribute, newValueStr.c_str()); 
                 result = doc.SaveFile(filePath.c_str());
@@ -125,7 +126,7 @@ bool GPXParser::editTagAttrOrElem(const char* tag, const char* attribute, const 
         else if (element)
         {
             tinyxml2::XMLElement* childElement = tagElement->FirstChildElement(element);
-            if (childElement && oldValueStr == (childElement->GetText() ? childElement->GetText() : ""))
+            if (childElement && oldValueStr == (childElement->GetText() ? childElement->GetText() : "") && repeat-- == 0)
             {
                 childElement->SetText(newValueStr.c_str());
                 result = doc.SaveFile(filePath.c_str());

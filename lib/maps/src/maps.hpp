@@ -136,6 +136,7 @@ private:
     static uint32_t lat2tiley(float f_lat, uint8_t zoom);
     static float tilex2lon(uint32_t tileX, uint8_t zoom);
     static float tiley2lat(uint32_t tileY, uint8_t zoom);
+    static void worldToLatLon(double worldX, double worldY, uint8_t zoom, float& lat, float& lon);
 
     tileBounds getTileBounds(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     ScreenCoord coord2ScreenPos(float lon, float lat, uint8_t zoomLevel, uint16_t tileSize);
@@ -209,6 +210,9 @@ public:
     bool displayMap();
     void setWaypoint(float wptLat, float wptLon);
     void clearWaypoint();
+    float markLat = 0.0f;           /**< Latitude of the place marked by hand */
+    float markLon = 0.0f;           /**< Longitude of the place marked by hand */
+    volatile bool hasMark = false;  /**< A place is marked, and the 2D map draws its flag */
     MapCoverage coverageAt(float lat, float lon);
     /** @brief Whether a destination waypoint is set. */
     bool getHasWaypoint() const { return hasWaypoint; }
@@ -313,6 +317,18 @@ private:
         float pivY = 0.0f;
     };
 
+    /** @brief Grid and mapping of the last 2D frame, to place things over it. */
+    struct FrameView
+    {
+        ViewXform view;
+        int32_t tlX = 0;
+        int32_t tlY = 0;
+        uint8_t zoom = 0;
+    };
+
+    FrameView frameView;
+    portMUX_TYPE frameMux = portMUX_INITIALIZER_UNLOCKED;
+
     /**
      * @brief Ground-plane to viewport mapping of the pseudo-3D pass.
      *
@@ -375,6 +391,7 @@ private:
     void forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment);
     void drawTrack(MapCanvas& map, const ViewXform* view);
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
+    void pushWaypointIcon(MapCanvas& map, int16_t x, int16_t y, int16_t clipTop);
 
 public:
     bool has3D() const;
@@ -383,6 +400,8 @@ public:
     bool isRendering() const { return pendingTilesNotEmpty; }
     /** @brief Whether the last composed frame is the pseudo-3D view. */
     bool is3DActive() const { return composed3D; }
+    bool framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& heading);
+    void framePlace(int16_t x, int16_t y, float& lat, float& lon);
     /** @brief Handle of the map render task. */
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 

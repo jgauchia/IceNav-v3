@@ -317,7 +317,8 @@ void Gps::getGPSData()
             satTracker[i].satNum = (uint8_t)GPS.satellites[i].id;
             satTracker[i].elev = (uint8_t)GPS.satellites[i].elevation;
             satTracker[i].azim = (uint16_t)GPS.satellites[i].azimuth;
-            satTracker[i].snr = (uint8_t)GPS.satellites[i].snr;
+            // Without a signal NeoGPS keeps the one of the satellite that was in this place
+            satTracker[i].snr = GPS.satellites[i].tracked ? (uint8_t)GPS.satellites[i].snr : 0;
             satTracker[i].active = GPS.satellites[i].tracked;
             strncpy(satTracker[i].talker_id, GPS.satellites[i].talker_id, 3);
 

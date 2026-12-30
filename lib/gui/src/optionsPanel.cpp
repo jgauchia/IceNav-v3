@@ -43,13 +43,7 @@ void optionsPanelEvent(lv_event_t *event)
     if (strcmp(action, "addwpt") == 0)
     {
         closeOptionsPanel();
-        gpxAction = WPT_ADD;
-        isMainScreen = false;
-        mapView.redrawMap = false;
-        lv_textarea_set_text(gpxTagValue, "");
-        lv_obj_set_width(gpxTagValue, display().width() - 10);
-        updateWaypoint(gpxAction);
-        lv_screen_load(gpxDetailScreen);
+        askWaypointName(WPT_ADD);
     }
     else if (strcmp(action, "waypoint") == 0)
     {
@@ -101,10 +95,10 @@ void optionEvent(lv_event_t *event)
     if (gpxAction == GPX_LOAD || gpxAction == GPX_EDIT || gpxAction == GPX_DEL)
     {
         updateGpxListScreen();
-        if (isTrackOpt)
-            setGpxListTitle(LV_SYMBOL_LEFT " Tracks");
-        if (isWaypointOpt)
-            setGpxListTitle(LV_SYMBOL_LEFT " Waypoints");
+        const char *verb = gpxAction == GPX_LOAD ? "Load" : gpxAction == GPX_EDIT ? "Edit" : "Delete";
+        char title[32];
+        snprintf(title, sizeof(title), LV_SYMBOL_LEFT " %s %s", verb, isTrackOpt ? "track" : "waypoint");
+        setGpxListTitle(title);
         lv_screen_load(listGPXScreen);
     }
 

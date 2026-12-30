@@ -50,7 +50,6 @@ static void imuAxisEvent(lv_event_t *event)
     if (cfg.getInt(axis->key, compass.getImuAxisSign(axis - IMU_AXES)) == sign)
         return;
     cfg.saveInt(axis->key, sign);
-    needReboot = true;
 }
 #endif
 
@@ -89,7 +88,6 @@ static void deviceSettingsEvent(lv_event_t *event)
     {
         nmeaDebugTileEnabled = lv_obj_has_state(obj, LV_STATE_CHECKED);
         cfg.saveBool(PKEYS::KNMEA_DEBUG, nmeaDebugTileEnabled);
-        needReboot = true;
     }
     if (strcmp(option, "scrtimeout") == 0)
     {
@@ -99,6 +97,12 @@ static void deviceSettingsEvent(lv_event_t *event)
     if (strcmp(option, "back") == 0)
     {
         cfg.saveUInt(PKEYS::KDEF_BRIGT, defBright);
+        bool needReboot = nmeaDebugTileEnabled != (nmeaDebugTile != nullptr);
+        #if defined(ENABLE_COMPASS) && defined(ENABLE_IMU)
+            for (uint8_t i = 0; i < 3; i++)
+                if (cfg.getInt(IMU_AXES[i].key, compass.getImuAxisSign(i)) != compass.getImuAxisSign(i))
+                    needReboot = true;
+        #endif
         if (needReboot)
         {
             lv_obj_delete(deviceSettingsScreen);

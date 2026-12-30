@@ -14,6 +14,7 @@
 static constexpr float CLIMB_MIN_DIST_M    = 500.0f;
 static constexpr float CLIMB_MIN_GRADE     = 3.0f;
 static constexpr float CLIMB_ANTICIPATION_M = 1000.0f;
+static constexpr float CLIMB_SMOOTH_M      = 100.0f; /**< Distance averaged before and after each point */
 
 static constexpr int TRI_ROWS   = 5;
 static constexpr int TRI_GAP    = 2;

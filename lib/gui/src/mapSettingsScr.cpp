@@ -7,6 +7,7 @@
  */
 
 #include "mapSettingsScr.hpp"
+#include "lvglSubjects.hpp"
 #include <cstring>
 
 lv_obj_t *mapSettingsScreen; /**< Map Settings Screen. */
@@ -21,6 +22,7 @@ extern Maps mapView;
 
 static MapKind listedKinds[MAP_KIND_COUNT]; /**< Map type shown at each dropdown position */
 static uint8_t listedCount = 0;             /**< Map types shown in the dropdown */
+static MapKind runningKind;                 /**< Map type in use since the start: another one needs a restart */
 
 /**
  * @brief Fill the map type dropdown with the map types found on the SD card.
@@ -75,12 +77,13 @@ static void setZoomControlsEnabled(bool enabled)
 }
 
 /**
- * @brief Rescan the SD card and update the map type list and the default zoom range.
+ * @brief Rescan the SD card and update the map type list, the default zoom range and the 3D switch.
  *
  * @details Without any map type the default zoom controls are disabled.
  */
 void refreshMapSettingsScr()
 {
+    lv_obj_set_state(check3DMap, LV_STATE_CHECKED, mapSet.map3D);
     scanMapCatalog();
     fillMapTypeList();
     setZoomControlsEnabled(listedCount > 0);
@@ -111,7 +114,7 @@ static void mapSettingsEvents(lv_event_t *event)
 
     if (obj == btnBack)
     {
-        if (needReboot)
+        if (activeMapKind() != runningKind)
         {
             saveMapKind(activeMapKind());
             cfg.saveUInt(PKEYS::KDEF_ZOOM, defaultZoom);
@@ -160,7 +163,6 @@ static void mapSettingsEvents(lv_event_t *event)
         lv_spinbox_set_value(zoomLevel, defaultZoom);
         zoom = defaultZoom;
         lv_label_set_text_fmt(zoomLabel, "%2d", zoom);
-        needReboot = true;
     }
 
     if (obj == mapSwitch)
@@ -211,13 +213,14 @@ static void mapSettingsEvents(lv_event_t *event)
     {
         mapSet.showClimb = lv_obj_has_state(obj, LV_STATE_CHECKED);
         cfg.saveBool(PKEYS::KMAP_CLIMB, mapSet.showClimb);
+        if (!mapSet.showClimb)
+            lv_subject_set_int(&subject_climb_active, 0);
     }
 
     if (obj == check3DMap)
     {
-        mapSet.map3D = lv_obj_has_state(obj, LV_STATE_CHECKED);
+        lv_subject_set_int(&subject_map_3d, lv_obj_has_state(obj, LV_STATE_CHECKED) ? 1 : 0);
         cfg.saveBool(PKEYS::KMAP_3D, mapSet.map3D);
-        mapView.updateMap();
     }
 
 
@@ -238,6 +241,7 @@ static void mapSettingsEvents(lv_event_t *event)
 void createMapSettingsScr()
 {
     // Map Settings Screen
+    runningKind = activeMapKind();
     mapSettingsScreen = lv_obj_create(NULL);
     mapSettingsOptions = lv_list_create(mapSettingsScreen);
     lv_obj_set_size(mapSettingsOptions, TFT_WIDTH, TFT_HEIGHT - 60);
