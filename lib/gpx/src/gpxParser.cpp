@@ -11,6 +11,7 @@
 #include <freertos/task.h>
 #include "gpsMath.hpp"
 #include "navContext.hpp"
+#include <cmath>
 #include <new>
 
 static constexpr float TURN_WINDOW_M   = 20.0f;  /**< Distance looked at before and after a point to get its turn */
@@ -394,9 +395,13 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     newWpt->SetAttribute(gpxLatElem, formatFloat(wp.lat, 6).c_str());
     newWpt->SetAttribute(gpxLonElem, formatFloat(wp.lon, 6).c_str());
     tinyxml2::XMLElement* element = nullptr;
-    element = doc.NewElement(gpxEleElem);
-    element->SetText(wp.ele);
-    newWpt->InsertEndChild(element);
+    const bool measured = !std::isnan(wp.ele);
+    if (measured)
+    {
+        element = doc.NewElement(gpxEleElem);
+        element->SetText(wp.ele);
+        newWpt->InsertEndChild(element);
+    }
     element = doc.NewElement(gpxTimeElem);
     element->SetText(textFmt);
     newWpt->InsertEndChild(element);
@@ -406,18 +411,21 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     element = doc.NewElement(gpxSrcElem);
     element->SetText(wp.src ? wp.src : "IceNav");
     newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxSatElem);
-    element->SetText(wp.sat);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxHdopElem);
-    element->SetText(wp.hdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxVdopElem);
-    element->SetText(wp.vdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxPdopElem);
-    element->SetText(wp.pdop);
-    newWpt->InsertEndChild(element);
+    if (measured)
+    {
+        element = doc.NewElement(gpxSatElem);
+        element->SetText(wp.sat);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxHdopElem);
+        element->SetText(wp.hdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxVdopElem);
+        element->SetText(wp.vdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxPdopElem);
+        element->SetText(wp.pdop);
+        newWpt->InsertEndChild(element);
+    }
     tinyxml2::XMLElement* lastWpt = root->LastChildElement(gpxWaypointTag);
     if (lastWpt) 
         root->InsertAfterChild(lastWpt, newWpt);

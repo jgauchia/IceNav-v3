@@ -68,6 +68,7 @@ static void saveGpxName()
     switch (gpxAction)
     {
         case WPT_ADD:
+        case WPT_MARK:
             addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
             if (strcmp(addWpt.name,"") != 0)
             {
@@ -197,10 +198,12 @@ void updateWaypoint(uint8_t action)
             addWpt.hdop = gps.gpsData.hdop;
             addWpt.pdop = gps.gpsData.pdop;
             addWpt.vdop = gps.gpsData.vdop;
+        }
+        [[fallthrough]];
+        case WPT_MARK:
             lv_label_set_text_static(labelLatValue, latFormatString(addWpt.lat));
             lv_label_set_text_static(labelLonValue, lonFormatString(addWpt.lon));
             break;
-        }
         case GPX_EDIT:
             lv_label_set_text_static(labelLatValue, latFormatString(loadWpt.lat));
             lv_label_set_text_static(labelLonValue, lonFormatString(loadWpt.lon));
@@ -208,6 +211,22 @@ void updateWaypoint(uint8_t action)
         default:
             break;
     }
+}
+
+/**
+ * @brief Asks for the name of a new waypoint.
+ *
+ * @param action WPT_ADD for the GPS position, or WPT_MARK for the place already in addWpt.
+ */
+void askWaypointName(uint8_t action)
+{
+    gpxAction = action;
+    isMainScreen = false;
+    mapView.redrawMap = false;
+    lv_textarea_set_text(gpxTagValue, "");
+    lv_obj_set_width(gpxTagValue, display().width() - 10);
+    updateWaypoint(action);
+    lv_screen_load(gpxDetailScreen);
 }
 
 /**

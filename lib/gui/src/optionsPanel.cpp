@@ -43,13 +43,7 @@ void optionsPanelEvent(lv_event_t *event)
     if (strcmp(action, "addwpt") == 0)
     {
         closeOptionsPanel();
-        gpxAction = WPT_ADD;
-        isMainScreen = false;
-        mapView.redrawMap = false;
-        lv_textarea_set_text(gpxTagValue, "");
-        lv_obj_set_width(gpxTagValue, display().width() - 10);
-        updateWaypoint(gpxAction);
-        lv_screen_load(gpxDetailScreen);
+        askWaypointName(WPT_ADD);
     }
     else if (strcmp(action, "waypoint") == 0)
     {

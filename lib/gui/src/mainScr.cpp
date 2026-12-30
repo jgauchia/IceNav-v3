@@ -30,6 +30,7 @@ lv_timer_t *mapInertiaTimer = NULL;
 
 extern uint32_t DOUBLE_TOUCH_EVENT;
 extern Gps gps;
+extern wayPoint addWpt;
 
 #ifdef EXTRA_LARGE_SCREEN
     int toolBarOffset = (int)(100 * scaleBut);
@@ -52,6 +53,7 @@ lv_obj_t *btnZoomIn;
 lv_obj_t *btnZoomOut;
 lv_obj_t *btnToggle3D;
 static lv_obj_t *toggle3DImg;
+static lv_obj_t *markButtons;
 
 static lv_obj_t  *btnRec         = nullptr;
 static lv_obj_t  *lblRec         = nullptr;
@@ -69,6 +71,7 @@ static constexpr float MAP_INERTIA_FRICTION   = 0.85f; /**< Velocity damping fac
 static constexpr float MAP_INERTIA_VEL_THRESH = 0.1f;  /**< Velocity below which inertia scroll is stopped. */
 static constexpr float MAP_HEADING_THRESHOLD  = 2.0f;  /**< Minimum heading change (degrees) that triggers a map redraw. */
 static constexpr float MAP_VELOCITY_WEIGHT    = 0.7f;  /**< EMA weight for velocity estimation during drag. */
+static constexpr int   MAP_DRAG_START_PX      = 12;    /**< Move of the finger from which a press is a drag */
 #if defined(EXTRA_LARGE_SCREEN)
 static constexpr float MAP_INERTIA_PERIOD_MIN_MS = 10.0f; /**< Lower clamp for the measured inertia tick period. */
 static constexpr float MAP_INERTIA_PERIOD_MAX_MS = 40.0f; /**< Upper clamp for the measured inertia tick period. */
@@ -86,6 +89,17 @@ static void updateCompassScr(lv_observer_t *observer, lv_subject_t *subject)
 }
 
 /**
+ * @brief Removes the flag of the marked place, and its buttons.
+ */
+static void removeMapMark()
+{
+    mapView.hasMark = false;
+    lv_obj_add_flag(markButtons, LV_OBJ_FLAG_HIDDEN);
+    mapView.redrawMap = true;
+    triggerMapRedraw();
+}
+
+/**
  * @brief Puts the heading arrow and the rose where the frame on screen has them.
  *
  * @details Following, the map moves and turns under a fixed arrow. Moved by hand, the arrow is at the position, points
@@ -97,6 +111,8 @@ static void placeNavArrow()
     int32_t mapHeading = heading;
     bool inView = mapView.isMapFound;
     lv_obj_invalidate(navArrow);
+    if (mapView.is3DActive() && mapView.hasMark)
+        removeMapMark();
     if (mapView.is3DActive())
         lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -(mapView.mapScrHeight / 4 + mapView.mapClimbShift));
     else if (lv_subject_get_int(&subject_map_state) == MAP_MODE_FOLLOW)
@@ -1059,8 +1075,7 @@ static void scrollMapEvent(lv_event_t *event)
 
                 if (!scrollState.dragStarted)
                 {
-                    const int START_THRESHOLD = 12;
-                    if (abs(dx) > START_THRESHOLD || abs(dy) > START_THRESHOLD)
+                    if (abs(dx) > MAP_DRAG_START_PX || abs(dy) > MAP_DRAG_START_PX)
                         scrollState.dragStarted = true;
                 }
 
@@ -1097,6 +1112,89 @@ static void scrollMapEvent(lv_event_t *event)
             default: 
                 break;
         }
+    }
+}
+
+/**
+ * @brief Marks the place under a long press: draws the flag there and shows its buttons.
+ *
+ * @details Not in the 3D view, without a map or without an SD card to save it. A drag or a second finger cancel it.
+ *
+ * @param event LVGL event (LV_EVENT_PRESSED or LV_EVENT_LONG_PRESSED).
+ */
+static void markPlaceEvent(lv_event_t *event)
+{
+    extern volatile bool twoFingerGesture;
+    static lv_point_t start;
+    lv_point_t p;
+    lv_indev_get_point(lv_event_get_indev(event), &p);
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED)
+    {
+        start = p;
+        return;
+    }
+
+    if (twoFingerGesture || scrollState.dragStarted || abs(p.x - start.x) > MAP_DRAG_START_PX || abs(p.y - start.y) > MAP_DRAG_START_PX)
+        return;
+    if (!mapView.isMapFound || mapView.is3DActive() || !storage.getSdLoaded())
+        return;
+
+    lv_area_t area;
+    lv_obj_get_coords(mapTile, &area);
+    mapView.framePlace(p.x - area.x1, p.y - area.y1, mapView.markLat, mapView.markLon);
+    mapView.hasMark = true;
+    lv_obj_remove_flag(markButtons, LV_OBJ_FLAG_HIDDEN);
+    mapView.redrawMap = true;
+    triggerMapRedraw();
+}
+
+/**
+ * @brief Saves or discards the marked place. To save it, it asks for the name.
+ *
+ * @param event LVGL event, with a user data that is not null in the button that saves.
+ */
+static void markButtonEvent(lv_event_t *event)
+{
+    removeMapMark();
+    if (lv_event_get_user_data(event) == NULL)
+        return;
+    addWpt.lat = mapView.markLat;
+    addWpt.lon = mapView.markLon;
+    addWpt.ele = NAN;
+    askWaypointName(WPT_MARK);
+}
+
+/**
+ * @brief Creates the two hidden buttons of the marked place, between the zoom and the compass.
+ *
+ * @param parent Map tile.
+ */
+static void createMarkButtons(lv_obj_t *parent)
+{
+#if defined(EXTRA_LARGE_SCREEN) || defined(T4_S3)
+    const int size = (int)(50 * scaleBut);
+#else
+    const int size = 50;
+#endif
+    const int gap = size / 10;
+    markButtons = lv_obj_create(parent);
+    lv_obj_remove_style_all(markButtons);
+    lv_obj_set_size(markButtons, 2 * size + gap, size);
+    lv_obj_align(markButtons, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(markButtons, LV_OBJ_FLAG_HIDDEN);
+    for (bool save : {true, false})
+    {
+        lv_obj_t *button = lv_obj_create(markButtons);
+        lv_obj_set_size(button, size, size);
+        lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_style(button, &styleMapWidget, 0);
+        lv_obj_align(button, save ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_add_event_cb(button, markButtonEvent, LV_EVENT_CLICKED, save ? button : NULL);
+        lv_obj_t *label = lv_label_create(button);
+        lv_label_set_text_static(label, save ? LV_SYMBOL_OK : LV_SYMBOL_CLOSE);
+        lv_obj_set_style_text_font(label, fontLarge, 0);
+        lv_obj_set_style_text_color(label, lv_palette_main(save ? LV_PALETTE_GREEN : LV_PALETTE_RED), 0);
+        lv_obj_center(label);
     }
 }
 
@@ -1577,6 +1675,9 @@ void createMainScr()
     DOUBLE_TOUCH_EVENT = lv_event_register_id();
     lv_obj_add_event_cb(mapTile, mapToolBarEvent, (lv_event_code_t)DOUBLE_TOUCH_EVENT, NULL);
     lv_obj_add_event_cb(mapTile, scrollMapEvent, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(mapTile, markPlaceEvent, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(mapTile, markPlaceEvent, LV_EVENT_LONG_PRESSED, NULL);
+    createMarkButtons(mapTile);
     lv_obj_add_event_cb(btnZoomOut, zoomEvent, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(btnZoomIn, zoomEvent, LV_EVENT_CLICKED, NULL);
     navigationScr(navTile);

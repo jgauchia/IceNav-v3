@@ -702,7 +702,25 @@ void Maps::drawWaypoint(MapCanvas& map, const ViewXform* view)
     int16_t vx = 0;
     int16_t vy = 0;
     viewPoint(view, (int16_t)wptPosX, (int16_t)wptPosY, vx, vy);
-    map.pushImage(vx - 8, vy - 8, 16, 16, (uint16_t *)waypoint, TFT_BLACK);
+    pushWaypointIcon(map, vx, vy, 0);
+}
+
+/**
+ * @brief Draws the waypoint flag with the foot of its pole on a point.
+ *
+ * @param map Target sprite.
+ * @param x Column of the foot.
+ * @param y Row of the foot.
+ * @param clipTop First row that can be painted.
+ */
+void Maps::pushWaypointIcon(MapCanvas& map, int16_t x, int16_t y, int16_t clipTop)
+{
+    const int16_t top = (int16_t)(y - WAYPOINT_FOOT_Y);
+    const int16_t skipped = (int16_t)std::max(0, clipTop - top);
+    if (skipped >= WAYPOINT_HEIGHT)
+        return;
+    map.pushImage(x - WAYPOINT_FOOT_X, top + skipped, WAYPOINT_WIDTH, WAYPOINT_HEIGHT - skipped,
+                  (uint16_t *)(waypoint + skipped * WAYPOINT_WIDTH * 2), TFT_BLACK);
 }
 
 /**
@@ -726,6 +744,22 @@ bool Maps::hasOldFormat() const
 }
 
 /**
+ * @brief Converts a pixel of the world map to a geographic position.
+ *
+ * @param worldX Column in the world map of that zoom.
+ * @param worldY Row in the world map of that zoom.
+ * @param zoom Zoom level.
+ * @param[out] lat Latitude in degrees.
+ * @param[out] lon Longitude in degrees.
+ */
+void Maps::worldToLatLon(double worldX, double worldY, uint8_t zoom, float& lat, float& lon)
+{
+    const double scale = (double)mapTileSize * (double)(1u << zoom);
+    lon = (float)(std::clamp(worldX, 0.0, scale - 1.0) / scale * 360.0 - 180.0);
+    lat = (float)(180.0 / M_PI * atan(sinh(M_PI * (1.0 - 2.0 * std::clamp(worldY, 0.0, scale - 1.0) / scale))));
+}
+
+/**
  * @brief Geographic point currently at the screen center.
  *
  * @details Pan stores the center tile index plus a pixel offset. The viewed point is that
@@ -739,16 +773,8 @@ void Maps::viewCenterLatLon(float& lat, float& lon) const
     const int32_t gridOffset = (int32_t)(tilesGrid / 2);
     const int32_t relX = (int32_t)tileWidth / 2 - gridOffset * (int32_t)mapTileSize + (int32_t)offsetX;
     const int32_t relY = (int32_t)tileHeight / 2 - gridOffset * (int32_t)mapTileSize + (int32_t)offsetY;
-    const double scale = (double)mapTileSize * (double)(1u << zoomLevel);
-    const double viewX = (double)currentMapTile.tilex * (double)mapTileSize + (double)relX;
-    const double viewY = (double)currentMapTile.tiley * (double)mapTileSize + (double)relY;
-    const double worldX = std::clamp(viewX, 0.0, scale - 1.0);
-    const double worldY = std::clamp(viewY, 0.0, scale - 1.0);
-
-    lon = (float)(worldX / scale * 360.0 - 180.0);
-    const double tileYf = worldY / (double)mapTileSize;
-    const double n = M_PI * (1.0 - 2.0 * tileYf / (double)(1u << zoomLevel));
-    lat = (float)(180.0 / M_PI * atan(sinh(n)));
+    worldToLatLon((double)currentMapTile.tilex * mapTileSize + relX, (double)currentMapTile.tiley * mapTileSize + relY,
+                  zoomLevel, lat, lon);
 }
 
 /**
@@ -2164,12 +2190,40 @@ bool Maps::framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& hea
     portEXIT_CRITICAL(&frameMux);
 
     heading = lroundf(-atan2f(frame.view.sinA, frame.view.cosA) * 180.0f / (float)M_PI);
-    const int32_t gridX = ((int32_t)lon2tilex(lon, frame.zoom) - frame.tlX) * mapTileSize + lon2posx(lon, frame.zoom, mapTileSize);
-    const int32_t gridY = ((int32_t)lat2tiley(lat, frame.zoom) - frame.tlY) * mapTileSize + lat2posy(lat, frame.zoom, mapTileSize);
+    const double scale = (double)mapTileSize * (double)(1u << frame.zoom);
+    const double mercator = asinh(tan((double)lat * M_PI / 180.0)) / M_PI;
+    const int32_t gridX = (int32_t)(((double)lon + 180.0) / 360.0 * scale) - frame.tlX * mapTileSize;
+    const int32_t gridY = (int32_t)((1.0 - mercator) / 2.0 * scale) - frame.tlY * mapTileSize;
     if (gridX < 0 || gridY < 0 || gridX >= tileWidth || gridY >= tileHeight)
         return false;
     viewPoint(&frame.view, (int16_t)gridX, (int16_t)gridY, x, y);
     return x >= 0 && y >= 0 && x < mapScrWidth && y < mapScrHeight;
+}
+
+/**
+ * @brief Finds the place under a point of the last 2D frame, the opposite of framePoint().
+ *
+ * @param x Column in the map window.
+ * @param y Row in the map window.
+ * @param[out] lat Latitude of the place.
+ * @param[out] lon Longitude of the place.
+ */
+void Maps::framePlace(int16_t x, int16_t y, float& lat, float& lon)
+{
+    portENTER_CRITICAL(&frameMux);
+    const FrameView frame = frameView;
+    portEXIT_CRITICAL(&frameMux);
+
+    float gridX = (float)(x - frame.view.offX);
+    float gridY = (float)(y - frame.view.offY);
+    if (frame.view.rotate)
+    {
+        const float dx = (float)x - (float)mapScrWidth * 0.5f;
+        const float dy = (float)y - (float)mapScrHeight * 0.5f;
+        gridX = frame.view.pivX + frame.view.cosA * dx + frame.view.sinA * dy;
+        gridY = frame.view.pivY - frame.view.sinA * dx + frame.view.cosA * dy;
+    }
+    worldToLatLon((double)frame.tlX * mapTileSize + gridX + 0.5, (double)frame.tlY * mapTileSize + gridY + 0.5, frame.zoom, lat, lon);
 }
 
 /**
@@ -2252,6 +2306,12 @@ void Maps::composeTileViewport()
     drawTileLabels(view);
     drawTrack(mapSprite, &view);
     drawWaypoint(mapSprite, &view);
+
+    int16_t markX = 0;
+    int16_t markY = 0;
+    int32_t heading = 0;
+    if (hasMark && framePoint(markLat, markLon, markX, markY, heading))
+        pushWaypointIcon(mapSprite, markX, markY, 0);
 }
 
 /**
@@ -2999,19 +3059,7 @@ void Maps::draw3DWaypoint(const P3DView& view)
     if (!project3DPoint(view, (float)wptPosX, (float)wptPosY, vx, vy, scale))
         return;
 
-    const int16_t bandTop = view.clipTop;
-    const int16_t iconTop = (int16_t)(vy - 8);
-    if (iconTop + 16 <= bandTop)
-        return;
-    if (iconTop >= bandTop)
-    {
-        mapSprite.pushImage(vx - 8, iconTop, 16, 16, (uint16_t *)waypoint, TFT_BLACK);
-        return;
-    }
-
-    const int16_t rowOffset = (int16_t)(bandTop - iconTop);
-    mapSprite.pushImage(vx - 8, bandTop, 16, (int16_t)(16 - rowOffset),
-                        (uint16_t *)(waypoint + rowOffset * 32), TFT_BLACK);
+    pushWaypointIcon(mapSprite, vx, vy, view.clipTop);
 }
 
 /**

@@ -24,7 +24,7 @@
 * **Offline maps** read from the SD card, in three formats: rendered tiles (large files), vector maps (small files) and PMTiles basemaps (one archive per zoom level). Vector maps and PMTiles also have a 3D view.
 * **Offline routes** to a waypoint on foot, by bike or by car, calculated on the device and recalculated if you leave them.
 * **Tracks**: record your activity as GPX with auto-pause, or follow a GPX file with its climb profile.
-* **Waypoints**: add, edit, delete and navigate to them.
+* **Waypoints**: add them at your position or by marking a place on the map, edit, delete and navigate to them.
 * **Compass, satellite and sensor screens**, depending on the modules of your board.
 * **Web file server** and **CLI** to manage the files and the settings without taking the SD card out.
 * **Crash reports** saved to the SD card.

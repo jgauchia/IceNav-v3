@@ -45,6 +45,10 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 - **Destination kept**: the waypoint you are going to is still there after a restart or a power off, and its route is calculated
   again as soon as there is a GPS fix. It is dropped if the SD card has no map for that place.
   ([#389](https://github.com/jgauchia/IceNav-v3/issues/389))
+- **Mark a place on the map**: keep your finger on the 2D map and a flag comes out there, with one button to save it and another to
+  remove it. To save it, type its name and it is added to your waypoints, without an altitude. It works with the three map types and
+  while navigating, but not in the 3D view, and it needs an SD card.
+  ([#422](https://github.com/jgauchia/IceNav-v3/issues/422))
 - **Case for the Waveshare ESP32-P4 4.3, prototype**: STL files to print it, with room for a GPS module, sensors and a battery, and
   build instructions in PDF. There are two back covers: a plain one, and one with a rail for a belt clip or a Garmin-style bike
   mount. The complete device has not been verified yet, and the rail cover and its fittings have not been printed.
@@ -71,7 +75,9 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 - The version is a single number: `rev.` is gone, and firmware built from `devel` ends in `-devel`.
 - Loading a waypoint or a track while navigating asks first.
 - The guidance screen and the turn box on the map show the distance in kilometres from 1000 m on.
-- The first row of the waypoint and track lists, the one that goes back, stays in place when you scroll.
+- The first row of the waypoint and track lists, the one that goes back, stays in place when you scroll. It now says what the list is
+  for, as in `Delete waypoint`.
+- The destination is shown with a flag instead of a pink pin, and the foot of its pole is on the exact place.
 
 ### Fixed
 
@@ -105,8 +111,19 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 - **Place names on vector maps** show the apostrophe, as in `l'Eixample`. It was drawn as a vertical bar. Other missing signs, such
   as `·`, `º` and `ª`, are there too. Run `uploadfs` once to get them.
   ([#430](https://github.com/jgauchia/IceNav-v3/issues/430))
+- **Long place names on vector maps** keep all their spaces, as in `Sant Cugat del Vallès`. Your maps are still valid.
 - **GPX names** with characters such as `&`, or without a name, can be opened, edited and deleted.
-- **GPX tracks** written on a single line load all their points.
+- **GPX files written on a single line**, such as those from Wikiloc, load all their waypoints and points, each one in its place.
+- **GPX tracks without points** no longer start a navigation.
+- **Waypoints and tracks with the same name**: loading, editing or deleting one acts on the row you choose, not on the first one with
+  that name. Editing from the file name column no longer restarts the device.
+  ([#422](https://github.com/jgauchia/IceNav-v3/issues/422))
+- **Name screen**: after editing a track, a new waypoint shows its own title and coordinates again. The title goes back without
+  saving, the three keyboards have the same key to cancel, and the rotate button works at the first touch.
+- **Map moved by hand**: the arrow stays on your position, or hides if it is out of view, and the rose shows the north of the map. The
+  arrow used to stay in the centre, pointing up.
+- **Off the route or track**, the box on the map no longer keeps the distance to the last turn.
+- **3D button** of the map and its setting always agree, and the button works at the first touch.
 - **Routes**: changing the routing profile uses its own route file without restarting, and two calculations no longer overlap.
 - **Walking routes in dense cities**, such as Barcelona, could fail or start far from you, because part of the streets was not
   read. Your `ROUTE.bin` files are still valid.
@@ -114,7 +131,9 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
   can be longer.
 - **Route memory**: a route only takes the PSRAM that is free, so longer ones fit on boards with 8 MB.
 - Routes no longer start or end on a stretch of street that is not connected to the rest.
-- **Climb profile**: the data of the previous track is cleared when the route changes.
+- **Climb profile**: the data of the previous track is cleared when the route changes. The panel goes away when you turn it off, comes
+  out with its data when the track is far from you, and the recording data no longer covers it. The way to the start of the track no
+  longer adds metres to climb, and gentle climbs are found also when the points of the track are far apart.
 - **Guidance panel**: editing another waypoint, or opening the list and going back, no longer changes or hides it while navigating.
 - **Track data** is protected while the screen, the navigation and the map use it at the same time.
 - **Web file server, uploads**: the device no longer freezes when a file cannot be saved or the WiFi drops, and no file of a
@@ -127,7 +146,10 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 - **Web file server, names**: files and folders with an apostrophe can be opened, downloaded and deleted.
 - **ESP32-P4 + ESP32-C6 boards**: uploading files with the web file server no longer restarts the device. The versions of the WiFi
   driver are now fixed, because the newest ones kept the WiFi from starting.
-- **Temperature** below zero is shown correctly in the top bar.
+- **Temperature** below zero is shown correctly in the top bar. Sensor Info also applies the correction set with `tempOffs`.
+- **Settings** only restart the device when something that needs it has really changed.
+- **Satellites** that are not received no longer show the signal of another one.
+- **NMEA screen**: long lines are shown whole.
 - **Sensors**: a failed read of the BME280 or the MPU6050 is skipped instead of giving a false value.
 - **Compass calibration** uses every reading of the turn, not just the highest and the lowest, so a bad one no longer spoils it. It
   also turns WiFi off while it lasts, because WiFi deflects the compass. If you do not turn the device enough it says `TURN MORE`,

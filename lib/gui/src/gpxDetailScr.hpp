@@ -25,5 +25,5 @@ static void gpxDetailScreenEvent(lv_event_t *event);
 static void rotateScreen(lv_event_t *event);
 static void gpxTagNameEvent(lv_event_t *event);
 
-void updateWaypoint();
+void askWaypointName(uint8_t action);
 void createGpxDetailScreen();
