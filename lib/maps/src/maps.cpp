@@ -1761,6 +1761,17 @@ bool Maps::readTextFeature(const FeatureRef& feat, TileLabel& label) const
     label.textH = feat.y1;
     memcpy(label.text, feat.ptr + 5, textLen);
     label.text[textLen] = '\0';
+
+    // NAV1 breaks the long names in two lines: at a space, which comes back, or after a hyphen
+    char* lineBreak = strchr(label.text, '\n');
+    if (lineBreak != nullptr)
+    {
+        const bool inWord = lineBreak - label.text >= 2 && lineBreak[-1] == '-' && lineBreak[-2] != ' ';
+        if (inWord)
+            memmove(lineBreak, lineBreak + 1, strlen(lineBreak));
+        else
+            *lineBreak = ' ';
+    }
     return true;
 }
 
@@ -2137,6 +2148,31 @@ void Maps::drawTileLabels(const ViewXform& view)
 }
 
 /**
+ * @brief Finds where the last 2D frame has a place, and which way that frame is turned.
+ *
+ * @param lat Latitude of the place.
+ * @param lon Longitude of the place.
+ * @param[out] x Column in the map window.
+ * @param[out] y Row in the map window.
+ * @param[out] heading Heading at the top of the frame, in degrees.
+ * @return False when the place is out of the frame.
+ */
+bool Maps::framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& heading)
+{
+    portENTER_CRITICAL(&frameMux);
+    const FrameView frame = frameView;
+    portEXIT_CRITICAL(&frameMux);
+
+    heading = lroundf(-atan2f(frame.view.sinA, frame.view.cosA) * 180.0f / (float)M_PI);
+    const int32_t gridX = ((int32_t)lon2tilex(lon, frame.zoom) - frame.tlX) * mapTileSize + lon2posx(lon, frame.zoom, mapTileSize);
+    const int32_t gridY = ((int32_t)lat2tiley(lat, frame.zoom) - frame.tlY) * mapTileSize + lat2posy(lat, frame.zoom, mapTileSize);
+    if (gridX < 0 || gridY < 0 || gridX >= tileWidth || gridY >= tileHeight)
+        return false;
+    viewPoint(&frame.view, (int16_t)gridX, (int16_t)gridY, x, y);
+    return x >= 0 && y >= 0 && x < mapScrWidth && y < mapScrHeight;
+}
+
+/**
  * @brief Paints the viewport from the tile pool.
  *
  * @details Straight, a row copy per tile; rotated, one inverse-mapped pass over the window.
@@ -2151,6 +2187,9 @@ void Maps::composeTileViewport()
 
     ViewXform view;
     buildViewXform(view);
+    portENTER_CRITICAL(&frameMux);
+    frameView = {view, (int32_t)mapTlX, (int32_t)mapTlY, gridZoom};
+    portEXIT_CRITICAL(&frameMux);
     if (view.rotate)
     {
         composeTileRotated(view);

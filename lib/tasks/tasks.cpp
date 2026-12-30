@@ -748,6 +748,8 @@ void navTask(void *pvParameters)
                                                            navCtx.trackData[i].lat,   navCtx.trackData[i].lon);
                                         navCtx.trackData[i].accumDist = navCtx.trackData[i-1].accumDist + d;
                                     }
+                                    for (int i = 0; i < approachLen; ++i)
+                                        navCtx.trackData[i].ele = navCtx.trackData[approachLen].ele;
                                 }
 
                                 navCtx.trackGpxStart = approachLen;

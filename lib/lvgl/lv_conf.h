@@ -99,6 +99,9 @@
  * (Not so important, you can adjust it to modify default sizes and spaces.) */
 #define LV_DPI_DEF 130              /**< [px/inch] */
 
+/** The key that closes the keyboard is the same cross in its three layouts. */
+#define LV_SYMBOL_KEYBOARD "\xEF\x80\x8D"
+
 /*=================
  * OPERATING SYSTEM
  *=================*/

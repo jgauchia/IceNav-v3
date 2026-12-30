@@ -211,7 +211,7 @@ static void sensorUpdateCb(lv_timer_t *timer)
         static char hBuf[16];
         static char pBuf[16];
         static char aBuf[16];
-        snprintf(tBuf, sizeof(tBuf), "%.1f °C",  snap.temperature);
+        snprintf(tBuf, sizeof(tBuf), "%.1f °C",  snap.temperature + tempOffset);
         snprintf(pBuf, sizeof(pBuf), "%.0f hPa", snap.pressure / 100.0f);
         snprintf(aBuf, sizeof(aBuf), "%d m",      (int)snap.altitude);
         lv_label_set_text(lblBmeTemp, tBuf);

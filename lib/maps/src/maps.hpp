@@ -313,6 +313,18 @@ private:
         float pivY = 0.0f;
     };
 
+    /** @brief Grid and mapping of the last 2D frame, to place things over it. */
+    struct FrameView
+    {
+        ViewXform view;
+        int32_t tlX = 0;
+        int32_t tlY = 0;
+        uint8_t zoom = 0;
+    };
+
+    FrameView frameView;
+    portMUX_TYPE frameMux = portMUX_INITIALIZER_UNLOCKED;
+
     /**
      * @brief Ground-plane to viewport mapping of the pseudo-3D pass.
      *
@@ -383,6 +395,7 @@ public:
     bool isRendering() const { return pendingTilesNotEmpty; }
     /** @brief Whether the last composed frame is the pseudo-3D view. */
     bool is3DActive() const { return composed3D; }
+    bool framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& heading);
     /** @brief Handle of the map render task. */
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 

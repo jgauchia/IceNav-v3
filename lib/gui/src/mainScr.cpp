@@ -17,10 +17,6 @@
 #include "esp_timer.h"
 #endif
 
-#define MAP_MODE_FOLLOW 0
-#define MAP_MODE_MANUAL 1
-#define MAP_MODE_INERTIA 2
-
 static const char *zoomInIconFile = "/gfx/zoomin.bin";
 static const char *zoomOutIconFile = "/gfx/zoomout.bin";
 
@@ -61,6 +57,7 @@ static lv_obj_t  *btnRec         = nullptr;
 static lv_obj_t  *lblRec         = nullptr;
 static lv_obj_t  *circleRec      = nullptr;
 static lv_obj_t  *recHud         = nullptr;
+static int32_t    recHudY        = 0;
 static lv_timer_t *recTimer      = nullptr;
 static lv_obj_t  *summaryOverlay = nullptr;
 static bool       recBlinkOn     = false;
@@ -89,13 +86,45 @@ static void updateCompassScr(lv_observer_t *observer, lv_subject_t *subject)
 }
 
 /**
+ * @brief Puts the heading arrow and the rose where the frame on screen has them.
+ *
+ * @details Following, the map moves and turns under a fixed arrow. Moved by hand, the arrow is at the position, points
+ *          to the heading and hides out of the view, and the rose shows the north of the map.
+ */
+static void placeNavArrow()
+{
+    const int32_t heading = lv_subject_get_int(&subject_heading);
+    int32_t mapHeading = heading;
+    bool inView = mapView.isMapFound;
+    lv_obj_invalidate(navArrow);
+    if (mapView.is3DActive())
+        lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -(mapView.mapScrHeight / 4 + mapView.mapClimbShift));
+    else if (lv_subject_get_int(&subject_map_state) == MAP_MODE_FOLLOW)
+        lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+    else
+    {
+        const Gps::GpsSnapshot gpsSnap = gps.getSnapshot();
+        int16_t x = 0;
+        int16_t y = 0;
+        inView = mapView.framePoint(gpsSnap.latitude, gpsSnap.longitude, x, y, mapHeading) && inView;
+        if (inView)
+            lv_obj_align(navArrow, LV_ALIGN_CENTER, x - mapView.mapScrWidth / 2, y - mapView.mapScrHeight / 2);
+    }
+    lv_image_set_rotation(navArrow, (heading - mapHeading) * 10);
+    lv_obj_invalidate(navArrow);
+    lv_obj_set_flag(navArrow, LV_OBJ_FLAG_HIDDEN, !inView);
+    if (mapSet.compassRotation)
+        lv_image_set_rotation(mapCompassImg, -mapHeading * 10);
+}
+
+/**
  * @brief Show Map Widgets.
  *
  * @details Displays or hides map-related UI widgets based on map user settings 
  */
 static void showMapWidgets()
 {
-    lv_obj_remove_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
+    placeNavArrow();
     lv_obj_remove_flag(zoomWidget, LV_OBJ_FLAG_HIDDEN);
     if (mapSet.showMapSpeed)
         lv_obj_remove_flag(mapSpeed, LV_OBJ_FLAG_HIDDEN);
@@ -179,16 +208,13 @@ static void keepRenderState(int32_t heading, float lat, float lon)
 }
 
 /**
- * @brief Shows the composed frame and puts the heading arrow where that frame has the fix.
+ * @brief Shows the composed frame, with the heading arrow in its place.
  */
 static void showMapFrame()
 {
     map_img_dsc.data = (const uint8_t *)mapView.mapBuffer;
     lv_obj_invalidate(mapImage);
-    if (mapView.is3DActive())
-        lv_obj_align(navArrow, LV_ALIGN_BOTTOM_MID, 0, -(mapView.mapScrHeight / 4 + mapView.mapClimbShift));
-    else
-        lv_obj_align(navArrow, LV_ALIGN_CENTER, 0, 0);
+    placeNavArrow();
 }
 
 /**
@@ -346,18 +372,21 @@ static void toggle3DEvent(lv_event_t *event)
  * @brief Observer callback for map position updates (GPS)
  *
  * @details Triggers map redraws automatically when position changes,
- *          but only if Follow GPS mode is active. Uses lv_async_call
- *          to delegate rendering to the UI thread (Core 1).
+ *          but only if Follow GPS mode is active; if not, only the arrow moves.
+ *          Uses lv_async_call to delegate rendering to the UI thread (Core 1).
  *
  * @param observer Pointer to the observer.
  * @param subject Pointer to the subject.
  */
 static void mapPositionObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
-    if (activeTile != MAP || summaryOverlay != nullptr || lv_subject_get_int(&subject_map_state) != MAP_MODE_FOLLOW)
+    if (activeTile != MAP || summaryOverlay != nullptr)
         return;
 
-    triggerMapRedraw();
+    if (lv_subject_get_int(&subject_map_state) == MAP_MODE_FOLLOW)
+        triggerMapRedraw();
+    else
+        placeNavArrow();
 }
 
 /**
@@ -381,7 +410,8 @@ static void mapOffsetObserverCb(lv_observer_t *observer, lv_subject_t *subject)
  * @brief Observer callback for map heading updates (Compass or GPS)
  *
  * @details Triggers map redraws automatically when heading changes significantly,
- *          eliminating the need for manual polling in the timer. Uses lv_async_call
+ *          eliminating the need for manual polling in the timer; on a map moved by
+ *          hand only the arrow turns. Uses lv_async_call
  *          to ensure heavy rendering happens safely on the UI thread (Core 1).
  *
  * @param observer Pointer to the observer.
@@ -389,7 +419,7 @@ static void mapOffsetObserverCb(lv_observer_t *observer, lv_subject_t *subject)
  */
 static void mapHeadingObserverCb(lv_observer_t *observer, lv_subject_t *subject)
 {
-    if (activeTile != MAP || canMoveWidget || summaryOverlay != nullptr || lv_subject_get_int(&subject_map_state) != MAP_MODE_FOLLOW)
+    if (activeTile != MAP || canMoveWidget || summaryOverlay != nullptr)
         return;
 
     int32_t newHeading = lv_subject_get_int(subject);
@@ -397,7 +427,10 @@ static void mapHeadingObserverCb(lv_observer_t *observer, lv_subject_t *subject)
     if (headingDelta(newHeading, global_last_heading) > MAP_HEADING_THRESHOLD)
     {
         global_last_heading = newHeading;
-        triggerMapRedraw();
+        if (lv_subject_get_int(&subject_map_state) == MAP_MODE_FOLLOW)
+            triggerMapRedraw();
+        else
+            placeNavArrow();
     }
 }
 
@@ -906,7 +939,6 @@ static void mapToolBarEvent(lv_event_t *event)
         mapView.centerOnGps(gpsSnap.latitude, gpsSnap.longitude);
         lv_subject_set_int(&subject_map_state, MAP_MODE_FOLLOW);
         mapView.updateMap();
-        lv_obj_remove_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
         lv_subject_set_int(&subject_map_offset_x, mapView.offsetX);
         lv_subject_set_int(&subject_map_offset_y, mapView.offsetY);
         triggerMapRedraw();
@@ -915,10 +947,6 @@ static void mapToolBarEvent(lv_event_t *event)
     {
         setZoomButtonsVisible(true);
         lv_obj_remove_flag(tilesScreen, LV_OBJ_FLAG_SCROLLABLE);
-        if (!mapView.followGps)
-            lv_obj_add_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
-        else
-            lv_obj_remove_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -1033,10 +1061,7 @@ static void scrollMapEvent(lv_event_t *event)
                 {
                     const int START_THRESHOLD = 12;
                     if (abs(dx) > START_THRESHOLD || abs(dy) > START_THRESHOLD)
-                    {
                         scrollState.dragStarted = true;
-                        lv_obj_add_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
-                    }
                 }
 
                 if (scrollState.dragStarted && dt > 0)
@@ -1054,7 +1079,6 @@ static void scrollMapEvent(lv_event_t *event)
             }
             case LV_EVENT_RELEASED:
             case LV_EVENT_PRESS_LOST:
-                lv_obj_remove_flag(navArrow, LV_OBJ_FLAG_HIDDEN);
                 isScrollingMap = false;
                 scrollState.dragStarted = false;
                 if (abs(mapView.velocityX) > MAP_INERTIA_VEL_THRESH || abs(mapView.velocityY) > MAP_INERTIA_VEL_THRESH)
@@ -1465,6 +1489,14 @@ static void recTimerCb(lv_timer_t *t)
         else
             lv_obj_add_flag(recHud, LV_OBJ_FLAG_HIDDEN);
     }
+
+    if (recHud != nullptr && !lv_obj_has_flag(recHud, LV_OBJ_FLAG_HIDDEN))
+    {
+        lv_obj_update_layout(recHud);
+        const bool climbing = !lv_obj_has_flag(climbOverlay, LV_OBJ_FLAG_HIDDEN);
+        const int32_t climbTop = lv_obj_get_y(climbOverlay) - lv_obj_get_height(recHud) - (int)(5 * scale);
+        lv_obj_set_y(recHud, climbing ? LV_MIN(recHudY, climbTop) : recHudY);
+    }
 }
 
 /**
@@ -1479,6 +1511,7 @@ void createMainScr()
     tilesScreen = lv_tileview_create(mainScreen);
     compassTile = lv_tileview_add_tile(tilesScreen, 0, 0, LV_DIR_RIGHT);
     mapTile = lv_tileview_add_tile(tilesScreen, 1, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
+    lv_obj_remove_flag(mapTile, LV_OBJ_FLAG_SCROLLABLE);
     navTile = lv_tileview_add_tile(tilesScreen, 2, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_add_flag(navTile, LV_OBJ_FLAG_HIDDEN);
     // The satellite tile keeps a right swipe only when the NMEA debug tile exists.
@@ -1627,6 +1660,8 @@ void createMainScr()
     #else
         lv_obj_align_to(recHud, mapSpeed, LV_ALIGN_OUT_TOP_LEFT, 0, -25);
     #endif
+        lv_obj_update_layout(recHud);
+        recHudY = lv_obj_get_y(recHud);
 
         recTimer = lv_timer_create(recTimerCb, 500, nullptr);
 

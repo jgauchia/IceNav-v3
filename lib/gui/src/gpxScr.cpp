@@ -125,7 +125,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
     if (gpxWaypoint)
     {
         releaseWaypoint(loadWpt);
-        loadWpt = gpx.getWaypointInfo(gpxName);
+        loadWpt = gpx.getWaypointInfo(gpxName, gpxRepeat);
 
         if (loadWpt.lat != 0 && loadWpt.lon != 0)
         {
@@ -207,6 +207,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
                 navCtx.trackData[0].accumDist = 0.0f;
                 for (size_t i = 1; i <= gpxStartIdx; ++i)
                 {
+                    navCtx.trackData[i-1].ele = navCtx.trackData[gpxStartIdx].ele;
                     float d = calcDist(navCtx.trackData[i-1].lat, navCtx.trackData[i-1].lon,
                                        navCtx.trackData[i].lat,   navCtx.trackData[i].lon);
                     navCtx.trackData[i].accumDist = navCtx.trackData[i-1].accumDist + d;
@@ -222,7 +223,7 @@ static void handleGpxLoad(GPXParser &gpx, const char *gpxName)
             buildTrackIndex(navCtx.trackData);
 
             navCtx.trackGpxStart = (int)gpxStartIdx;
-            navCtx.trkNavActive.store(true);
+            navCtx.trkNavActive.store(!navCtx.trackData.empty());
             snprintf(navCtx.destName, sizeof(navCtx.destName), "%s", gpxName);
 
             if (mapSet.showClimb)
@@ -281,13 +282,8 @@ static void handleGpxEdit(GPXParser &gpx, const char *gpxName)
     if (gpxWaypoint)
     {
         releaseWaypoint(loadWpt);
-        loadWpt = gpx.getWaypointInfo(gpxName);
+        loadWpt = gpx.getWaypointInfo(gpxName, gpxRepeat);
         lv_textarea_set_text(gpxTagValue, loadWpt.name);
-        lv_label_set_text_static(gpxTag, LV_SYMBOL_LEFT " Waypoint Name:");
-        lv_obj_remove_flag(labelLat, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(labelLatValue, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(labelLon, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(labelLonValue, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (gpxTrack)
@@ -295,11 +291,6 @@ static void handleGpxEdit(GPXParser &gpx, const char *gpxName)
         releaseWaypoint(loadWpt);
         loadWpt.name = strdup(gpxName);
         lv_textarea_set_text(gpxTagValue, loadWpt.name);
-        lv_label_set_text_static(gpxTag, LV_SYMBOL_LEFT " Track Name:");
-        lv_obj_add_flag(labelLat, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(labelLatValue, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(labelLon, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(labelLonValue, LV_OBJ_FLAG_HIDDEN);
     }
 
     lv_obj_set_width(gpxTagValue, display().width() - 10);
@@ -316,9 +307,9 @@ static void handleGpxEdit(GPXParser &gpx, const char *gpxName)
 static void handleGpxDelete(GPXParser &gpx, const char *gpxName)
 {
     if (gpxWaypoint)
-        gpx.deleteTagByName(gpxWaypointTag, gpxName);
+        gpx.deleteTagByName(gpxWaypointTag, gpxName, gpxRepeat);
     if (gpxTrack)
-        gpx.deleteTagByName(gpxTrackTag, gpxName);
+        gpx.deleteTagByName(gpxTrackTag, gpxName, gpxRepeat);
     loadMainScreen();
 }
 
@@ -331,8 +322,6 @@ void gpxListEvent(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *obj = (lv_obj_t *)lv_event_get_current_target(event);
-    uint32_t row;
-    uint32_t col;
 
     if (code == LV_EVENT_RELEASED)
         longPressHandled = false;
@@ -340,13 +329,20 @@ void gpxListEvent(lv_event_t *event)
     if (code == LV_EVENT_LONG_PRESSED && !longPressHandled)
     {
         longPressHandled = true;
+        uint32_t row;
+        uint32_t col;
         lv_table_get_selected_cell(obj, &row, &col);
 
-        if (row != 0)
+        if (row != 0 && row < lv_table_get_row_count(obj))
         {
-            const char *sel = lv_table_get_cell_value(obj, row, col);
+            const char *sel = lv_table_get_cell_value(obj, row, 0);
             const char *gpxName = (strlen(sel) >= 6) ? sel + 6 : sel;
-            const char *gpxFile = lv_table_get_cell_value(obj, row, col + 1);
+            const char *gpxFile = lv_table_get_cell_value(obj, row, 1);
+
+            gpxRepeat = 0;
+            for (uint32_t i = row - 1; i > 0 && strcmp(lv_table_get_cell_value(obj, i, 1), gpxFile) == 0; i--)
+                if (strcmp(lv_table_get_cell_value(obj, i, 0), sel) == 0)
+                    gpxRepeat++;
 
             if (gpxWaypoint)
                 snprintf(gpxFileFolder, sizeof(gpxFileFolder), "%s/%s", wptFolder, gpxFile);

@@ -183,6 +183,9 @@ void handleOffTrackCondition(float distToTrack, NavState& state, int closestIdx,
         {
             setTurnIcon(&outtrack);
             lastIconShown = &outtrack;
+            lv_label_set_text_static(turnDistLabel, "");
+            lv_label_set_text_static(turnUnitLabel, "");
+            lastDistShown = -1;
         }
 
         // Save current turn index if just detected off-track
