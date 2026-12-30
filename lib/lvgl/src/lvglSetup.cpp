@@ -471,6 +471,7 @@ void IRAM_ATTR touchRead(lv_indev_t *indev_driver, lv_indev_data_t *data)
                     {
                         rotationLocked = true;
                         mapView.followGps = false;
+                        lv_subject_set_int(&subject_map_state, MAP_MODE_MANUAL);
                         mapView.manualHeading -= rotDelta;
                         if (mapView.manualHeading >= 360.0f) mapView.manualHeading -= 360.0f;
                         if (mapView.manualHeading <    0.0f) mapView.manualHeading += 360.0f;

@@ -51,6 +51,7 @@ extern Maps mapView;
 #include "settings.hpp"
 #include "lvglSetup.hpp"
 #include "mainScr.hpp"
+#include "gpxScr.hpp"
 #include "tasks.hpp"
 
 /**
@@ -141,6 +142,7 @@ void setup()
     gps.gpsData.latitude = gps.getLat();
     gps.gpsData.longitude = gps.getLon();
     gps.publishSnapshot();
+    restoreDestination();
     initGpsTask();
     initSensorTask();
     initGuiTask();

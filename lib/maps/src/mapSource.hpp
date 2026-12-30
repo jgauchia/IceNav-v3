@@ -48,7 +48,13 @@ public:
     virtual void decodeTile(const uint8_t*, size_t, int16_t, int16_t, uint8_t, int16_t, int16_t) {}
     /** @brief Drops what it keeps for the features, once the engine has forgotten them. */
     virtual void resetFeatures() {}
-    virtual void drawMissingTile(int16_t x, int16_t y);
+    /** @brief Looks a tile up without drawing it. */
+    virtual MapCoverage tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom) = 0;
+    /** @brief Whether a tile that was not drawn lies out of the map; false too when the SD card cannot tell. */
+    virtual bool isOutOfMap(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+    {
+        return tileCoverage(tileX, tileY, zoom) == MapCoverage::Missing;
+    }
     /** @brief Closes the tiles of a pass, before its last frame is composed. */
     virtual void endPass() {}
     /** @brief Frees the memory of a closed pass, or of a route search. */
@@ -87,7 +93,7 @@ public:
     void start() override;
     bool renderTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs) override;
     void readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
-    void drawMissingTile(int16_t x, int16_t y) override;
+    MapCoverage tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
 };
 
 /**
@@ -107,6 +113,8 @@ public:
     void readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
     void decodeTile(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom,
                     int16_t clipW, int16_t clipH) override;
+    MapCoverage tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
+    bool isOutOfMap(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
     void endPass() override;
     void prefetchIdle() override;
     bool loadCell(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
@@ -204,6 +212,7 @@ public:
     void readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
     void decodeTile(const uint8_t* data, size_t dataSize, int16_t screenX, int16_t screenY, uint8_t zoom,
                     int16_t clipW, int16_t clipH) override;
+    MapCoverage tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom) override;
     void resetFeatures() override;
     void releaseMemory(bool keepCells) override;
     void shiftCells(int32_t dx, int32_t dy, uint32_t keepCells) override;

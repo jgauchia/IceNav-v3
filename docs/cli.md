@@ -42,7 +42,7 @@ Lists the user preferences. `klist all` also shows the internal ones, such as th
 | `VminBatt` | 3.6 | Battery voltage when empty |
 | `tempOffs` | 0 | Temperature offset, in degrees (-/+) |
 | `defTZ` | UTC | Time zone, for example `Europe/Madrid`. See the list in [timezone.c](../lib/utils/src/timezone.c) |
-| `defDecAng` | 0.22 | Magnetic declination, in radians |
+| `defDecAng` | 0.037 | Magnetic declination, in radians: east is positive, west is negative. The default is for Barcelona, so set yours, see [Magnetic declination](../README.md#magnetic-declination) |
 | `kalmanFil` | false | Enable the Kalman filter of the compass |
 | `kalmanQ` | 0.01 | Kalman filter: process noise covariance (0-1) |
 | `kalmanR` | 0.1 | Kalman filter: measurement noise covariance (0-1) |
@@ -64,6 +64,8 @@ The internal keys, only shown by `klist all`, are saved by the device itself. Ch
 | `gpsRate` | 3 | GPS update rate: 0 = 1 Hz, 1 = 2 Hz, 2 = 4 Hz, 3 = 5 Hz, 4 = 10 Hz |
 | `webServer` | true | Web file server, see [webfile](#webfile) |
 | `cfgVer` | 1 | Version of the saved preferences. Do not change it |
+| `destSet` | false | There is a waypoint being followed, which comes back after a restart |
+| `destLat`, `destLon`, `destName` | Not set | Position and name of that waypoint. They are only used while `destSet` is true |
 
 ### kset
 
@@ -96,6 +98,8 @@ nmcli auto enable
 ```
 
 Write the network name without quotes, even if it has spaces, and the password between quotes. If `connect` ignores the network you typed and joins another one, the device is in `multi` mode: go back with `nmcli mode single`.
+
+WiFi deflects the compass, so turn it off outdoors: `nmcli auto disable`, and restart. It also turns off by itself after 2 minutes without a network, until the next restart. See [Compass and WiFi](../README.md#compass-and-wifi).
 
 To use the CLI over Telnet, enable it once with `nmcli telnet enable` and connect to the address shown by `nmcli status`:
 

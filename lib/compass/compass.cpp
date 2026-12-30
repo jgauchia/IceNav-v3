@@ -582,11 +582,21 @@ float MPU9250_Driver::getMagZ_uT() { return magZ; }
  */
 void CircleFit::add(float x, float y)
 {
+    float smoothX = filterX.update(x);
+    float smoothY = filterY.update(y);
+
     if (count == 0)
     {
         originX = x;
         originY = y;
+        minX = maxX = smoothX;
+        minY = maxY = smoothY;
     }
+
+    minX = std::min(minX, smoothX);
+    maxX = std::max(maxX, smoothX);
+    minY = std::min(minY, smoothY);
+    maxY = std::max(maxY, smoothY);
 
     double dx = x - originX;
     double dy = y - originY;
@@ -603,15 +613,16 @@ void CircleFit::add(float x, float y)
 }
 
 /**
- * @brief Calculates the center of the circle.
+ * @brief Calculates the center of the circle, if the readings cover enough of it.
  *
+ * @param minRadius Smallest circle taken as a turn, in the units of the readings.
  * @param x Receives the X of the center, untouched without a result.
  * @param y Receives the Y of the center, untouched without a result.
- * @return False without readings, or when all of them are in a line.
+ * @return False without readings, or when they are not of a turn: too close together, or only part of the circle.
  */
-bool CircleFit::getCenter(float &x, float &y) const
+bool CircleFit::getCenter(float minRadius, float &x, float &y) const
 {
-    if (count < 3)
+    if (!hasReadings())
         return false;
 
     double meanX = sumX / count;
@@ -627,8 +638,15 @@ bool CircleFit::getCenter(float &x, float &y) const
     if (det <= xx * yy * 0.001)
         return false;
 
-    x = (float)(originX + (xr * yy - yr * xy) / (2.0 * det));
-    y = (float)(originY + (yr * xx - xr * xy) / (2.0 * det));
+    double centerX = (xr * yy - yr * xy) / (2.0 * det);
+    double centerY = (yr * xx - xr * xy) / (2.0 * det);
+    double radius = sqrt(meanR - 2.0 * (centerX * meanX + centerY * meanY) + centerX * centerX + centerY * centerY);
+    double span = std::min(maxX - minX, maxY - minY);
+    if (radius < minRadius || span < radius * COMPASS_CAL_MIN_SPAN)
+        return false;
+
+    x = (float)(originX + centerX);
+    y = (float)(originY + centerY);
     return true;
 }
 
@@ -637,7 +655,7 @@ bool CircleFit::getCenter(float &x, float &y) const
  *
  */
 Compass::Compass()
-        : declinationAngle(0.22f), // default ~12.6 deg (Barcelona) in radians
+        : declinationAngle(0.037f), // Barcelona in 2026, 2.1 deg east (WMM2025), in radians
           offX(0.0f), offY(0.0f),
           headingSmooth(0.0f), headingPrevious(0.0f),
           kalmanFilterEnabled(true),
@@ -761,6 +779,20 @@ bool Compass::read(float &x, float &y, float &z)
 }
 
 /**
+ * @brief Scale of the readings, which each chip gives in its own units.
+ *
+ * @return Value that read() gives for one microtesla.
+ */
+float Compass::countsPerMicrotesla() const
+{
+#if defined(COMPASS_AUTO) && !defined(IMU_MPU9250)
+    return sharedChip == SharedChip::HMC5883L ? HMC5883L_LSB_PER_UT : QMC5883L_LSB_PER_UT;
+#else
+    return 1.0f;
+#endif
+}
+
+/**
  * @brief Updates the validity of the heading with the result of one reading.
  *
  * @details A good reading makes up for a missed one, so the isolated misses of a healthy chip never count.
@@ -879,7 +911,7 @@ int Compass::getHeading()
  *
  * @details Guides the user through a calibration process using the screen and touch input.
  * 			Saves the center of the turn as X and Y offsets to persistent configuration,
- * 			or keeps the previous ones when the sensor gave no valid reading.
+ * 			or keeps the previous ones when the sensor gave no valid reading or the turn was too short.
  */
 void Compass::calibrate()
 {
@@ -921,6 +953,7 @@ void Compass::calibrate()
 
     unsigned long calTimeWas = millisIDF();
     CircleFit circle;
+    int shownSecs = 0;
 
     while (cal)
     {
@@ -929,24 +962,37 @@ void Compass::calibrate()
 
         int secmillis = millisIDF() - calTimeWas;
         int secs = (int)((COMPASS_CAL_TIME - secmillis + 1000) / 1000);
-        compassCalSprite.setTextColor(TFT_WHITE, TFT_BLACK);
-        compassCalSprite.setTextSize(3);
-        compassCalSprite.setTextPadding(100);
 
-        char timeString[12];
-        snprintf(timeString, sizeof(timeString), "%d", (COMPASS_CAL_TIME - secmillis) / 1000);
-        compassCalSprite.drawString(timeString, (tft.width() >> 1), 280 * scale);
+        // Drawing all the time draws enough current to deflect the compass
+        if (secs != shownSecs)
+        {
+            shownSecs = secs;
+            compassCalSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+            compassCalSprite.setTextSize(3);
+            compassCalSprite.setTextPadding(100);
 
-        compassCalSprite.pushSprite(0,0);
+            char timeString[12];
+            snprintf(timeString, sizeof(timeString), "%d", (COMPASS_CAL_TIME - secmillis) / 1000);
+            compassCalSprite.drawString(timeString, (tft.width() >> 1), 280 * scale);
+
+            compassCalSprite.pushSprite(0,0);
+        }
 
         if (secs == 0)
             cal = 0;
+
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    bool calibrated = circle.getCenter(offX, offY);
+    bool calibrated = circle.getCenter(COMPASS_CAL_MIN_RADIUS * countsPerMicrotesla(), offX, offY);
+    const char *result = "NO DATA";
+    if (calibrated)
+        result = "DONE!";
+    else if (circle.hasReadings())
+        result = "TURN MORE";
 
     compassCalSprite.setTextSize(1);
-    compassCalSprite.drawCenterString(calibrated ? "DONE!" : "NO DATA", tft.width() >> 1, 340 * scale, fontLarge);
+    compassCalSprite.drawCenterString(result, tft.width() >> 1, 340 * scale, fontLarge);
     compassCalSprite.drawCenterString("TOUCH TO CONTINUE.", tft.width() >> 1, 380 * scale, fontSmall);
 
     compassCalSprite.pushSprite(0,0);

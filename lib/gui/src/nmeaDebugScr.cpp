@@ -177,7 +177,7 @@ void nmeaDebugScr(_lv_obj_t *screen)
 
     // Raw NMEA mirror: last sentences fed to the parser, small monospace-ish font
     dbgRawLabel = lv_label_create(cont);
-    lv_obj_set_width(dbgRawLabel, TFT_WIDTH - 10);
+    lv_obj_set_width(dbgRawLabel, lv_pct(100));
     lv_obj_set_style_text_font(dbgRawLabel, fontSmall, 0);
     lv_obj_set_style_text_color(dbgRawLabel, lv_palette_main(LV_PALETTE_LIGHT_GREEN), 0);
     lv_label_set_long_mode(dbgRawLabel, LV_LABEL_LONG_MODE_WRAP);

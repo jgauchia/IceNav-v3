@@ -29,6 +29,8 @@ struct wayPoint;
 inline constexpr int16_t statusBarHeight = 27;
 
 inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
+inline constexpr uint16_t mapLandColor = 0xF77D;   /**< Land colour that Tile-Generator writes in every map */
+inline constexpr uint16_t noMapColor = 0xCE79;     /**< Grey behind the no-map picture */
 
 /** @brief Geometry type of a vector feature. */
 enum class VectorGeomType : uint8_t
@@ -37,6 +39,14 @@ enum class VectorGeomType : uint8_t
     LineString = 2,
     Polygon = 3,
     Text = 4
+};
+
+/** @brief Whether the map on the SD card covers a position. */
+enum class MapCoverage : uint8_t
+{
+    Unknown,
+    Missing,
+    Covered
 };
 
 /**
@@ -126,6 +136,7 @@ private:
     static uint32_t lat2tiley(float f_lat, uint8_t zoom);
     static float tilex2lon(uint32_t tileX, uint8_t zoom);
     static float tiley2lat(uint32_t tileY, uint8_t zoom);
+    static void worldToLatLon(double worldX, double worldY, uint8_t zoom, float& lat, float& lon);
 
     tileBounds getTileBounds(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     ScreenCoord coord2ScreenPos(float lon, float lat, uint8_t zoomLevel, uint16_t tileSize);
@@ -198,6 +209,11 @@ public:
     void composeMap();
     bool displayMap();
     void setWaypoint(float wptLat, float wptLon);
+    void clearWaypoint();
+    float markLat = 0.0f;           /**< Latitude of the place marked by hand */
+    float markLon = 0.0f;           /**< Longitude of the place marked by hand */
+    volatile bool hasMark = false;  /**< A place is marked, and the 2D map draws its flag */
+    MapCoverage coverageAt(float lat, float lon);
     /** @brief Whether a destination waypoint is set. */
     bool getHasWaypoint() const { return hasWaypoint; }
     void updateMap();
@@ -301,6 +317,18 @@ private:
         float pivY = 0.0f;
     };
 
+    /** @brief Grid and mapping of the last 2D frame, to place things over it. */
+    struct FrameView
+    {
+        ViewXform view;
+        int32_t tlX = 0;
+        int32_t tlY = 0;
+        uint8_t zoom = 0;
+    };
+
+    FrameView frameView;
+    portMUX_TYPE frameMux = portMUX_INITIALIZER_UNLOCKED;
+
     /**
      * @brief Ground-plane to viewport mapping of the pseudo-3D pass.
      *
@@ -363,6 +391,7 @@ private:
     void forEachTrackSegment(BeginFn begin, EndFn end, SegmentFn segment);
     void drawTrack(MapCanvas& map, const ViewXform* view);
     void drawWaypoint(MapCanvas& map, const ViewXform* view);
+    void pushWaypointIcon(MapCanvas& map, int16_t x, int16_t y, int16_t clipTop);
 
 public:
     bool has3D() const;
@@ -371,6 +400,8 @@ public:
     bool isRendering() const { return pendingTilesNotEmpty; }
     /** @brief Whether the last composed frame is the pseudo-3D view. */
     bool is3DActive() const { return composed3D; }
+    bool framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& heading);
+    void framePlace(int16_t x, int16_t y, float& lat, float& lon);
     /** @brief Handle of the map render task. */
     TaskHandle_t renderTaskHandle() const { return mapRenderTaskHandle; }
 
@@ -401,6 +432,7 @@ private:
     int8_t tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     int8_t tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
     bool fillVectorTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
+    void fillMissingTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom);
     static constexpr size_t kTileBytes = (size_t)mapTileSize * mapTileSize * 2;
     /** @brief Packs tile coordinates and zoom into the key of the pool and of the tile cache. */
     static uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
@@ -413,6 +445,7 @@ private:
     bool stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     void composeTileViewport();
     void composeTileRotated(const ViewXform& view);
+    void drawUprightNoMap(const ViewXform& view);
     uint16_t resolveMapHeading(uint16_t gpsHeading);
     bool buildViewXform(ViewXform& view);
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;

@@ -8,8 +8,7 @@
 
 #include "settingsScr.hpp"
 #include "display.hpp"
-
-bool needReboot = false; /**< Flag to indicate if a system reboot is required */
+#include "connectivity.hpp"
 
 #ifdef ENABLE_COMPASS
     extern Compass compass;
@@ -62,7 +61,9 @@ static void touchCalib(lv_event_t *event)
 static void compassCalib(lv_event_t *event)
 {
     display().clear(0x0000);
+    connectivity().pause();
     compass.calibrate();
+    connectivity().resume();
     display().clear(0x0000);
     isMainScreen = false;
     lv_screen_load(settingsScreen);

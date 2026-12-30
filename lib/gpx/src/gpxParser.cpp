@@ -11,7 +11,21 @@
 #include <freertos/task.h>
 #include "gpsMath.hpp"
 #include "navContext.hpp"
+#include <cmath>
 #include <new>
+
+static constexpr float TURN_WINDOW_M   = 20.0f;  /**< Distance looked at before and after a point to get its turn */
+static constexpr float TURN_MIN_LEG_M  = 5.0f;   /**< Shortest distance that gives a heading, next to the ends of the track */
+static constexpr float TURN_MIN_DEG    = 30.0f;  /**< Smallest turn: with less, the GPS noise gives turns on straight tracks */
+static constexpr float TURN_REOPEN_DEG = 20.0f;  /**< The angle drops and grows again by this between two corners close together */
+static constexpr float TURN_FLIP_DEG   = 300.0f; /**< Two opposite angles that add up to more than this are one U-turn */
+static constexpr float DETOUR_REACH_M  = 45.0f;  /**< Where the way is looked at, before and after a turn, to know if it goes on in the same direction */
+static constexpr float DETOUR_MIN_DEG  = 45.0f;  /**< A turn this far from the change of direction of the way is a detour, like the one around a roundabout */
+static constexpr float DETOUR_LEAD_DEG = 20.0f;  /**< Smallest bend that starts or ends a detour */
+static constexpr float CHAMFER_MAX_M   = 45.0f;  /**< Longest side of a corner cut by a chamfer */
+static constexpr float CHAMFER_MIN_DEG = 75.0f;  /**< Its two turns together: with less, it is a road that bends */
+static constexpr float CHAMFER_MAX_DEG = 130.0f; /**< With more, they are two corners */
+static constexpr int   TURN_MAX_POINTS = 50;     /**< Points searched on each side, so that a long stop does not slow it down */
 
 /**
  * @brief Helper function to format float values
@@ -45,9 +59,102 @@ GPXParser::GPXParser() : filePath("") {}
 GPXParser::~GPXParser() {}
 
 /**
+ * @brief Walks the tags of a GPX file, wherever its lines break.
+ */
+class TagReader
+{
+    public:
+        explicit TagReader(FILE* file) : file(file) {}
+        bool next();
+        bool is(const char* name) const;
+
+        std::string text; /**< Raw text before the tag, with its CDATA sections */
+        std::string tag;  /**< Tag with its attributes, without the angle brackets */
+
+    private:
+        bool readUntil(char stop, std::string& out);
+
+        FILE* file;
+        char block[512];
+        size_t used = 0;
+        size_t filled = 0;
+};
+
+/**
+ * @brief Adds what comes up to a character, itself included.
+ *
+ * @param stop Character to look for.
+ * @param out Text to add it to.
+ * @return False when the file ends before.
+ */
+bool TagReader::readUntil(char stop, std::string& out)
+{
+    while (true)
+    {
+        if (used == filled)
+        {
+            used = 0;
+            filled = fread(block, 1, sizeof(block), file);
+            if (filled == 0)
+                return false;
+        }
+        const char* from = block + used;
+        const char* found = (const char*)memchr(from, stop, filled - used);
+        const size_t length = found ? found - from + 1 : filled - used;
+        out.append(from, length);
+        used += length;
+        if (found)
+            return true;
+    }
+}
+
+/**
+ * @brief Goes to the next tag, skipping the comments and declarations.
+ *
+ * @return False at the end of the file.
+ */
+bool TagReader::next()
+{
+    text.clear();
+    while (readUntil('<', text))
+    {
+        text.pop_back();
+        tag.clear();
+        if (!readUntil('>', tag))
+            return false;
+        if (tag.size() > 1 && tag[0] != '!' && tag[0] != '?')
+        {
+            tag.pop_back();
+            return true;
+        }
+
+        const bool isCdata = tag.compare(0, 8, "![CDATA[") == 0;
+        const std::string end = isCdata ? "]]>" : tag.compare(0, 3, "!--") == 0 ? "-->" : ">";
+        while (tag.size() < end.size() || tag.compare(tag.size() - end.size(), end.size(), end) != 0)
+            if (!readUntil('>', tag))
+                return false;
+        if (isCdata)
+            text += "<" + tag;
+    }
+    return false;
+}
+
+/**
+ * @brief Tells whether the tag has a name.
+ *
+ * @param name Name, with a leading slash for a closing tag.
+ * @return True for that tag, whatever its attributes.
+ */
+bool TagReader::is(const char* name) const
+{
+    const size_t length = strlen(name);
+    return tag.compare(0, length, name) == 0 && (tag.size() == length || strchr(" \t\r\n/", tag[length]) != nullptr);
+}
+
+/**
  * @brief Decodes the XML entities and CDATA of a raw element text.
  *
- * @details The list is built line by line, while waypoints are searched with
+ * @details The list is built from the raw file, while waypoints are searched with
  *          tinyxml2, so both must see the same name.
  *
  * @param raw Text found between the opening and closing tags.
@@ -97,43 +204,31 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
                 FILE* file = fopen(filePath.c_str(), "r");
                 if (file)
                 {
-                    char line[256];
-                    std::string startTag = "<" + std::string(tag);
-                    std::string searchElement = "<" + std::string(element) + ">";
-                    std::string endElement = "</" + std::string(element) + ">";
-                    std::string emptyElement = "<" + std::string(element) + "/>";
-                    bool inTargetTag = false;
-
-                    while (fgets(line, sizeof(line), file))
+                    const std::string endElement = "/" + std::string(element);
+                    TagReader reader(file);
+                    int depth = 0;
+                    while (reader.next())
                     {
-                        const char* hit = strstr(line, startTag.c_str());
-                        if (hit)
+                        const bool selfClosed = reader.tag.back() == '/';
+                        if (depth == 0)
+                            depth = (reader.is(tag) && !selfClosed) ? 1 : 0;
+                        else if (selfClosed)
                         {
-                            char next = hit[startTag.length()];
-                            if (next == '>' || next == ' ' || next == '\t' || next == '\r' || next == '\n')
-                                inTargetTag = true;
-                        }
-
-                        if (inTargetTag && strstr(line, emptyElement.c_str()))
-                        {
-                            elementValue.push_back("");
-                            inTargetTag = false;
-                        }
-
-                        if (inTargetTag)
-                        {
-                            char* s = strstr(line, searchElement.c_str());
-                            if (s)
+                            if (depth == 1 && reader.is(element))
                             {
-                                s += searchElement.length();
-                                char* e = strstr(s, endElement.c_str());
-                                if (e)
-                                {
-                                    elementValue.push_back(decodeXmlText(std::string(s, e - s)));
-                                    inTargetTag = false; // Reset for next tag occurrence
-                                }
+                                elementValue.push_back("");
+                                depth = 0;
                             }
                         }
+                        else if (reader.tag[0] != '/')
+                            depth++;
+                        else if (depth == 2 && reader.is(endElement.c_str()))
+                        {
+                            elementValue.push_back(decodeXmlText(reader.text));
+                            depth = 0;
+                        }
+                        else
+                            depth--;
                     }
                     fclose(file);
                 }
@@ -150,9 +245,10 @@ std::map<std::string, std::vector<std::string>> GPXParser::getTagElementList(con
  *
  * @param tag XML tag.
  * @param name Name to match.
+ * @param repeat How many tags with that name to skip.
  * @return true if successful.
  */
-bool GPXParser::deleteTagByName(const char* tag, const char* name)
+bool GPXParser::deleteTagByName(const char* tag, const char* name, int repeat)
 {
     tinyxml2::XMLDocument doc;
     if (doc.LoadFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
@@ -172,7 +268,7 @@ bool GPXParser::deleteTagByName(const char* tag, const char* name)
         if (!nameElement)
             continue;
         const char* text = nameElement->GetText() ? nameElement->GetText() : "";
-        if (strcmp(text, name) == 0)
+        if (strcmp(text, name) == 0 && repeat-- == 0)
         {
             root->DeleteChild(Tag);
             if (doc.SaveFile(filePath.c_str()) != tinyxml2::XML_SUCCESS)
@@ -222,9 +318,10 @@ void releaseWaypoint(wayPoint& wp)
  * @brief Retrieve waypoint details for a given name.
  *
  * @param name Waypoint name.
+ * @param repeat How many waypoints with that name to skip.
  * @return wayPoint structure.
  */
-wayPoint GPXParser::getWaypointInfo(const char* name)
+wayPoint GPXParser::getWaypointInfo(const char* name, int repeat)
 {
     wayPoint wp = {0};
     tinyxml2::XMLDocument doc;
@@ -240,7 +337,7 @@ wayPoint GPXParser::getWaypointInfo(const char* name)
         if (!nameElement)
             continue;
         const char* text = nameElement->GetText() ? nameElement->GetText() : "";
-        if (strcmp(text, name) == 0)
+        if (strcmp(text, name) == 0 && repeat-- == 0)
         {
             wp.name = strdup(text);
             break;
@@ -298,9 +395,13 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     newWpt->SetAttribute(gpxLatElem, formatFloat(wp.lat, 6).c_str());
     newWpt->SetAttribute(gpxLonElem, formatFloat(wp.lon, 6).c_str());
     tinyxml2::XMLElement* element = nullptr;
-    element = doc.NewElement(gpxEleElem);
-    element->SetText(wp.ele);
-    newWpt->InsertEndChild(element);
+    const bool measured = !std::isnan(wp.ele);
+    if (measured)
+    {
+        element = doc.NewElement(gpxEleElem);
+        element->SetText(wp.ele);
+        newWpt->InsertEndChild(element);
+    }
     element = doc.NewElement(gpxTimeElem);
     element->SetText(textFmt);
     newWpt->InsertEndChild(element);
@@ -310,18 +411,21 @@ bool GPXParser::addWaypoint(const wayPoint& wp)
     element = doc.NewElement(gpxSrcElem);
     element->SetText(wp.src ? wp.src : "IceNav");
     newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxSatElem);
-    element->SetText(wp.sat);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxHdopElem);
-    element->SetText(wp.hdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxVdopElem);
-    element->SetText(wp.vdop);
-    newWpt->InsertEndChild(element);
-    element = doc.NewElement(gpxPdopElem);
-    element->SetText(wp.pdop);
-    newWpt->InsertEndChild(element);
+    if (measured)
+    {
+        element = doc.NewElement(gpxSatElem);
+        element->SetText(wp.sat);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxHdopElem);
+        element->SetText(wp.hdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxVdopElem);
+        element->SetText(wp.vdop);
+        newWpt->InsertEndChild(element);
+        element = doc.NewElement(gpxPdopElem);
+        element->SetText(wp.pdop);
+        newWpt->InsertEndChild(element);
+    }
     tinyxml2::XMLElement* lastWpt = root->LastChildElement(gpxWaypointTag);
     if (lastWpt) 
         root->InsertAfterChild(lastWpt, newWpt);
@@ -408,7 +512,7 @@ bool GPXParser::loadTrack(TrackVector& trackData)
 }
 
 /**
- * @brief Parses the track points of the GPX file line by line.
+ * @brief Parses the track points of the GPX file tag by tag.
  *
  * @param trackData Vector to store points.
  * @return true if successful.
@@ -427,59 +531,28 @@ bool GPXParser::loadTrackImpl(TrackVector& trackData)
     if (estimatedPoints > MAX_RESERVED_POINTS)
         estimatedPoints = MAX_RESERVED_POINTS;
     trackData.reserve(estimatedPoints);
-    char line[256];
-    while (fgets(line, sizeof(line), file))
+    TagReader reader(file);
+    auto readCoord = [&](const char* attribute, float& value)
     {
-        if (strstr(line, "<trkpt"))
+        const char* found = strstr(reader.tag.c_str(), attribute);
+        if (found)
+            value = strtof(found + strlen(attribute) + 1, nullptr);
+        return found != nullptr;
+    };
+    bool inPoint = false;
+    while (reader.next())
+    {
+        if (reader.is("trkpt"))
         {
             wayPoint point = {0};
-            bool latFound = false;
-            bool lonFound = false;
-            auto parseAttrs = [&](char* str) {
-                char* pLat = strstr(str, "lat=\"");
-                if (!pLat)
-                    pLat = strstr(str, "lat='");
-                if (pLat)
-                {
-                    point.lat = strtof(pLat + 5, nullptr);
-                    latFound = true;
-                }
-                char* pLon = strstr(str, "lon=\"");
-                if (!pLon)
-                    pLon = strstr(str, "lon='");
-                if (pLon)
-                {
-                    point.lon = strtof(pLon + 5, nullptr);
-                    lonFound = true;
-                }
-            };
-            parseAttrs(line);
-            while ((!latFound || !lonFound) && fgets(line, sizeof(line), file))
-            {
-                if (strstr(line, ">"))
-                    break;
-                parseAttrs(line);
-            }
-            if (latFound && lonFound)
-            {
-                // Child elements may share the line with the opening tag
-                const char* content = strstr(line, "<trkpt");
-                if (!content)
-                    content = line;
-                const char* tagEnd = strchr(content, '>');
-                const bool selfClosed = tagEnd && tagEnd > line && tagEnd[-1] == '/';
-                while (!selfClosed)
-                {
-                    const char* eleStart = strstr(content, "<ele>");
-                    if (eleStart)
-                        point.ele = strtof(eleStart + 5, nullptr);
-                    if (strstr(content, "</trkpt>") || !fgets(line, sizeof(line), file))
-                        break;
-                    content = line;
-                }
+            inPoint = readCoord("lat=", point.lat) && readCoord("lon=", point.lon);
+            if (inPoint)
                 trackData.push_back(point);
-            }
         }
+        else if (reader.is("/trkpt"))
+            inPoint = false;
+        else if (inPoint && reader.is("/ele"))
+            trackData.back().ele = strtof(reader.text.c_str(), nullptr);
     }
     fclose(file);
     if (!trackData.empty())
@@ -513,51 +586,212 @@ bool GPXParser::loadTrackImpl(TrackVector& trackData)
 }
 
 /**
- * @brief Detects turn points using sliding window
+ * @brief Gets the way from a track point to the place TURN_WINDOW_M away from it.
  *
- * @param thresholdDeg Min angle.
- * @param minDist Min distance.
- * @param sharpTurnDeg Sharp turn threshold.
- * @param windowSize Window size.
+ * @details Measured in a straight line, not along the track: the points of a stop, piled up by the GPS noise, do not fill it.
+ *
  * @param trackData Track data.
+ * @param from      Index of the track point.
+ * @param step      1 to look forwards, -1 to look backwards.
+ * @param east      Output, metres to the east.
+ * @param north     Output, metres to the north.
+ * @return false if the track ends before giving a heading.
+ */
+static bool getTurnLeg(const TrackVector& trackData, int from, int step, float& east, float& north)
+{
+    const float latToMeters = DEG2RAD(1.0f) * EARTH_RADIUS;
+    const float lonToMeters = latToMeters * cosf(DEG2RAD(trackData[from].lat));
+    const int last = std::min((int)trackData.size() - 1, from + TURN_MAX_POINTS);
+    const int first = std::max(0, from - TURN_MAX_POINTS);
+    float reached = 0.0f;
+    east = 0.0f;
+    north = 0.0f;
+    for (int i = from + step; i >= first && i <= last; i += step)
+    {
+        const float pointEast = (trackData[i].lon - trackData[from].lon) * lonToMeters;
+        const float pointNorth = (trackData[i].lat - trackData[from].lat) * latToMeters;
+        const float dist = sqrtf(pointEast * pointEast + pointNorth * pointNorth);
+        const bool isEnough = dist >= TURN_WINDOW_M;
+        const float part = isEnough ? (TURN_WINDOW_M - reached) / (dist - reached) : 1.0f;
+        east += (pointEast - east) * part;
+        north += (pointNorth - north) * part;
+        if (isEnough)
+            return true;
+        reached = dist;
+    }
+    return reached >= TURN_MIN_LEG_M;
+}
+
+/**
+ * @brief Gets the angle between two ways, positive to the right.
+ */
+static float getTurnAngle(float fromEast, float fromNorth, float toEast, float toNorth)
+{
+    return RAD2DEG(atan2f(fromNorth * toEast - fromEast * toNorth, fromEast * toEast + fromNorth * toNorth));
+}
+
+/**
+ * @brief Checks if a turn is part of a detour: the way goes on in the same direction after it.
+ *
+ * @details To cross a roundabout the way opens little by little to one side and comes back with a clear turn to the other.
+ *          That turn alone would send the user to the wrong side.
+ *
+ * @param trackData Track data.
+ * @param turn      Turn to look at.
+ * @param start     Output, the bend that starts the detour.
+ * @return true if it is a detour.
+ */
+static bool getDetourStart(const TrackVector& trackData, const TurnPoint& turn, TurnPoint& start)
+{
+    const int last = (int)trackData.size() - 1;
+    int before = turn.idx;
+    while (before > 0 && turn.distance - trackData[before].accumDist < DETOUR_REACH_M)
+        --before;
+    int after = turn.idx;
+    while (after < last && trackData[after].accumDist - turn.distance < DETOUR_REACH_M)
+        ++after;
+
+    float startEast;
+    float startNorth;
+    float inEast;
+    float inNorth;
+    float endEast;
+    float endNorth;
+    if (!getTurnLeg(trackData, before, 1, startEast, startNorth) || !getTurnLeg(trackData, turn.idx, -1, inEast, inNorth) ||
+        !getTurnLeg(trackData, after, -1, endEast, endNorth))
+        return false;
+
+    const float lead = getTurnAngle(startEast, startNorth, -inEast, -inNorth);
+    const float change = getTurnAngle(startEast, startNorth, -endEast, -endNorth);
+    start = {before + 1, lead, trackData[before + 1].accumDist};
+    return fabsf(lead) >= DETOUR_LEAD_DEG && lead * turn.angle < 0.0f && fabsf(change - turn.angle) >= DETOUR_MIN_DEG;
+}
+
+/**
+ * @brief Gets the bend that ends a detour, to the other side of its last turn.
+ *
+ * @details Only the slight ones: the rest are already in the list of turns.
+ *
+ * @param trackData Track data.
+ * @param turn      Last turn of the detour.
+ * @param end       Output, the bend that ends it.
+ * @return false if there is none.
+ */
+static bool getDetourEnd(const TrackVector& trackData, const TurnPoint& turn, TurnPoint& end)
+{
+    end = {turn.idx, 0.0f, turn.distance};
+    for (int i = turn.idx + 1; i < (int)trackData.size() - 1 && trackData[i].accumDist - turn.distance <= DETOUR_REACH_M; ++i)
+    {
+        float backEast;
+        float backNorth;
+        float aheadEast;
+        float aheadNorth;
+        if (!getTurnLeg(trackData, i, -1, backEast, backNorth) || !getTurnLeg(trackData, i, 1, aheadEast, aheadNorth))
+            continue;
+        const float angle = getTurnAngle(-backEast, -backNorth, aheadEast, aheadNorth);
+        if (angle * turn.angle < 0.0f && fabsf(angle) > fabsf(end.angle))
+            end = {i, angle, trackData[i].accumDist};
+    }
+    return fabsf(end.angle) >= DETOUR_LEAD_DEG && fabsf(end.angle) < TURN_MIN_DEG;
+}
+
+/**
+ * @brief Joins the two turns of a corner cut by a chamfer into one, and completes the detours with their start and their end.
+ *
+ * @details The turns around a roundabout can look like a chamfer, but there they are kept apart.
+ *
+ * @param trackData  Track data.
+ * @param turnPoints Turns of the track, in order.
+ */
+static void groupTurns(const TrackVector& trackData, std::vector<TurnPoint>& turnPoints)
+{
+    std::vector<TurnPoint> grouped;
+    grouped.reserve(turnPoints.size());
+    for (size_t i = 0; i < turnPoints.size(); ++i)
+    {
+        TurnPoint turn = turnPoints[i];
+        bool isChamfer = false;
+        if (i + 1 < turnPoints.size() && turn.angle * turnPoints[i + 1].angle > 0.0f)
+        {
+            const float angle = turn.angle + turnPoints[i + 1].angle;
+            isChamfer = turnPoints[i + 1].distance - turn.distance <= CHAMFER_MAX_M && fabsf(angle) >= CHAMFER_MIN_DEG && fabsf(angle) <= CHAMFER_MAX_DEG;
+            if (isChamfer)
+                turn.angle = angle;
+        }
+
+        TurnPoint start;
+        if (!getDetourStart(trackData, turn, start))
+        {
+            grouped.push_back(turn);
+            if (isChamfer)
+                ++i;
+            continue;
+        }
+
+        // A turn close to the start or to the end already announces it
+        if (grouped.empty() || start.distance - grouped.back().distance > DETOUR_REACH_M)
+            grouped.push_back(start);
+        grouped.push_back(turnPoints[i]);
+        if (isChamfer)
+            grouped.push_back(turnPoints[++i]);
+        TurnPoint end;
+        if (getDetourEnd(trackData, turnPoints[i], end) && (i + 1 == turnPoints.size() || turnPoints[i + 1].distance - end.distance > DETOUR_REACH_M))
+            grouped.push_back(end);
+    }
+    turnPoints.swap(grouped);
+}
+
+/**
+ * @brief Detects the turns of a track, comparing the heading before and after each point.
+ *
+ * @details The window is in metres, because the points of a route can be 100 m apart. Each corner gives one turn, at its sharpest point.
+ *
+ * @param trackData Track data, with accumDist filled in.
  * @return Vector of TurnPoints.
  */
-std::vector<TurnPoint> GPXParser::getTurnPointsSlidingWindow(
-    float thresholdDeg, float minDist, float sharpTurnDeg,
-    int windowSize, const TrackVector& trackData)
+std::vector<TurnPoint> GPXParser::getTurnPointsSlidingWindow(const TrackVector& trackData)
 {
     std::vector<TurnPoint> turnPoints;
-    if (trackData.size() < 2 * windowSize + 1)
-        return turnPoints;
     turnPoints.reserve(trackData.size() / 20);
-    for (size_t i = windowSize; i < trackData.size() - windowSize; ++i)
+    bool inTurn = false;
+    float lastAngle = 0.0f;
+    float lastDist = 0.0f;
+    float lowestAngle = 0.0f; // Since the sharpest point: if it opens and closes again, there are two corners together
+    for (int i = 1; i < (int)trackData.size() - 1; ++i)
     {
-        float distWindow = 0.0f;
-        bool skipWindow = false;
-        for (int j = int(i - windowSize); j < int(i + windowSize); ++j)
+        float backEast;
+        float backNorth;
+        float aheadEast;
+        float aheadNorth;
+        float angle = 0.0f;
+        if (getTurnLeg(trackData, i, -1, backEast, backNorth) && getTurnLeg(trackData, i, 1, aheadEast, aheadNorth))
+            angle = getTurnAngle(-backEast, -backNorth, aheadEast, aheadNorth);
+        if (fabsf(angle) < TURN_MIN_DEG)
         {
-            float d = calcDist(trackData[j].lat, trackData[j].lon, trackData[j + 1].lat, trackData[j + 1].lon);
-            if (d > 200.0f)
-            {
-                skipWindow = true;
-                break;
-            }
-            distWindow += d;
-        }
-        if (skipWindow)
-            continue;
-        float brgStart = calcCourse(trackData[i - windowSize].lat, trackData[i - windowSize].lon, trackData[i].lat, trackData[i].lon);
-        float brgEnd   = calcCourse(trackData[i].lat, trackData[i].lon, trackData[i + windowSize].lat, trackData[i + windowSize].lon);
-        float diff = calcAngleDiff(brgEnd, brgStart);
-        if (std::fabs(diff) > sharpTurnDeg)
-        {
-            turnPoints.push_back({static_cast<int>(i), diff, trackData[i].accumDist});
+            inTurn = false;
             continue;
         }
-        if (distWindow < minDist)
-            continue;
-        if (std::fabs(diff) > thresholdDeg)
-            turnPoints.push_back({static_cast<int>(i), diff, trackData[i].accumDist});
+
+        const TurnPoint turn = {i, angle, trackData[i].accumDist};
+        // Around a U-turn the angle jumps from 180 to -180, and it is still the same turn
+        const bool isSameSide = angle * lastAngle > 0.0f || fabsf(angle) + fabsf(lastAngle) > TURN_FLIP_DEG;
+        const bool isSecondCorner = inTurn && turn.distance - turnPoints.back().distance > TURN_WINDOW_M &&
+                                    fabsf(angle) - lowestAngle >= TURN_REOPEN_DEG;
+        lowestAngle = std::min(lowestAngle, fabsf(angle));
+        if (!inTurn || !isSameSide || isSecondCorner || turn.distance - lastDist > TURN_WINDOW_M)
+        {
+            turnPoints.push_back(turn);
+            lowestAngle = fabsf(angle);
+        }
+        else if (fabsf(angle) > fabsf(turnPoints.back().angle))
+        {
+            turnPoints.back() = turn;
+            lowestAngle = fabsf(angle);
+        }
+        inTurn = true;
+        lastAngle = angle;
+        lastDist = turn.distance;
     }
+    groupTurns(trackData, turnPoints);
     return turnPoints;
 }

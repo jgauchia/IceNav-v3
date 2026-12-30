@@ -29,8 +29,10 @@ struct NavContext
     std::vector<TurnPoint> turnPoints;      /**< Detected turn points along the track */
     ClimbAnalyzer climbAnalyzer;            /**< Climb profile analyzer */
     NavState navState;                      /**< Navigation progress state */
+    ArrivalState arrival;                   /**< Progress towards the end; survives a rejoin, unlike navState */
     float routeDstLat = 0.0f;               /**< Router destination latitude */
     float routeDstLon = 0.0f;               /**< Router destination longitude */
+    char destName[64] = {};                 /**< Name of the waypoint or track being followed */
     std::atomic<bool> rerouteRequested {false}; /**< Flag to trigger A* route calculation */
     std::atomic<bool> wptNavActive {false};     /**< Waypoint navigation active: auto-reroute on deviation applies only to routed waypoint destinations */
     std::atomic<bool> trkNavActive {false};     /**< GPX track navigation active: a sustained deviation triggers an automatic rejoin to the nearest track point */

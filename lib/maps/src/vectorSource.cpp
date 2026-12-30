@@ -119,6 +119,50 @@ const uint8_t* Maps::VectorSource::readTile(uint32_t tileX, uint32_t tileY, uint
 }
 
 /**
+ * @brief Looks a tile up in the custom vector map pack of its zoom.
+ *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ * @return Unknown when the pack does not open or cannot be read.
+ */
+MapCoverage Maps::VectorSource::tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    takeVectorReadAhead();
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    if (!VectMapReader::openPack(zoom))
+        return MapCoverage::Unknown;
+    if (VectMapReader::findTileInPack(tileX, tileY, offset, size))
+        return MapCoverage::Covered;
+    return VectMapReader::isTileMissing() ? MapCoverage::Missing : MapCoverage::Unknown;
+}
+
+/**
+ * @brief Tells a tile out of the map from one the generator left out because it had nothing to draw.
+ *
+ * @details The tile of the zoom before tells them apart. The pack of the zoom is put back in use: its palette is needed.
+ *
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ * @return True when neither the pack of the zoom nor the one of the zoom before has the place.
+ */
+bool Maps::VectorSource::isOutOfMap(uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    if (tileCoverage(tileX, tileY, zoom) != MapCoverage::Missing)
+        return false;
+
+    const uint8_t outerZoom = prevZoomOf(MapKind::Vector, zoom);
+    if (outerZoom == zoom)
+        return true;
+    const uint8_t levels = zoom - outerZoom;
+    const MapCoverage outer = tileCoverage(tileX >> levels, tileY >> levels, outerZoom);
+    VectMapReader::openPack(zoom);
+    return outer != MapCoverage::Covered;
+}
+
+/**
  * @brief Lets the cache evict the tiles of the pass once their pin runs out.
  */
 void Maps::VectorSource::endPass()

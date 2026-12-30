@@ -14,6 +14,7 @@
 #include "optionsPanel.hpp"
 
 extern char gpxFileFolder[128];  /**< GPX file folder path */
+extern int gpxRepeat;         /**< Entries of that file with the same name before the chosen one */
 extern bool gpxTrack;         /**< Track mode flag */
 extern bool gpxWaypoint;      /**< Waypoint mode flag */
 
@@ -23,3 +24,5 @@ void updateWaypoint(uint8_t action);
 void gpxListEvent(lv_event_t * event);
 void createGpxListScreen();
 void updateGpxListScreen();
+void setGpxListTitle(const char *title);
+void restoreDestination();

@@ -66,6 +66,7 @@ static constexpr uint8_t TILE_POOL_MAX_SLOTS = Maps::MAX_TILES_GRID * Maps::MAX_
 static uint64_t tilePoolKey[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
+static bool tilePoolNoMap[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
 // Span of one decoded 3D cell inside a priority list, for a source that does not shift cells: the cells
@@ -701,7 +702,25 @@ void Maps::drawWaypoint(MapCanvas& map, const ViewXform* view)
     int16_t vx = 0;
     int16_t vy = 0;
     viewPoint(view, (int16_t)wptPosX, (int16_t)wptPosY, vx, vy);
-    map.pushImage(vx - 8, vy - 8, 16, 16, (uint16_t *)waypoint, TFT_BLACK);
+    pushWaypointIcon(map, vx, vy, 0);
+}
+
+/**
+ * @brief Draws the waypoint flag with the foot of its pole on a point.
+ *
+ * @param map Target sprite.
+ * @param x Column of the foot.
+ * @param y Row of the foot.
+ * @param clipTop First row that can be painted.
+ */
+void Maps::pushWaypointIcon(MapCanvas& map, int16_t x, int16_t y, int16_t clipTop)
+{
+    const int16_t top = (int16_t)(y - WAYPOINT_FOOT_Y);
+    const int16_t skipped = (int16_t)std::max(0, clipTop - top);
+    if (skipped >= WAYPOINT_HEIGHT)
+        return;
+    map.pushImage(x - WAYPOINT_FOOT_X, top + skipped, WAYPOINT_WIDTH, WAYPOINT_HEIGHT - skipped,
+                  (uint16_t *)(waypoint + skipped * WAYPOINT_WIDTH * 2), TFT_BLACK);
 }
 
 /**
@@ -725,6 +744,22 @@ bool Maps::hasOldFormat() const
 }
 
 /**
+ * @brief Converts a pixel of the world map to a geographic position.
+ *
+ * @param worldX Column in the world map of that zoom.
+ * @param worldY Row in the world map of that zoom.
+ * @param zoom Zoom level.
+ * @param[out] lat Latitude in degrees.
+ * @param[out] lon Longitude in degrees.
+ */
+void Maps::worldToLatLon(double worldX, double worldY, uint8_t zoom, float& lat, float& lon)
+{
+    const double scale = (double)mapTileSize * (double)(1u << zoom);
+    lon = (float)(std::clamp(worldX, 0.0, scale - 1.0) / scale * 360.0 - 180.0);
+    lat = (float)(180.0 / M_PI * atan(sinh(M_PI * (1.0 - 2.0 * std::clamp(worldY, 0.0, scale - 1.0) / scale))));
+}
+
+/**
  * @brief Geographic point currently at the screen center.
  *
  * @details Pan stores the center tile index plus a pixel offset. The viewed point is that
@@ -738,16 +773,8 @@ void Maps::viewCenterLatLon(float& lat, float& lon) const
     const int32_t gridOffset = (int32_t)(tilesGrid / 2);
     const int32_t relX = (int32_t)tileWidth / 2 - gridOffset * (int32_t)mapTileSize + (int32_t)offsetX;
     const int32_t relY = (int32_t)tileHeight / 2 - gridOffset * (int32_t)mapTileSize + (int32_t)offsetY;
-    const double scale = (double)mapTileSize * (double)(1u << zoomLevel);
-    const double viewX = (double)currentMapTile.tilex * (double)mapTileSize + (double)relX;
-    const double viewY = (double)currentMapTile.tiley * (double)mapTileSize + (double)relY;
-    const double worldX = std::clamp(viewX, 0.0, scale - 1.0);
-    const double worldY = std::clamp(viewY, 0.0, scale - 1.0);
-
-    lon = (float)(worldX / scale * 360.0 - 180.0);
-    const double tileYf = worldY / (double)mapTileSize;
-    const double n = M_PI * (1.0 - 2.0 * tileYf / (double)(1u << zoomLevel));
-    lat = (float)(180.0 / M_PI * atan(sinh(n)));
+    worldToLatLon((double)currentMapTile.tilex * mapTileSize + relX, (double)currentMapTile.tiley * mapTileSize + relY,
+                  zoomLevel, lat, lon);
 }
 
 /**
@@ -1226,6 +1253,7 @@ bool Maps::ensureTilePool()
     memset(tilePoolKey, 0, sizeof(tilePoolKey));
     memset(tilePoolUse, 0, sizeof(tilePoolUse));
     memset(tilePoolMissing, 0, sizeof(tilePoolMissing));
+    memset(tilePoolNoMap, 0, sizeof(tilePoolNoMap));
     for (uint8_t i = 0; i < TILE_LABEL_SLOTS; i++)
         tileLabels[i].clear();
     tilePoolClock = 0;
@@ -1298,6 +1326,7 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     tilePoolKey[slot] = key;
     tilePoolUse[slot] = ++tilePoolClock;
     tilePoolMissing[slot] = false;
+    tilePoolNoMap[slot] = false;
     tileLabels[slot].clear();
     return (int8_t)slot;
 }
@@ -1325,6 +1354,8 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
         return -1;
 
     tilePoolMissing[slot] = !source->renderTile(slot, tileX, tileY, zoom, paintUs);
+    if (tilePoolMissing[slot])
+        fillMissingTile(slot, tileX, tileY, zoom);
     return slot;
 }
 
@@ -1349,6 +1380,38 @@ static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
     row += words * 2;
     if (row < end)
         *row = raw;
+}
+
+/**
+ * @brief Paints the slot of a tile that was not drawn: the no-map picture out of the map, plain land inside it.
+ *
+ * @details The picture is decoded once: while a slot of the pool keeps it, the others copy that slot.
+ *
+ * @param slot  Claimed pool slot.
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ */
+void Maps::fillMissingTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    const bool noMap = !hasAnyMapKind() || source->isOutOfMap(tileX, tileY, zoom);
+    for (uint8_t i = 0; noMap && i < tilePoolSlots; i++)
+    {
+        if (!tilePoolNoMap[i])
+            continue;
+        memcpy(tilePixels(slot), tilePixels((int8_t)i), kTileBytes);
+        tilePoolNoMap[slot] = true;
+        return;
+    }
+
+    const uint16_t color = noMap ? noMapColor : mapLandColor;
+    fillSpanRaw(reinterpret_cast<uint16_t*>(tilePixels(slot)), (int)mapTileSize * mapTileSize,
+                (uint16_t)((color >> 8) | (color << 8)));
+    if (!noMap)
+        return;
+
+    tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
+    tilePoolNoMap[slot] = tileDecodeSprite.drawPngFile(noMapFile, mapTileSize / 2 - 50, mapTileSize / 2 - 50);
 }
 
 /**
@@ -1724,6 +1787,17 @@ bool Maps::readTextFeature(const FeatureRef& feat, TileLabel& label) const
     label.textH = feat.y1;
     memcpy(label.text, feat.ptr + 5, textLen);
     label.text[textLen] = '\0';
+
+    // NAV1 breaks the long names in two lines: at a space, which comes back, or after a hyphen
+    char* lineBreak = strchr(label.text, '\n');
+    if (lineBreak != nullptr)
+    {
+        const bool inWord = lineBreak - label.text >= 2 && lineBreak[-1] == '-' && lineBreak[-2] != ' ';
+        if (inWord)
+            memmove(lineBreak, lineBreak + 1, strlen(lineBreak));
+        else
+            *lineBreak = ' ';
+    }
     return true;
 }
 
@@ -2100,6 +2174,59 @@ void Maps::drawTileLabels(const ViewXform& view)
 }
 
 /**
+ * @brief Finds where the last 2D frame has a place, and which way that frame is turned.
+ *
+ * @param lat Latitude of the place.
+ * @param lon Longitude of the place.
+ * @param[out] x Column in the map window.
+ * @param[out] y Row in the map window.
+ * @param[out] heading Heading at the top of the frame, in degrees.
+ * @return False when the place is out of the frame.
+ */
+bool Maps::framePoint(float lat, float lon, int16_t& x, int16_t& y, int32_t& heading)
+{
+    portENTER_CRITICAL(&frameMux);
+    const FrameView frame = frameView;
+    portEXIT_CRITICAL(&frameMux);
+
+    heading = lroundf(-atan2f(frame.view.sinA, frame.view.cosA) * 180.0f / (float)M_PI);
+    const double scale = (double)mapTileSize * (double)(1u << frame.zoom);
+    const double mercator = asinh(tan((double)lat * M_PI / 180.0)) / M_PI;
+    const int32_t gridX = (int32_t)(((double)lon + 180.0) / 360.0 * scale) - frame.tlX * mapTileSize;
+    const int32_t gridY = (int32_t)((1.0 - mercator) / 2.0 * scale) - frame.tlY * mapTileSize;
+    if (gridX < 0 || gridY < 0 || gridX >= tileWidth || gridY >= tileHeight)
+        return false;
+    viewPoint(&frame.view, (int16_t)gridX, (int16_t)gridY, x, y);
+    return x >= 0 && y >= 0 && x < mapScrWidth && y < mapScrHeight;
+}
+
+/**
+ * @brief Finds the place under a point of the last 2D frame, the opposite of framePoint().
+ *
+ * @param x Column in the map window.
+ * @param y Row in the map window.
+ * @param[out] lat Latitude of the place.
+ * @param[out] lon Longitude of the place.
+ */
+void Maps::framePlace(int16_t x, int16_t y, float& lat, float& lon)
+{
+    portENTER_CRITICAL(&frameMux);
+    const FrameView frame = frameView;
+    portEXIT_CRITICAL(&frameMux);
+
+    float gridX = (float)(x - frame.view.offX);
+    float gridY = (float)(y - frame.view.offY);
+    if (frame.view.rotate)
+    {
+        const float dx = (float)x - (float)mapScrWidth * 0.5f;
+        const float dy = (float)y - (float)mapScrHeight * 0.5f;
+        gridX = frame.view.pivX + frame.view.cosA * dx + frame.view.sinA * dy;
+        gridY = frame.view.pivY - frame.view.sinA * dx + frame.view.cosA * dy;
+    }
+    worldToLatLon((double)frame.tlX * mapTileSize + gridX + 0.5, (double)frame.tlY * mapTileSize + gridY + 0.5, frame.zoom, lat, lon);
+}
+
+/**
  * @brief Paints the viewport from the tile pool.
  *
  * @details Straight, a row copy per tile; rotated, one inverse-mapped pass over the window.
@@ -2114,6 +2241,9 @@ void Maps::composeTileViewport()
 
     ViewXform view;
     buildViewXform(view);
+    portENTER_CRITICAL(&frameMux);
+    frameView = {view, (int32_t)mapTlX, (int32_t)mapTlY, gridZoom};
+    portEXIT_CRITICAL(&frameMux);
     if (view.rotate)
     {
         composeTileRotated(view);
@@ -2152,12 +2282,6 @@ void Maps::composeTileViewport()
                     continue;
                 }
 
-                if (tilePoolMissing[slot])
-                {
-                    source->drawMissingTile(dx, dy);
-                    continue;
-                }
-
                 if (dst == nullptr)
                     continue;
                 const uint16_t* src = reinterpret_cast<const uint16_t*>(tilePixels(slot));
@@ -2182,6 +2306,12 @@ void Maps::composeTileViewport()
     drawTileLabels(view);
     drawTrack(mapSprite, &view);
     drawWaypoint(mapSprite, &view);
+
+    int16_t markX = 0;
+    int16_t markY = 0;
+    int32_t heading = 0;
+    if (hasMark && framePoint(markLat, markLon, markX, markY, heading))
+        pushWaypointIcon(mapSprite, markX, markY, 0);
 }
 
 /**
@@ -2228,6 +2358,7 @@ void Maps::composeTileRotated(const ViewXform& view)
         return;
 
     const uint16_t* cell[TILE_POOL_MAX_SLOTS] = {};
+    bool outOfMap = false;
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -2237,9 +2368,10 @@ void Maps::composeTileRotated(const ViewXform& view)
                 continue;
 
             const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
-            if (slot < 0 || tilePoolMissing[slot])
+            if (slot < 0)
                 continue;
             cell[gy * tilesGrid + gx] = reinterpret_cast<const uint16_t*>(tilePixels(slot));
+            outOfMap |= tilePoolNoMap[slot];
         }
     }
 
@@ -2316,6 +2448,56 @@ void Maps::composeTileRotated(const ViewXform& view)
                     }
                 }
             }
+        }
+    }
+
+    if (outOfMap)
+        drawUprightNoMap(view);
+}
+
+/**
+ * @brief Keeps the no-map picture upright over a rotated view.
+ *
+ * @details Copies the middle of the slot, never turned, over the turned one: it covers the diagonal of the picture and
+ *          always fits in its tile.
+ *
+ * @param view Rotation the viewport was painted with.
+ */
+void Maps::drawUprightNoMap(const ViewXform& view)
+{
+    constexpr int32_t side = 142;
+    constexpr int32_t inset = (mapTileSize - side) / 2;
+    const int32_t scrW = (int32_t)mapScrWidth;
+    const int32_t scrH = (int32_t)mapScrHeight;
+    uint16_t* const dst = static_cast<uint16_t*>(mapSprite.getBuffer());
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            if (!tileReachesRotated(view, gx, gy))
+                continue;
+            const int8_t slot = tilePoolFind((uint32_t)mapTlX + gx, (uint32_t)mapTlY + gy, zoomLevel);
+            if (slot < 0 || !tilePoolNoMap[slot])
+                continue;
+
+            int16_t centreX = 0;
+            int16_t centreY = 0;
+            viewPoint(&view, (int16_t)(gx * mapTileSize + mapTileSize / 2), (int16_t)(gy * mapTileSize + mapTileSize / 2),
+                      centreX, centreY);
+            const int32_t left = centreX - side / 2;
+            const int32_t top = centreY - side / 2;
+            const int32_t firstX = std::max<int32_t>(0, -left);
+            const int32_t lastX = std::min<int32_t>(side, scrW - left);
+            const int32_t firstY = std::max<int32_t>(0, -top);
+            const int32_t lastY = std::min<int32_t>(side, scrH - top);
+            if (firstX >= lastX)
+                continue;
+
+            const uint16_t* const src = reinterpret_cast<const uint16_t*>(tilePixels(slot));
+            for (int32_t y = firstY; y < lastY; y++)
+                memcpy(dst + (top + y) * scrW + left + firstX, src + (inset + y) * mapTileSize + inset + firstX,
+                       (size_t)(lastX - firstX) * 2);
         }
     }
 }
@@ -2465,6 +2647,42 @@ void Maps::setWaypoint(float wptLat, float wptLon)
     Maps::destLat = wptLat;
     Maps::destLon = wptLon;
     Maps::hasWaypoint = true;
+}
+
+/**
+ * @brief Removes the destination waypoint from the map.
+ */
+void Maps::clearWaypoint()
+{
+    hasWaypoint = false;
+}
+
+/**
+ * @brief Tells whether the map on the SD card covers a position.
+ *
+ * @details Looks at the tile of the current zoom and, when it is missing, at the one of the zoom before: a place with
+ *          nothing to draw can lack its own tile.
+ *
+ * @param lat Latitude in degrees.
+ * @param lon Longitude in degrees.
+ * @return Unknown without a map of the active type, or when it cannot be read.
+ */
+MapCoverage Maps::coverageAt(float lat, float lon)
+{
+    if (!isMapKindAvailable(activeMapKind()))
+        return MapCoverage::Unknown;
+
+    const uint8_t startZoom = zoom;
+    const uint8_t outerZoom = stepMapZoom(startZoom, false);
+    xSemaphoreTakeRecursive(mapMutex, portMAX_DELAY);
+    MapCoverage coverage = source->tileCoverage(lon2tilex(lon, startZoom), lat2tiley(lat, startZoom), startZoom);
+    if (coverage == MapCoverage::Missing && outerZoom != startZoom)
+    {
+        coverage = source->tileCoverage(lon2tilex(lon, outerZoom), lat2tiley(lat, outerZoom), outerZoom);
+        source->openZoom(startZoom, false);
+    }
+    xSemaphoreGiveRecursive(mapMutex);
+    return coverage;
 }
 
 /**
@@ -2841,19 +3059,7 @@ void Maps::draw3DWaypoint(const P3DView& view)
     if (!project3DPoint(view, (float)wptPosX, (float)wptPosY, vx, vy, scale))
         return;
 
-    const int16_t bandTop = view.clipTop;
-    const int16_t iconTop = (int16_t)(vy - 8);
-    if (iconTop + 16 <= bandTop)
-        return;
-    if (iconTop >= bandTop)
-    {
-        mapSprite.pushImage(vx - 8, iconTop, 16, 16, (uint16_t *)waypoint, TFT_BLACK);
-        return;
-    }
-
-    const int16_t rowOffset = (int16_t)(bandTop - iconTop);
-    mapSprite.pushImage(vx - 8, bandTop, 16, (int16_t)(16 - rowOffset),
-                        (uint16_t *)(waypoint + rowOffset * 32), TFT_BLACK);
+    pushWaypointIcon(mapSprite, vx, vy, view.clipTop);
 }
 
 /**

@@ -9,6 +9,7 @@
 #include "mapSource.hpp"
 #include "pngTile.hpp"
 #include "esp_timer.h"
+#include <cerrno>
 #include <cstdio>
 
 /**
@@ -57,13 +58,19 @@ void Maps::PngSource::readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 }
 
 /**
- * @brief Paints a tile with no file: the no-map image on black.
+ * @brief Looks for the PNG file of a tile.
  *
- * @param x Screen column of the tile.
- * @param y Screen row of the tile.
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ * @return Unknown when the card fails: only a missing file proves that there is no map.
  */
-void Maps::PngSource::drawMissingTile(int16_t x, int16_t y)
+MapCoverage Maps::PngSource::tileCoverage(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 {
-    maps.mapSprite.fillRect(x, y, mapTileSize, mapTileSize, TFT_BLACK);
-    maps.mapSprite.drawPngFile(noMapFile, x + mapTileSize / 2 - 50, y + mapTileSize / 2 - 50);
+    char tilePath[128];
+    snprintf(tilePath, sizeof(tilePath), mapRenderFolder, zoom, tileX, tileY);
+    errno = 0;
+    if (storage.exists(tilePath))
+        return MapCoverage::Covered;
+    return errno == ENOENT ? MapCoverage::Missing : MapCoverage::Unknown;
 }

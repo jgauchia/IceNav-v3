@@ -17,6 +17,7 @@ extern Gps gps;
 extern wayPoint loadWpt;
 extern wayPoint addWpt;
 char gpxFileFolder[128] = "";
+int gpxRepeat = 0;
 
 lv_obj_t *gpxDetailScreen;  /**< Waypoint detail screen */
 lv_obj_t *gpxTag;
@@ -41,6 +42,7 @@ static void restoreRotation()
         display().setRotation(0);
         lvglSetDisplayRotation(LV_DISPLAY_ROTATION_0);
     }
+    isScreenRotated = false;
 #endif
 }
 
@@ -66,6 +68,7 @@ static void saveGpxName()
     switch (gpxAction)
     {
         case WPT_ADD:
+        case WPT_MARK:
             addWpt.name = (char *)lv_textarea_get_text(gpxTagValue);
             if (strcmp(addWpt.name,"") != 0)
             {
@@ -79,9 +82,9 @@ static void saveGpxName()
             {
                 gpx.filePath = gpxFileFolder;
                 if (gpxWaypoint)
-                    gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName);
+                    gpx.editTagAttrOrElem(gpxWaypointTag, nullptr, gpxNameElem, loadWpt.name, newName, gpxRepeat);
                 if (gpxTrack)
-                    gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName);
+                    gpx.editTagAttrOrElem(gpxTrackTag, nullptr, gpxNameElem, loadWpt.name, newName, gpxRepeat);
             }
             break;
     }
@@ -156,7 +159,7 @@ static void rotateScreen(lv_event_t *event)
 }
 
 /**
- * @brief GPX Waypoint Name event handler. Handles click event for adding or editing the GPX waypoint name.
+ * @brief Title event handler. A click goes back without saving, like the cancel key.
  *
  * @param event LVGL event pointer.
  */
@@ -164,16 +167,25 @@ static void gpxTagNameEvent(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
     if (code == LV_EVENT_CLICKED)
-        saveGpxName();
+    {
+        restoreRotation();
+        returnToMain();
+    }
 }
 
 /**
- * @brief Update current waypoint. 
+ * @brief Sets the title and the coordinates of the name screen. A track has no coordinates.
  *
  * @param action Action type (add or edit).
  */
 void updateWaypoint(uint8_t action)
 {
+    const bool isTrack = action == GPX_EDIT && gpxTrack;
+    lv_label_set_text_static(gpxTag, isTrack ? LV_SYMBOL_LEFT " Track Name:" : LV_SYMBOL_LEFT " Waypoint Name:");
+    lv_obj_t *coordLabels[] = {labelLat, labelLatValue, labelLon, labelLonValue};
+    for (lv_obj_t *label : coordLabels)
+        lv_obj_set_flag(label, LV_OBJ_FLAG_HIDDEN, isTrack);
+
     switch (action)
     {
         case WPT_ADD:
@@ -186,10 +198,12 @@ void updateWaypoint(uint8_t action)
             addWpt.hdop = gps.gpsData.hdop;
             addWpt.pdop = gps.gpsData.pdop;
             addWpt.vdop = gps.gpsData.vdop;
+        }
+        [[fallthrough]];
+        case WPT_MARK:
             lv_label_set_text_static(labelLatValue, latFormatString(addWpt.lat));
             lv_label_set_text_static(labelLonValue, lonFormatString(addWpt.lon));
             break;
-        }
         case GPX_EDIT:
             lv_label_set_text_static(labelLatValue, latFormatString(loadWpt.lat));
             lv_label_set_text_static(labelLonValue, lonFormatString(loadWpt.lon));
@@ -197,6 +211,22 @@ void updateWaypoint(uint8_t action)
         default:
             break;
     }
+}
+
+/**
+ * @brief Asks for the name of a new waypoint.
+ *
+ * @param action WPT_ADD for the GPS position, or WPT_MARK for the place already in addWpt.
+ */
+void askWaypointName(uint8_t action)
+{
+    gpxAction = action;
+    isMainScreen = false;
+    mapView.redrawMap = false;
+    lv_textarea_set_text(gpxTagValue, "");
+    lv_obj_set_width(gpxTagValue, display().width() - 10);
+    updateWaypoint(action);
+    lv_screen_load(gpxDetailScreen);
 }
 
 /**

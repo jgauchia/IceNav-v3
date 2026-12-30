@@ -12,6 +12,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#define MAP_MODE_FOLLOW 0  /**< Map state: follows the GPS */
+#define MAP_MODE_MANUAL 1  /**< Map state: moved by hand */
+#define MAP_MODE_INERTIA 2 /**< Map state: still moving after a drag */
+
 /**
  * @brief Global subjects for reactive UI updates
  */

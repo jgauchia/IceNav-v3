@@ -37,6 +37,7 @@ public:
     enum class Failure : uint8_t
     {
         None,
+        TileMissing,
         TileDoesNotFit,
         Other
     };

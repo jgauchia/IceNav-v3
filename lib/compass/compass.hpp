@@ -26,6 +26,7 @@
 #define QMC5883L_REG_SET_RST  0x0B
 #define QMC5883L_REG_CHIP_ID  0x0D
 #define QMC5883L_STATUS_OVL   0x02
+#define QMC5883L_LSB_PER_UT   120.0f
 
 // QMC5883L Configuration values
 // Data Rate: 0=10Hz, 1=50Hz, 2=100Hz, 3=200Hz
@@ -40,6 +41,7 @@
 #define HMC5883L_REG_STATUS   0x09
 #define HMC5883L_REG_ID_A     0x0A
 #define HMC5883L_OVERFLOW     (-4096)
+#define HMC5883L_LSB_PER_UT   10.9f
 
 // HMC5883L Configuration values
 // Data Rate: 0=0.75Hz, 1=1.5Hz, 2=3Hz, 3=7.5Hz, 4=15Hz, 5=30Hz, 6=75Hz
@@ -173,6 +175,8 @@ private:
 
 inline constexpr uint8_t COMPASS_BAD_READINGS = 50; /**< Bad readings over the good ones that void the heading, about 1 s. */
 inline constexpr int COMPASS_CAL_TIME = 16000; /**< Compass calibration duration in milliseconds. */
+inline constexpr float COMPASS_CAL_MIN_RADIUS = 8.0f; /**< Smallest circle of a real turn, in microtesla: a still device stays under 6. */
+inline constexpr float COMPASS_CAL_MIN_SPAN = 1.7f; /**< Travel that both axes need in the calibration, in radii: a full turn gives 2. */
 
 /**
  * @class KalmanFilter
@@ -280,10 +284,17 @@ class CircleFit
 {
     public:
         void add(float x, float y);
-        bool getCenter(float &x, float &y) const;
+        bool hasReadings() const { return count >= 3; }
+        bool getCenter(float minRadius, float &x, float &y) const;
 
     private:
         uint32_t count = 0;
+        MedianFilter filterX;   /**< Keeps the spikes out of the travel of the X axis. */
+        MedianFilter filterY;   /**< Keeps the spikes out of the travel of the Y axis. */
+        float minX = 0.0f;
+        float maxX = 0.0f;
+        float minY = 0.0f;
+        float maxY = 0.0f;
         double originX = 0.0;   /**< First reading: the sums are relative to it. */
         double originY = 0.0;
         double sumX = 0.0;
@@ -350,6 +361,7 @@ class Compass
             int8_t imuSigns[3] = {IMU_ACCEL_X_SIGN, IMU_ACCEL_Y_SIGN, IMU_ACCEL_Z_SIGN}; /**< Sign of each accelerometer axis. */
         #endif
         void updateValidity(bool good);
+        float countsPerMicrotesla() const;
         float wrapToPi(float angle);
         float unwrapFromPi(float angle, float previousAngle);
 };

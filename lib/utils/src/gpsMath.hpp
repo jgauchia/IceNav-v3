@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <cmath>
 #include "esp_timer.h"
@@ -133,3 +134,4 @@ float calcCourse(float lat1, float lon1, float lat2, float lon2);
 float calcAngleDiff(float a, float b);
 char *latFormatString(float lat);
 char *lonFormatString(float lon);
+const char *formatDistance(int meters, char *buf, size_t bufSize);
