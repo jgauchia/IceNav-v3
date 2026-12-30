@@ -66,6 +66,7 @@ static constexpr uint8_t TILE_POOL_MAX_SLOTS = Maps::MAX_TILES_GRID * Maps::MAX_
 static uint64_t tilePoolKey[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolUse[TILE_POOL_MAX_SLOTS] = {};
 static bool tilePoolMissing[TILE_POOL_MAX_SLOTS] = {};
+static bool tilePoolNoMap[TILE_POOL_MAX_SLOTS] = {};
 static uint32_t tilePoolClock = 0;
 
 // Span of one decoded 3D cell inside a priority list, for a source that does not shift cells: the cells
@@ -1226,6 +1227,7 @@ bool Maps::ensureTilePool()
     memset(tilePoolKey, 0, sizeof(tilePoolKey));
     memset(tilePoolUse, 0, sizeof(tilePoolUse));
     memset(tilePoolMissing, 0, sizeof(tilePoolMissing));
+    memset(tilePoolNoMap, 0, sizeof(tilePoolNoMap));
     for (uint8_t i = 0; i < TILE_LABEL_SLOTS; i++)
         tileLabels[i].clear();
     tilePoolClock = 0;
@@ -1298,6 +1300,7 @@ int8_t Maps::tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom)
     tilePoolKey[slot] = key;
     tilePoolUse[slot] = ++tilePoolClock;
     tilePoolMissing[slot] = false;
+    tilePoolNoMap[slot] = false;
     tileLabels[slot].clear();
     return (int8_t)slot;
 }
@@ -1325,6 +1328,8 @@ int8_t Maps::tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, u
         return -1;
 
     tilePoolMissing[slot] = !source->renderTile(slot, tileX, tileY, zoom, paintUs);
+    if (tilePoolMissing[slot])
+        fillMissingTile(slot, tileX, tileY, zoom);
     return slot;
 }
 
@@ -1349,6 +1354,38 @@ static inline void fillSpanRaw(uint16_t* row, int count, uint16_t raw)
     row += words * 2;
     if (row < end)
         *row = raw;
+}
+
+/**
+ * @brief Paints the slot of a tile that was not drawn: the no-map picture out of the map, plain land inside it.
+ *
+ * @details The picture is decoded once: while a slot of the pool keeps it, the others copy that slot.
+ *
+ * @param slot  Claimed pool slot.
+ * @param tileX Tile column.
+ * @param tileY Tile row.
+ * @param zoom  Zoom level of the tile.
+ */
+void Maps::fillMissingTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom)
+{
+    const bool noMap = !hasAnyMapKind() || source->isOutOfMap(tileX, tileY, zoom);
+    for (uint8_t i = 0; noMap && i < tilePoolSlots; i++)
+    {
+        if (!tilePoolNoMap[i])
+            continue;
+        memcpy(tilePixels(slot), tilePixels((int8_t)i), kTileBytes);
+        tilePoolNoMap[slot] = true;
+        return;
+    }
+
+    const uint16_t color = noMap ? noMapColor : mapLandColor;
+    fillSpanRaw(reinterpret_cast<uint16_t*>(tilePixels(slot)), (int)mapTileSize * mapTileSize,
+                (uint16_t)((color >> 8) | (color << 8)));
+    if (!noMap)
+        return;
+
+    tileDecodeSprite.setBuffer(tilePixels(slot), mapTileSize, mapTileSize, 16);
+    tilePoolNoMap[slot] = tileDecodeSprite.drawPngFile(noMapFile, mapTileSize / 2 - 50, mapTileSize / 2 - 50);
 }
 
 /**
@@ -2152,12 +2189,6 @@ void Maps::composeTileViewport()
                     continue;
                 }
 
-                if (tilePoolMissing[slot])
-                {
-                    source->drawMissingTile(dx, dy);
-                    continue;
-                }
-
                 if (dst == nullptr)
                     continue;
                 const uint16_t* src = reinterpret_cast<const uint16_t*>(tilePixels(slot));
@@ -2228,6 +2259,7 @@ void Maps::composeTileRotated(const ViewXform& view)
         return;
 
     const uint16_t* cell[TILE_POOL_MAX_SLOTS] = {};
+    bool outOfMap = false;
 
     for (int gy = 0; gy < tilesGrid; gy++)
     {
@@ -2237,9 +2269,10 @@ void Maps::composeTileRotated(const ViewXform& view)
                 continue;
 
             const int8_t slot = tileSlot((uint32_t)(tlX + gx), (uint32_t)(tlY + gy), zoomLevel, true);
-            if (slot < 0 || tilePoolMissing[slot])
+            if (slot < 0)
                 continue;
             cell[gy * tilesGrid + gx] = reinterpret_cast<const uint16_t*>(tilePixels(slot));
+            outOfMap |= tilePoolNoMap[slot];
         }
     }
 
@@ -2316,6 +2349,56 @@ void Maps::composeTileRotated(const ViewXform& view)
                     }
                 }
             }
+        }
+    }
+
+    if (outOfMap)
+        drawUprightNoMap(view);
+}
+
+/**
+ * @brief Keeps the no-map picture upright over a rotated view.
+ *
+ * @details Copies the middle of the slot, never turned, over the turned one: it covers the diagonal of the picture and
+ *          always fits in its tile.
+ *
+ * @param view Rotation the viewport was painted with.
+ */
+void Maps::drawUprightNoMap(const ViewXform& view)
+{
+    constexpr int32_t side = 142;
+    constexpr int32_t inset = (mapTileSize - side) / 2;
+    const int32_t scrW = (int32_t)mapScrWidth;
+    const int32_t scrH = (int32_t)mapScrHeight;
+    uint16_t* const dst = static_cast<uint16_t*>(mapSprite.getBuffer());
+
+    for (int gy = 0; gy < tilesGrid; gy++)
+    {
+        for (int gx = 0; gx < tilesGrid; gx++)
+        {
+            if (!tileReachesRotated(view, gx, gy))
+                continue;
+            const int8_t slot = tilePoolFind((uint32_t)mapTlX + gx, (uint32_t)mapTlY + gy, zoomLevel);
+            if (slot < 0 || !tilePoolNoMap[slot])
+                continue;
+
+            int16_t centreX = 0;
+            int16_t centreY = 0;
+            viewPoint(&view, (int16_t)(gx * mapTileSize + mapTileSize / 2), (int16_t)(gy * mapTileSize + mapTileSize / 2),
+                      centreX, centreY);
+            const int32_t left = centreX - side / 2;
+            const int32_t top = centreY - side / 2;
+            const int32_t firstX = std::max<int32_t>(0, -left);
+            const int32_t lastX = std::min<int32_t>(side, scrW - left);
+            const int32_t firstY = std::max<int32_t>(0, -top);
+            const int32_t lastY = std::min<int32_t>(side, scrH - top);
+            if (firstX >= lastX)
+                continue;
+
+            const uint16_t* const src = reinterpret_cast<const uint16_t*>(tilePixels(slot));
+            for (int32_t y = firstY; y < lastY; y++)
+                memcpy(dst + (top + y) * scrW + left + firstX, src + (inset + y) * mapTileSize + inset + firstX,
+                       (size_t)(lastX - firstX) * 2);
         }
     }
 }

@@ -91,6 +91,9 @@ What changes in each version of IceNav, for whoever updates it. Versions up to 0
 - **Vector maps in an old format**, made with a Tile-Generator earlier than 1.0.0, were read as if they were valid. They are now left
   blank and, if it is the map of the default zoom, a message at start-up says that it has to be generated again.
   ([Tile-Generator#21](https://github.com/jgauchia/Tile-Generator/issues/21))
+- **No map**: where the SD card has no map, the screen is now grey with a picture of a folded map, with the three map types. The
+  picture stays upright when the map turns. With VECTOR maps the screen was just blank, and with PNG maps it was black, which hid
+  the zoom buttons. ([#432](https://github.com/jgauchia/IceNav-v3/issues/432))
 - **Firmware upgrade from the SD card**: if `firmware.bin` is not valid or cannot be read, the error stays on screen and the device
   keeps running. It used to restart without showing it.
 - **Next turn**: the box on the map announced the same corner several times, sometimes to the wrong side, and could miss the first
