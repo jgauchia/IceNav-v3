@@ -57,14 +57,3 @@ bool Maps::MapSource::renderTile(int8_t slot, uint32_t tileX, uint32_t tileY, ui
 {
     return maps.fillVectorTile(slot, tileX, tileY, zoom, paintUs);
 }
-
-/**
- * @brief Paints a tile the archive lacks: the paper colour.
- *
- * @param x Screen column of the tile.
- * @param y Screen row of the tile.
- */
-void Maps::MapSource::drawMissingTile(int16_t x, int16_t y)
-{
-    maps.mapSprite.fillRect(x, y, mapTileSize, mapTileSize, TFT_WHITE);
-}

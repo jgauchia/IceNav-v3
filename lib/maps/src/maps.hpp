@@ -29,6 +29,8 @@ struct wayPoint;
 inline constexpr int16_t statusBarHeight = 27;
 
 inline constexpr uint16_t mapBackgroundColor = 0xF7BE;
+inline constexpr uint16_t mapLandColor = 0xF77D;   /**< Land colour that Tile-Generator writes in every map */
+inline constexpr uint16_t noMapColor = 0xCE79;     /**< Grey behind the no-map picture */
 
 /** @brief Geometry type of a vector feature. */
 enum class VectorGeomType : uint8_t
@@ -411,6 +413,7 @@ private:
     int8_t tilePoolClaim(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     int8_t tileSlot(uint32_t tileX, uint32_t tileY, uint8_t zoom, bool fill, uint32_t* paintUs = nullptr);
     bool fillVectorTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom, uint32_t* paintUs = nullptr);
+    void fillMissingTile(int8_t slot, uint32_t tileX, uint32_t tileY, uint8_t zoom);
     static constexpr size_t kTileBytes = (size_t)mapTileSize * mapTileSize * 2;
     /** @brief Packs tile coordinates and zoom into the key of the pool and of the tile cache. */
     static uint64_t tilePoolKeyOf(uint32_t tileX, uint32_t tileY, uint8_t zoom)
@@ -423,6 +426,7 @@ private:
     bool stageTile(uint32_t tileX, uint32_t tileY, uint8_t zoom);
     void composeTileViewport();
     void composeTileRotated(const ViewXform& view);
+    void drawUprightNoMap(const ViewXform& view);
     uint16_t resolveMapHeading(uint16_t gpsHeading);
     bool buildViewXform(ViewXform& view);
     bool tileReachesRotated(const ViewXform& view, int gx, int gy) const;

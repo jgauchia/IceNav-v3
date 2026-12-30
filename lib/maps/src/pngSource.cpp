@@ -58,18 +58,6 @@ void Maps::PngSource::readNextTile(uint32_t tileX, uint32_t tileY, uint8_t zoom)
 }
 
 /**
- * @brief Paints a tile with no file: the no-map image on black.
- *
- * @param x Screen column of the tile.
- * @param y Screen row of the tile.
- */
-void Maps::PngSource::drawMissingTile(int16_t x, int16_t y)
-{
-    maps.mapSprite.fillRect(x, y, mapTileSize, mapTileSize, TFT_BLACK);
-    maps.mapSprite.drawPngFile(noMapFile, x + mapTileSize / 2 - 50, y + mapTileSize / 2 - 50);
-}
-
-/**
  * @brief Looks for the PNG file of a tile.
  *
  * @param tileX Tile column.
